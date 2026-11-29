@@ -11,7 +11,7 @@
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
 import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, PLAIN_SIG } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, PLAIN_SIG, txIdOf } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -46,6 +46,13 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     const list = [];
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;
+      // a node's transaction: its contents must hash to the id the node gives it (the lane tip, and so every proof, covers ids only). A node that
+      // changed or emptied an order's payload under its real id lied: the transaction is not played. (A feed's were checked as they came.)
+      if (!t.fromFeed) {
+        let real = null; try { real = txIdOf(lane.kaspa, t); } catch { /* unreadable */ }
+        const said = t.verboseData && t.verboseData.transactionId;
+        if (!real || real !== said) { onLie('the node gave a lane transaction whose contents do not hash to its id (' + String(said || '').slice(0, 12) + ')'); continue; }
+      }
       const o = decodeOrder(t.payload || '');
       if (!o) continue;
       if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored

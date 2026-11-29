@@ -33,6 +33,18 @@ export const isLaneTx = (t, subnetworkId) => Number(t.version) >= 1 && String(t.
 
 const P2PK = /^0000(20[0-9a-f]{64}ac)$/;
 const P2PK_ECDSA = /^0000(21[0-9a-f]{66}ab)$/;
+/**
+ * A transaction's id, worked out from its contents (as a node sends them). Kaspa's id covers everything but the signature scripts: version, inputs'
+ * outpoints and sequences, outputs, lock time, subnetwork, gas and payload. So it proves WHAT a transaction says and which coins it spends, but not
+ * the signatures (paper section 13).
+ */
+export function txIdOf(kaspa, t) {
+  return new kaspa.Transaction({
+    version: Number(t.version), lockTime: BigInt(t.lockTime || 0), subnetworkId: t.subnetworkId, gas: BigInt(t.gas || 0), payload: t.payload || '',
+    inputs: t.inputs.map(i => ({ previousOutpoint: i.previousOutpoint, signatureScript: i.signatureScript || '', sequence: BigInt(i.sequence || 0), sigOpCount: Number(i.sigOpCount || 0), computeBudget: Number(i.computeBudget || 0) })),
+    outputs: t.outputs.map(o => ({ value: BigInt(o.value), scriptPublicKey: o.scriptPublicKey, ...(o.covenant ? { covenant: o.covenant } : {}) })),
+  }).id;
+}
 /** A plain single-key coin, Schnorr or ECDSA: the coins whose signature this page can check itself (sigcheck.js checkInput). */
 export const isPlainCoin = spk => typeof spk === 'string' && (P2PK.test(spk.toLowerCase()) || P2PK_ECDSA.test(spk.toLowerCase()));
 /** A signature script that is one Schnorr signature with SIGHASH_ALL: how a plain pay-to-public-key coin is spent (sigcheck.js checkInput). */
@@ -381,18 +393,14 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
   function checkTx(e) {
     const t = e.tx;
     if (!isLaneTx(t, subnetworkId)) throw lie('the lane feed sent a transaction from outside the lane');
-    const id = new kaspa.Transaction({
-      version: Number(t.version), lockTime: BigInt(t.lockTime), subnetworkId: t.subnetworkId, gas: BigInt(t.gas), payload: t.payload || '',
-      inputs: t.inputs.map(i => ({ previousOutpoint: i.previousOutpoint, signatureScript: i.signatureScript, sequence: BigInt(i.sequence), sigOpCount: Number(i.sigOpCount || 0), computeBudget: Number(i.computeBudget || 0) })),
-      outputs: t.outputs.map(o => ({ value: BigInt(o.value), scriptPublicKey: o.scriptPublicKey, ...(o.covenant ? { covenant: o.covenant } : {}) })),
-    }).id;
+    const id = txIdOf(kaspa, t);
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
     let sender = key ? outs.get(key) : null;
     if (sender) {
       // a coin made by an earlier lane transaction (known here, so the feed need not name it): its spender must still have signed for it. An
       // unproven earlier transaction could have made a coin carrying anybody's script.
-      outs.delete(key); stats.chained++;
+      stats.chained++;                                                 // (kept: a block sent again must find the coin still known)
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(sender.amount), scriptPublicKey: sender.spk } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r !== 'ok') throw lie('an order spends a coin of an earlier lane transaction without a valid signature for it (' + id.slice(0, 12) + ')');

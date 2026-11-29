@@ -10,7 +10,7 @@ if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const k = await import(pathToFileURL(path.join(ROOT, 'public/kaspa/kaspa.js')).href);
 k.initSync({ module: fs.readFileSync(path.join(ROOT, 'public/kaspa/kaspa_bg.wasm')) });
-const { createLaneFeedRpc } = await import('../src/chain/lanefeed.js');
+const { createLaneFeedRpc, txIdOf } = await import('../src/chain/lanefeed.js');
 const { createLaneReplay } = await import('../src/lane/replay.js');
 const { sighashAll } = await import('../src/chain/sigcheck.js');
 const { encodeOrder } = await import('../src/chain/sender.js');
@@ -49,7 +49,7 @@ ok(censor.lie && /did not name the plain coin/.test(censor.why), 'a feed that le
 async function viaNode(sigScript, label) {
   const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
     acceptedTransactions: [{ ...tx, inputs: [{ ...tx.inputs[0], signatureScript: sigScript,
-      verboseData: { utxoEntry: { ...entry0, verboseData: { scriptPublicKeyAddress: label } } } }], verboseData: { transactionId: TXID } }] };
+      verboseData: { utxoEntry: { ...entry0, verboseData: { scriptPublicKeyAddress: label } } } }], verboseData: { transactionId: txIdOf(k, tx) } }] };   // the real id (signatures are not in it)
   let once = true;
   const node = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [block], removedChainBlockHashes: [] }) : empty),
     getBlock: async () => ({ block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
@@ -65,7 +65,7 @@ ok(relabelled.senders.length === 1 && relabelled.senders[0] === realAddr && rela
 
 const noCoin = await (async () => {
   const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
-    acceptedTransactions: [{ ...tx, verboseData: { transactionId: TXID } }] };              // the node leaves out the coin the order spends
+    acceptedTransactions: [{ ...tx, verboseData: { transactionId: txIdOf(k, tx) } }] };              // the node leaves out the coin the order spends
   let once = true;
   const node = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [block], removedChainBlockHashes: [] }) : empty),
     getBlock: async () => ({ block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
@@ -113,6 +113,19 @@ ok(noCoin.length === 1 && /did not give the plain coin/.test(noCoin[0]), 'a node
   const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, fetchImpl: async () => ({ ok: true, text: async () => body }) });
   let caught = null; try { await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch (e) { caught = e; }
   ok(caught && caught.lie && /without a valid signature/.test(caught.message), 'spending a coin an earlier lane transaction made, without a valid signature for it, is caught (it would have counted for the coin\'s script)');
+}
+
+// ---- a node that changes or empties an order's payload under its real id is caught (the id covers the payload)
+{
+  const swapped = { ...tx, payload: hex(encodeOrder({ t: 'paint', x: 9, y: 9, c: 0 })) };
+  const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
+    acceptedTransactions: [{ ...swapped, inputs: [{ ...tx.inputs[0], verboseData: { utxoEntry: entry0 } }], verboseData: { transactionId: txIdOf(k, tx) } }] };
+  let once = true; const lies = [];
+  const node = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [block], removedChainBlockHashes: [] }) : empty),
+    getBlock: async () => ({ block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
+  const idx = createLaneReplay({ rpc: node, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, onLie: w => lies.push(w) });
+  await idx.catchUp();
+  ok(idx.world.ev.length === 0 && lies.length === 1 && /do not hash to its id/.test(lies[0]), 'a node that rewrites an order\'s payload under its real id is caught, and the rewritten order is not played');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');

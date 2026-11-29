@@ -171,6 +171,10 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
   checked against a list served with it. On GitHub Pages the page, and its saved wallet, share an origin with every other Pages site of the account.
 - Kasia messages are read from one node's data, without a lane proof or a signature check: a dishonest node could hide one or forge its sender.
+- **Who sent an order paid from a coin outside the lane** rests on the feed's (or node's) word: Kaspa's transaction ids do not cover signatures,
+  and the lane tip covers ids only, so a dishonest feed or node can swap an order's signature and named coin, crediting it to another key or to
+  nobody. Orders spending earlier lane coins are checked against the true coin. Closing it needs each transaction's full hash proven into the
+  header of the block that mined it (a merkle path): designed, not built.
 - Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
   checked as a full light client would (difficulty and total work).
 
