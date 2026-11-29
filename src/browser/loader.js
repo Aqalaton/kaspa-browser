@@ -42,7 +42,7 @@ const STORE_MAX = 2 * 1024 * 1024;
 async function home() {
   current = null; stopApp();
   $('addr').value = '';
-  const list = Object.entries(names).map(([n, r]) => '<li><a href="#' + n + '">' + n + NAME_END + '</a> <span>' + (r.title || '') + (r.about ? ' &middot; ' + r.about : '') + '</span></li>').join('');
+  const list = Object.entries(names).map(([n, r]) => '<li><a href="' + n + NAME_END + '" data-app="' + n + '">' + n + NAME_END + '</a> <span>' + (r.title || '') + (r.about ? ' &middot; ' + r.about : '') + '</span></li>').join('');
   $('home').innerHTML = '<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>';
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
@@ -208,16 +208,27 @@ function confirmOrder(name, rec, order) {
 }
 
 // ---- the address bar
+// An app's address is a path ending in its name: https://<site>/canvas.kaspa (the Arweave manifest's fallback and GitHub Pages' 404.html send any
+// path to this page). Moving between apps changes the path without reloading. Old #canvas links still open.
+const base = () => location.pathname.replace(/[^/]*$/, '');
+const fromPath = () => { const last = decodeURIComponent(location.pathname.split('/').pop() || ''); return /\.kaspa$/i.test(last) ? parseAddress(last) : null; };
+const goTo = n => { history.pushState(null, '', base() + (n ? n + NAME_END : '')); route(); };
 const go = () => {
   const v = $('addr').value, other = otherRegistry(v), n = parseAddress(v);
-  if (other) { S.phase = '<span class="bad">' + v.trim() + ' is a ' + other + ' name: this browser opens ' + NAME_END + ' names (its own registry)</span>'; bar(); return; }
-  if (n) location.hash = n; else home();
+  if (other) { S.phase = '<span class="bad">' + esc(v.trim()) + ' is a ' + other + ' name: this browser opens ' + NAME_END + ' names (its own registry)</span>'; bar(); return; }
+  goTo(n);
 };
 $('go').addEventListener('click', go);
 $('addr').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-$('homebtn').addEventListener('click', () => { location.hash = ''; home(); });
+$('homebtn').addEventListener('click', () => goTo(null));
 $('wallet').addEventListener('click', async () => { await login(); if (frame && S.me) frame.contentWindow.postMessage({ kb: KB, type: 'me', address: S.me }, '*'); });
-const route = () => { const n = parseAddress(location.hash.slice(1)); if (n) open(n); else home(); };
+$('home').addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[data-app]'); if (a) { e.preventDefault(); goTo(a.dataset.app); } });
+const route = () => {
+  const hashName = parseAddress(location.hash.slice(1));
+  if (hashName) { history.replaceState(null, '', base() + hashName + NAME_END); }      // an old #canvas link (it wins over the path): the same app at its path
+  const n = fromPath(); if (n) open(n); else home();
+};
+window.addEventListener('popstate', route);
 window.addEventListener('hashchange', route);
 
 (async () => {

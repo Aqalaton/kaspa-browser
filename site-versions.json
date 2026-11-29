@@ -11,6 +11,15 @@
    "at": "2026-11-29",
    "source": "004335c",
    "note": "built from b536d0e with the piece-loading src/chain/sdk.js of 004335c (the manifest's Commit tag says b536d0e); the code is exactly 004335c's"
+  },
+  {
+   "manifest": "pWsz0ZXO6MDUjKTTRwpZ4mmxqjF0HpYuV3t3qbX2oOA",
+   "url": "https://ar-io.dev/pWsz0ZXO6MDUjKTTRwpZ4mmxqjF0HpYuV3t3qbX2oOA/",
+   "network": "arweave-testnet (ar.io)",
+   "version": "0.1.0",
+   "commit": "f6a9d23",
+   "files": 14,
+   "at": "2026-11-29"
   }
  ]
 }

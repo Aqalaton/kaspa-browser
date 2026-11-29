@@ -8,14 +8,17 @@ A web page that opens **server-free apps by name**, in any ordinary browser. Not
 
 **Testnet only** (Kaspa testnet-10, Arweave via ar.io's testnet). Never use a key that holds real money.
 
-Try it: **https://aqalaton.github.io/kaspa-browser/#canvas**, a shared pixel canvas (one cell every 6 seconds per painter).
+Try it: **https://aqalaton.github.io/kaspa-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
 
 ## This browser on Arweave
 
 Every version of the browser itself can be stored on Arweave (`tools/publish-site.mjs`): each file as an item, tied into one site by an
 Arweave path manifest, so that version lives at one address that never changes. The versions are listed in `site-versions.json`.
 
-- **Newest on Arweave (testnet):** https://ar-io.dev/Zj7W4wtkR6pmDzD1dhJbVPW90hPNQMGp5kAZiX5-OOo/#canvas (commit `b536d0e`).
+- **Newest on Arweave (testnet):** https://ar-io.dev/pWsz0ZXO6MDUjKTTRwpZ4mmxqjF0HpYuV3t3qbX2oOA/canvas.kaspa (see `site-versions.json`).
+- **Apps by path:** an app opens at `<site>/canvas.kaspa`. The manifest's fallback (and GitHub Pages' `404.html`) send any path to the
+  browser's page, which opens the app the path names, so one ArNS name for the browser gives every app an address, e.g.
+  `https://<name>.ar.io/canvas.kaspa`. Old `#canvas` links still work.
 - The gateway serves each version from its own sub-domain, so versions are isolated from each other and from other sites.
 - The 11 MB Kaspa SDK is stored in pieces (`kaspa/wasm.json`); the browser joins them and checks their SHA-256 before using them.
 

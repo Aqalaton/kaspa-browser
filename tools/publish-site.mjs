@@ -47,7 +47,8 @@ for (const [p, bytes] of files) {
   console.log('  ' + p.padEnd(40), String(bytes.length).padStart(9), 'bytes ->', up.id, up.free ? '(free)' : '');
 }
 // the manifest
-const manifest = { manifest: 'arweave/paths', version: '0.2.0', index: { path: 'index.html' }, paths };
+// fallback: any path the manifest does not list (canvas.kaspa, kasia.kaspa) gets the browser's page, which opens the app the path names
+const manifest = { manifest: 'arweave/paths', version: '0.2.0', index: { path: 'index.html' }, fallback: { id: paths['index.html'].id }, paths };
 const mItem = await buildDataItem({ data: new TextEncoder().encode(JSON.stringify(manifest)), signer, tags: [{ name: 'Content-Type', value: 'application/x.arweave-manifest+json' }, { name: 'App-Name', value: 'KaspaBrowser' }, { name: 'Kind', value: 'site' }, { name: 'Version', value: version }, { name: 'Commit', value: commit }] });
 const m = await upload(mItem, { endpoint: ENDPOINT });
 const url = GATEWAY + '/' + m.id + '/';
