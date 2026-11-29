@@ -185,6 +185,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const keepTarget = (l, t) => { l.push(t); if (l.length > 50) l.shift(); };
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
   let pruned = { at: 0, daa: null };
+  // the node's own tip DAA (unverified: used only before this page has verified a tip, to decide whether a block has had time to settle)
+  async function nodeTipDaa() { try { return BigInt((await rpc.getBlockDagInfo()).virtualDaaScore); } catch { return null; } }
   async function pruningDaa() {
     if (Date.now() - pruned.at < 60000) return pruned.daa;
     try { const pp = (await rpc.getBlockDagInfo()).pruningPointHash; pruned = { at: Date.now(), daa: BigInt((await rpc.getBlock({ hash: pp, includeTransactions: false })).block.header.daaScore) }; }
@@ -217,12 +219,15 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
-    // never on the chain: NO node has the block, though it is old enough to have reached every node (SETTLE_DAA before the newest verified tip)
-    // and new enough that every node still keeps it (PRUNE_MARGIN_DAA after the pruning point). A block nodes know but cannot prove, or one too new
-    // or too old to judge, says nothing.
-    if (!known && daa !== null && lastTipDaa !== null && BigInt(daa) < lastTipDaa - SETTLE_DAA) {
-      const pd = await pruningDaa();
-      if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true };
+    // Not on the chain: no node could prove the block (none has it, or none has it on its chain), though it is old enough to have settled everywhere
+    // (SETTLE_DAA before the newest tip) and new enough that every node still keeps it and its proof (PRUNE_MARGIN_DAA after the pruning point).
+    // Whoever named it lied. A block too new or too old to judge says nothing (gone).
+    if (daa !== null) {
+      const tip = lastTipDaa !== null ? lastTipDaa : await nodeTipDaa();
+      if (tip !== null && BigInt(daa) < tip - SETTLE_DAA) {
+        const pd = await pruningDaa();
+        if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true, known };
+      }
     }
     return { gone: true };
   }
@@ -235,7 +240,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       const at = current();
       if (at && at.hash) {
         const r = await provenAt(at.hash, at.daa === undefined ? null : at.daa);
-        if (r.missing) return fail('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain', 'feed');
+        if (r.missing) return fail('the feed sent block ' + at.hash.slice(0, 12) + ', which no node can prove on the chain though nodes keep blocks that old', 'feed');
         if (r.gone) stats.skipped++;
         else {
           if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
@@ -336,7 +341,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i], r = await provenAt(s.last.hash, s.last.daa === undefined ? null : s.last.daa);
       if (r.gone) { h.gone++; unbroken = false; continue; }
-      let why = r.bad || (r.missing ? 'no node has that block, though it is newer than what nodes prune: it was never on the chain' : null);
+      let why = r.bad || (r.missing ? 'no node can prove that block on the chain, though nodes keep blocks that old' : null);
       if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
       if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); continue; }
       h.proven++;
@@ -384,7 +389,14 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
     let sender = key ? outs.get(key) : null;
-    if (sender) { outs.delete(key); stats.chained++; }
+    if (sender) {
+      // a coin made by an earlier lane transaction (known here, so the feed need not name it): its spender must still have signed for it. An
+      // unproven earlier transaction could have made a coin carrying anybody's script.
+      outs.delete(key); stats.chained++;
+      const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(sender.amount), scriptPublicKey: sender.spk } } })) };
+      const r = checkInput(tx, 0); stats.sigChecks++;
+      if (r !== 'ok') throw lie('an order spends a coin of an earlier lane transaction without a valid signature for it (' + id.slice(0, 12) + ')');
+    }
     else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
       // signed like a plain single-key coin, but the feed names no such coin: without it the order would silently count for nobody, and the lane tip
       // (ids, versions, positions) would not show it. That is censorship by omission, so it is a lie.
@@ -415,7 +427,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         } else second = { addr: null, spk: spk1 };                       // not a plain coin: no renewer, as on the node's full data
       } else throw new Error('the lane feed does not name the second coin of a script spend (an older feed): reading the node instead');
     }
-    t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isPlainCoin(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk }); });
+    t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isPlainCoin(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk, amount: o.value }); });
     if (outs.size > 200000) for (const k of [...outs.keys()].slice(0, 50000)) outs.delete(k);
     stats.txs++;
     const known = (s, x) => ({ ...x, verboseData: { utxoEntry: { scriptPublicKey: s.spk, verboseData: s.addr ? { scriptPublicKeyAddress: s.addr } : {} } } });

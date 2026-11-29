@@ -48,5 +48,20 @@ answers = [{ chainBlockAcceptedTransactions: [], removedChainBlockHashes: [hex(1
 await idx.poll();
 ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...and removing block 2 moves that stretch\'s end back to block 1');
 
+// ---- blocks out of order are refused (a source slipping in a block dated before the real ones, or a stretch of its own)
+{
+  const lies = [];
+  let answers2 = [{ chainBlockAcceptedTransactions: [block(1, 1000), block(2, 1010), block(3, 990), block(4, 1010), block(5, 1020)], removedChainBlockHashes: [] }];
+  const rpc2 = { async getVirtualChainFromBlockV2() { return answers2.shift() || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; } };
+  const idx2 = createLaneReplay({ rpc: rpc2, startHash: hex(999), startDaa: '900', lane: { subnetworkId: sub, start: null, kaspa: k }, onLie: w => lies.push(w) });
+  await idx2.catchUp();
+  ok(lies.length === 2 && idx2.stretches.length === 1 && idx2.stretches[0].last.hash === hex(1005), 'a block older than the one before it, or one repeating the lane\'s last blue score, is a lie and is not played');
+  const lies3 = [];
+  let answers3 = [{ chainBlockAcceptedTransactions: [block(1, 800)], removedChainBlockHashes: [] }];
+  const idx3 = createLaneReplay({ rpc: { async getVirtualChainFromBlockV2() { return answers3.shift() || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; } }, startHash: hex(999), startDaa: '900', lane: { subnetworkId: sub, start: null, kaspa: k }, onLie: w => lies3.push(w) });
+  await idx3.catchUp();
+  ok(lies3.length === 1 && idx3.stretches.length === 0, 'a block dated before the app\'s own start is a lie');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane checks passed');
 process.exit(fails ? 1 : 0);

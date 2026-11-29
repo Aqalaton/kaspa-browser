@@ -97,5 +97,23 @@ ok(noCoin.length === 1 && /did not give the plain coin/.test(noCoin[0]), 'a node
   ok(typeof forgedE === 'string' && /did not sign/.test(forgedE), 'a forged ECDSA signature is caught');
 }
 
+// ---- a coin made by an earlier lane transaction: whoever spends it must still have signed for it
+{
+  const realId = t => new k.Transaction({ version: 1, lockTime: 0n, subnetworkId: t.subnetworkId, gas: 0n, payload: t.payload,
+    inputs: t.inputs.map(i => ({ previousOutpoint: i.previousOutpoint, signatureScript: i.signatureScript, sequence: 0n, sigOpCount: 0, computeBudget: 11 })),
+    outputs: t.outputs.map(o => ({ value: BigInt(o.value), scriptPublicKey: o.scriptPublicKey })) }).id;
+  const victimSpk = '000020' + '33'.repeat(32) + 'ac';                          // a coin carrying someone else's script
+  const t1 = { ...tx, outputs: [{ value: '100000', scriptPublicKey: victimSpk }] };
+  t1.inputs = [{ ...tx.inputs[0], signatureScript: '41' + hex(schnorr.sign(sighashAll({ ...t1, inputs: [{ ...tx.inputs[0], verboseData: { utxoEntry: entry0 } }] }, 0), priv)) + '01' }];
+  const id1 = realId(t1);
+  const t2 = { ...tx, inputs: [{ previousOutpoint: { transactionId: id1, index: 0 }, signatureScript: '41' + '00'.repeat(64) + '01', sequence: '0', computeBudget: 11 }], outputs: [] };
+  const id2 = realId(t2);
+  const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32),
+    txs: [{ transactionId: id1, mergeIndex: 1, tx: t1, entry0 }, { transactionId: id2, mergeIndex: 2, tx: t2 }] }] });
+  const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+  let caught = null; try { await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch (e) { caught = e; }
+  ok(caught && caught.lie && /without a valid signature/.test(caught.message), 'spending a coin an earlier lane transaction made, without a valid signature for it, is caught (it would have counted for the coin\'s script)');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');
 process.exit(fails ? 1 : 0);

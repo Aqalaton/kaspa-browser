@@ -61,12 +61,14 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   };
   const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness,
     onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
-  let provedStretches = -1;
-  const proveHistory = () => { const n = idx.stretches.length; if (n === provedStretches) return null; provedStretches = n; return lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
+  // the history is proven again whenever any stretch's last block changes (a new stretch, or a block added to the newest one), not only when their
+  // number does: a feed adding orders to a quiet lane's last stretch must meet a proof at its own new block
+  let provedKey = null;
+  const proveHistory = () => { const key = idx.stretches.map(s => s.last.hash).join(','); if (key === provedKey) return null; provedKey = key; return lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
   // the first checks run before the app sees anything: the lane's history, stretch by stretch, and the chain's tip
   onStatus({ ...stats, phase: 'checking the lane against the chain' });
+  await lc.check();                                                  // the tip first: the history check judges blocks against the verified tip
   await proveHistory();
-  await lc.check();
   lieSink = halt;
   if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();

@@ -65,6 +65,13 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (!a) continue;
       list.push({ o, a });
     }
+    // chain blocks come in order: each one's DAA score is above the one before (the start's, for the first), and a lane block's blue score above the
+    // lane's last. A source that sends one out of order (to slip in a block dated before the real ones, or a stretch of its own) lied: the block is not played.
+    if (!(daa > lastDaa) || (laneCtx && world.lane && !(BigInt(laneCtx.blueScore) > BigInt(world.lane.blue)))) {
+      onLie('the source sent a block (' + String(hash).slice(0, 12) + ') that is not newer than the one before it (DAA score ' + daa + ' after ' + lastDaa
+        + (laneCtx && world.lane ? '; lane blue score ' + laneCtx.blueScore + ' after ' + world.lane.blue : '') + ')');
+      return;
+    }
     const st = stretches.length ? { ...stretches[stretches.length - 1], last: { ...stretches[stretches.length - 1].last } } : null;
     history.push({ hash, daa, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st } });
     if (history.length > HISTORY_KEEP) history.shift();
