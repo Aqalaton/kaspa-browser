@@ -17,7 +17,7 @@
 // A feed block: { hash, blueScore, daaScore, parentTimestamp, parentSeqCommit, txs: [{ transactionId, version, mergeIndex, payload }] }, in chain order,
 // only blocks that accepted transactions of the lane. `parentTimestamp` is the selected parent's header timestamp (the lane tip's context uses it).
 import { checkInput } from './sigcheck.js';
-import { verifyHeader } from './headers.js';
+import { verifyHeader, EASY_FACTOR } from './headers.js';
 const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
 
 /** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
@@ -151,6 +151,8 @@ export function sameLane(end, lane, sawActivity = !!lane, atBlue = null) {
 const HIDE_CHECKS = 3;
 /** How far (in blue score, about blocks) the node's tip may trail a second node's before it counts as behind: about a minute. */
 export const NODE_LAG_MAX = 600n;
+/** A block this much newer (in DAA score, about an hour) than a node's pruning point is one every node must still have. */
+export const PRUNE_MARGIN_DAA = 36000n;
 /**
  * `witness` (optional): a second node, found separately (or a function giving it, or null while it is being found). Each check it must (a) see the block just checked as a chain block, so a node showing the page
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
@@ -161,18 +163,51 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, prevSink = null;
   /** A verified proof at `hash`: { block blue score, the proof checked against the block's header } or { gone } or { bad: why }. */
-  async function provenAt(hash) {
-    let b, p, proof;
-    try {
-      b = (await rpc.getBlock({ hash, includeTransactions: false })).block;
-      p = (await rpc.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
-      proof = await rpc.getSeqCommitLaneProof({ blockHash: hash, laneKey });
-    } catch (e) { return { gone: String(e && e.message || e) }; }
-    const hv = verifyHeader(kaspa, b.header, hash), pv = verifyHeader(kaspa, p.header, b.verboseData.selectedParentHash);
-    if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
-    if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
-    try { return { blue: BigInt(b.header.blueScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
-    catch (e) { return { bad: String(e.message || e) }; }
+  // Targets (difficulty) seen on verified headers: from the second node's own tip when there is one (a reference the node cannot set), else from the
+  // node's. A header whose target is more than EASY_FACTOR times easier than their median is refused: a branch mined at an easy target of its own.
+  const refTargets = [], ownTargets = [];
+  const median = l => [...l].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))[l.length >> 1];
+  const tooEasy = t => { const ref = refTargets.length >= 3 ? refTargets : ownTargets.length >= 5 ? ownTargets : null; return !!ref && t > median(ref) * EASY_FACTOR; };
+  const keepTarget = (l, t) => { l.push(t); if (l.length > 50) l.shift(); };
+  async function noteWitnessTarget() {
+    const w = wit(); if (!w) return;
+    try { const s = (await w.getSink()).sink, h = (await w.getBlock({ hash: s, includeTransactions: false })).block.header, v = verifyHeader(kaspa, h, s); if (v.ok) keepTarget(refTargets, v.target); } catch { /* no answer */ }
+  }
+  // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
+  let pruned = { at: 0, daa: null };
+  async function pruningDaa() {
+    if (Date.now() - pruned.at < 60000) return pruned.daa;
+    try { const pp = (await rpc.getBlockDagInfo()).pruningPointHash; pruned = { at: Date.now(), daa: BigInt((await rpc.getBlock({ hash: pp, includeTransactions: false })).block.header.daaScore) }; }
+    catch { /* keep the old one */ }
+    return pruned.daa;
+  }
+  /**
+   * A verified lane proof at `hash` (`daa`: its DAA score, if the page knows it): { blue, end } (the block's blue score, the proof checked against
+   * its header), { bad: why }, { gone } (no node has the block, and it is older than nodes keep: nothing can be said), or { missing } (no node has it,
+   * though it is newer than every node's pruning point: it was never on the chain, so whoever named it lied).
+   * Both headers must hash to their blocks and meet their proof of work, the block must name its selected parent as a parent, and neither target may
+   * be far easier than the chain's. A node that cannot give the block is not believed on that: the second node is asked.
+   */
+  async function provenAt(hash, daa = null) {
+    for (const node of [rpc, wit()].filter(Boolean)) {
+      let b, p, proof;
+      try {
+        b = (await node.getBlock({ hash, includeTransactions: false })).block;
+        p = (await node.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
+        proof = await node.getSeqCommitLaneProof({ blockHash: hash, laneKey });
+      } catch { continue; }                                            // this node cannot: try the other
+      const ph = b.verboseData.selectedParentHash;
+      const hv = verifyHeader(kaspa, b.header, hash, ph), pv = verifyHeader(kaspa, p.header, ph);
+      if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
+      if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
+      if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
+      keepTarget(ownTargets, hv.target);
+      try { return { blue: BigInt(b.header.blueScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      catch (e) { return { bad: String(e.message || e) }; }
+    }
+    const pd = daa === null ? null : await pruningDaa();
+    if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true };
+    return { gone: true };
   }
   async function check() {
     if (busy) return null; busy = true;
@@ -180,7 +215,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       let why = null;
       const at = current();
       if (at && at.hash) {
-        const r = await provenAt(at.hash);
+        const r = await provenAt(at.hash, at.daa === undefined ? null : at.daa);
+        if (r.missing) { stats.bad++; onLie('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain'); return false; }
         if (r.gone) stats.skipped++;
         else {
           if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
@@ -204,6 +240,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           if (lagging >= HIDE_CHECKS) { stats.bad++; onLie('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks'); return false; }
         } catch { /* one of them did not answer */ }
       }
+      await noteWitnessTarget();
       // the chain's tip: has the lane moved past what the page has played?
       let sink = null; try { sink = (await rpc.getSink()).sink; } catch { /* no answer */ }
       if (sink) {
@@ -252,9 +289,9 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null };
     let unbroken = true;
     for (let i = list.length - 1; i >= 0; i--) {
-      const s = list[i], r = await provenAt(s.last.hash);
+      const s = list[i], r = await provenAt(s.last.hash, s.last.daa === undefined ? null : s.last.daa);
       if (r.gone) { h.gone++; unbroken = false; continue; }
-      let why = r.bad || null;
+      let why = r.bad || (r.missing ? 'no node has that block, though it is newer than what nodes prune: it was never on the chain' : null);
       if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
       if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why); continue; }
       h.proven++;
@@ -330,9 +367,13 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (outs.size > 200000) for (const k of [...outs.keys()].slice(0, 50000)) outs.delete(k);
     stats.txs++;
     const known = (s, x) => ({ ...x, verboseData: { utxoEntry: { scriptPublicKey: s.spk, verboseData: s.addr ? { scriptPublicKeyAddress: s.addr } : {} } } });
+    // Only what was checked here goes on. The feed's own `verboseData` on an input (which coin it spends, whose address that is) is NOT covered by the
+    // transaction id, nor by the lane tip: passed on, it would let a feed relabel its own correctly signed order as anybody's. So it is dropped from
+    // every input, and only a sender established above (a chained lane output, or a named coin whose signature checked) is put back.
+    const bare = x => { const { verboseData: _unchecked, ...rest } = x; return rest; };
     return {
       ...t, verboseData: { transactionId: id }, fromFeed: true,       // (its sender is checked here: the page's own signature check skips it)
-      inputs: t.inputs.map((x, i) => (i === 0 && sender ? known(sender, x) : i === 1 && second ? known(second, x) : x)),
+      inputs: t.inputs.map((x, i) => (i === 0 && sender ? known(sender, bare(x)) : i === 1 && second ? known(second, bare(x)) : bare(x))),
     };
   }
 

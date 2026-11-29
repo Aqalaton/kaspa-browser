@@ -159,6 +159,31 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(got.join() === 't1,t3' && gone.join() === 't3' && sc.lastHash === 'b2x', 'the scanner keeps only Kasia payloads, and a block leaving the chain withdraws its messages');
 }
 
+// ---- a lane feed cannot relabel an order as someone else's (the feed's own input data is not covered by the transaction id or the lane tip)
+{
+  const { createLaneFeedRpc, laneSenderOf } = await import('../src/chain/lanefeed.js');
+  const SUB = '73fac52e00000000000000000000000000000000', victim = 'kaspatest:qvictimvictimvictimvictimvictimvictimvictimvictim';
+  const fakeKaspa = { Transaction: class { constructor() { this.id = 'aa'.repeat(32); } }, addressFromScriptPublicKey: () => null };
+  const tx = { version: 1, lockTime: '0', subnetworkId: SUB, gas: '0', payload: '',
+    inputs: [{ previousOutpoint: { transactionId: 'bb'.repeat(32), index: 0 }, signatureScript: '41' + '00'.repeat(65), sequence: '0', computeBudget: 11,
+      verboseData: { utxoEntry: { scriptPublicKey: '000020' + '11'.repeat(32) + 'ac', verboseData: { scriptPublicKeyAddress: victim } } } }], outputs: [] };
+  const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5', daaScore: '5', parentTimestamp: '1', parentSeqCommit: 'dd'.repeat(32),
+    txs: [{ transactionId: 'aa'.repeat(32), mergeIndex: 1, tx }] }] });            // names no coin (no entry0): nothing to check the signature against
+  const feed = createLaneFeedRpc({ kaspa: fakeKaspa, url: 'http://feed', subnetworkId: SUB, network: 'testnet-10', fetchImpl: async () => ({ ok: true, text: async () => body }) });
+  const r = await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) });
+  ok(laneSenderOf(r.chainBlockAcceptedTransactions[0].acceptedTransactions[0]) === null, 'a feed that labels an order with someone else\'s address, naming no coin to check, gets the order counted for nobody');
+}
+
+// ---- the browser refuses exactly the orders every reader would ignore, so no fee is paid for an order that never counts
+{
+  const ok1 = orderRefusal({ t: 'paint', x: 1, y: 2, c: 3 }) === null;
+  const wide = orderRefusal({ t: 'say', text: 'é'.repeat(1000) });            // 1,000 characters but 2,000 bytes as sent
+  const keyed = orderRefusal({ t: 'say', m: { toString: 1 } });
+  let deep = {}; for (let i = 0; i < 17; i++) deep = { d: deep };
+  ok(ok1 && /bytes as sent/.test(wide || '') && /reserved key/.test(keyed || '') && /nested too deep/.test(orderRefusal({ t: 'say', deep }) || ''),
+    'orders are refused by their size in bytes as sent, inherited key names (toString...) and nesting, as readers refuse them');
+}
+
 // ---- the wallet's message for a pasted key: says exactly what is wrong
 {
   const { keyProblem } = await import('../src/browser/login.js');

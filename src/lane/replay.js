@@ -26,7 +26,7 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *   catchUp(onProgress)    poll until level with the chain
  *   world                  { tick, lane, ev: [{ t, a, o }] }
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
- *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, lane } }]. After a quiet spell longer than
+ *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, daa, lane } }]. After a quiet spell longer than
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
  */
@@ -59,8 +59,8 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
     if (laneCtx) {
       const fresh = !world.lane || laneExpired(world.lane.blue, laneCtx.blueScore);   // a new stretch: the tip restarts (as laneNext does)
       world.lane = laneNext(lane.kaspa, laneKey, world.lane, laneCtx);
-      if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, lane: world.lane } });
-      else stretches[stretches.length - 1].last = { hash, lane: world.lane };
+      if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, daa: String(daa), lane: world.lane } });
+      else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
     for (const { o, a } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o }); stats.orders++; }
     history[history.length - 1].laneAfter = world.lane;
@@ -90,7 +90,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
   return {
     poll,
     async catchUp(onProgress) { for (;;) { const r = await poll(); if (onProgress) onProgress(stats.blocks); if (!r.blocks) return; } },
-    laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, lane: h.laneAfter } : null; },
+    laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, daa: String(h.daa), lane: h.laneAfter } : null; },
     get world() { return world; },
     get stretches() { return stretches; },
     get lastDaa() { return lastDaa; },

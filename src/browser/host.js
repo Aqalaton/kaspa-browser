@@ -45,18 +45,31 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   await idx.catchUp(n => onStatus({ ...stats, phase: 'replaying the lane: ' + n + ' blocks' }));
   // every 10 s the lane tip the indexer rebuilt must match a node's lane proof, checked against a header the browser verified, and the chain's tip
   // must not show lane activity the feed has not sent; and each stretch of the lane's history is proven at its last block (src/chain/lanefeed.js)
-  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, witness,
-    onLie: why => { stats.lie = why; onStatus({ ...stats }); }, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
-  lc.start();
-  let provedStretches = -1;
-  const proveHistory = () => { const n = idx.stretches.length; if (n === provedStretches) return; provedStretches = n; lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
-  proveHistory();
+  // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
+  // (a reload) is the way on; the loader then skips the feed that failed.
   let sent = [], stopped = false;
-  const sendAll = () => { const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const halt = why => {
+    if (stats.lie) return;
+    stats.lie = why; stopped = true; lc.stop();
+    post({ kb: KB, type: 'halt', why });
+    onStatus({ ...stats });
+  };
+  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, witness,
+    onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
+  let provedStretches = -1;
+  const proveHistory = () => { const n = idx.stretches.length; if (n === provedStretches) return null; provedStretches = n; return lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
+  // the first checks run before the app sees anything: the lane's history, stretch by stretch, and the chain's tip
+  onStatus({ ...stats, phase: 'checking the lane against the chain' });
+  await proveHistory();
+  await lc.check();
+  if (stats.lie) return { stats, resend() {}, stop() {}, get halted() { return true; } };
+  lc.start();
+  const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
+      if (stopped) break;
       proveHistory();                                                  // a new stretch began (the lane woke after a long quiet spell)
       const ev = show(idx.world.ev), d = diffEvents(sent, ev), tick = idx.world.tick;
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
@@ -67,5 +80,5 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); } };
+  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); }, get halted() { return !!stats.lie; } };
 }

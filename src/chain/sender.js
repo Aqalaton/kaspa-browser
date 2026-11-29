@@ -57,7 +57,7 @@ export function payloadDepth(s) {
   }
   return max;
 }
-function hasBadKey(v) {
+export function hasBadKey(v) {
   const stack = [v];
   while (stack.length) {
     const x = stack.pop();

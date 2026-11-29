@@ -55,7 +55,10 @@ What this protects, and what it does not:
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). It also checks the chain's current tip (a feed that stops sending
    new orders is reported within about 30 s), proves each stretch of the lane's history at its last block (after a quiet spell longer than the
    finality depth, about 12 hours, Kaspa restarts a lane's tip, so one proof covers one stretch; the bar says if older stretches are too old to
-   prove), and asks a second node, picked separately, to confirm the first node's chain and that it is not lagging. `src/lane/replay.js` keeps every order in the lane with the tick
+   prove), and asks a second node, picked separately, to confirm the first node's chain and that it is not lagging. Proof headers must link to
+   their parent and their target must not be far easier than the second node's. The app sees its orders only after the first checks pass, and a
+   failed check HALTS it: no more orders, nothing more signed, and on reload the feed that failed is skipped for an hour. A feed cannot relabel an
+   order's sender: only senders the browser checked count. `src/lane/replay.js` keeps every order in the lane with the tick
    it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
@@ -73,7 +76,12 @@ What this protects, and what it does not:
 | `canvas.kaspa` | a shared pixel canvas in its own Kaspa lane | none (lane orders only) |
 | `kasia.kaspa` | encrypted messages, compatible with the [Kasia](https://github.com/K-Kluster/Kasia) messenger | `kasia`, `store` |
 
-An app's record lists the abilities it may ask for (`caps`); an app cannot ask for more. The person is asked once per tab.
+An app's record lists the abilities it may ask for (`caps`); an app cannot ask for more. The person is asked once per tab, in one prompt naming
+all of them. An app learns the person's address only after they log in for it, allow it, or approve one of its orders.
+
+**Orders are public.** An app has no network, but anything the person signs for it goes into its lane, where anyone can read it; an app could
+write what it has seen into an order. So every order is shown as it will be signed, an app holding an ability never gets "don't ask again", and
+other apps' orders allowed without asking are capped (10 a minute, 200 a tab).
 
 - **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
   browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
@@ -160,6 +168,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   `.github/workflows/leaks.yml`), and was tested by hand in Chrome, Firefox 161 and WebKit (29 Nov 2026). Not in Safari itself: run
   `test/leaks.html` there before trusting it (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then
   `/test/leaks.html` and `/test/leaks.html?control`).
+- The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
+  checked against a list served with it. On GitHub Pages the page, and its saved wallet, share an origin with every other Pages site of the account.
+- Kasia messages are read from one node's data, without a lane proof or a signature check: a dishonest node could hide one or forge its sender.
 - Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
   checked as a full light client would (difficulty and total work).
 
