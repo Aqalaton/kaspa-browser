@@ -32,6 +32,8 @@ export const laneKeyOf = (kaspa, subnetworkId) => kaspa.seqCommitLaneKey(subnetw
 export const isLaneTx = (t, subnetworkId) => Number(t.version) >= 1 && String(t.subnetworkId || '').toLowerCase() === subnetworkId;
 
 const P2PK = /^0000(20[0-9a-f]{64}ac)$/;
+/** A signature script that is one Schnorr signature with SIGHASH_ALL: how a plain pay-to-public-key coin is spent (sigcheck.js checkInput). */
+export const PLAIN_SIG = /^41[0-9a-fA-F]{128}01$/;
 /** A script public key as the node sends it ("0000" + script hex): is it a plain pay-to-public-key script? */
 export const isP2pk = spk => typeof spk === 'string' && P2PK.test(spk.toLowerCase());
 
@@ -146,6 +148,7 @@ export function sameLane(end, lane, sawActivity = !!lane, atBlue = null) {
  *      (`latest()` -> { blue }), the feed is behind or hiding orders: said after `HIDE_CHECKS` checks in a row (so a feed a few seconds behind is not
  *      called a liar). Without this, a feed that simply stopped sending would never be caught: step 1 only checks blocks the feed itself sent.
  * A block that went away in a reorganisation, or a node that does not answer, says nothing (stats.skipped).
+ * onLie(why, who): who failed: 'feed' (the lane's data), 'node' (a header or proof) or 'nodes' (the two nodes disagree: either may be lying).
  * checkStretches(list): proves each stretch of the lane's history (src/lane/replay.js `stretches`) at its last block, once (see there).
  */
 const HIDE_CHECKS = 3;
@@ -216,17 +219,17 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       const at = current();
       if (at && at.hash) {
         const r = await provenAt(at.hash, at.daa === undefined ? null : at.daa);
-        if (r.missing) { stats.bad++; onLie('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain'); return false; }
+        if (r.missing) { stats.bad++; onLie('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain', 'feed'); return false; }
         if (r.gone) stats.skipped++;
         else {
           if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
           stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
-          if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why); return false; }
+          if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); return false; }
           // the second node: if it knows the block, it must be on its chain too (an old block it has pruned says nothing)
           if (wit()) {
             let w = null; try { w = (await wit().getBlock({ hash: at.hash, includeTransactions: false })).block; } catch { /* pruned, or never seen */ }
             offAt = w && w.verboseData && w.verboseData.isChainBlock === false ? offAt + 1 : 0;
-            if (offAt >= HIDE_CHECKS) { stats.bad++; onLie('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own'); return false; }
+            if (offAt >= HIDE_CHECKS) { stats.bad++; onLie('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own', 'nodes'); return false; }
           }
         }
       }
@@ -237,7 +240,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           const lag = BigInt(b.virtualDaaScore) - BigInt(a.virtualDaaScore);
           lagging = lag > NODE_LAG_MAX ? lagging + 1 : 0;
           stats.witness.lag = String(lag);
-          if (lagging >= HIDE_CHECKS) { stats.bad++; onLie('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks'); return false; }
+          if (lagging >= HIDE_CHECKS) { stats.bad++; onLie('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks', 'nodes'); return false; }
         } catch { /* one of them did not answer */ }
       }
       await noteWitnessTarget();
@@ -245,7 +248,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       let sink = null; try { sink = (await rpc.getSink()).sink; } catch { /* no answer */ }
       if (sink) {
         const r = await provenAt(sink), mine = latest();
-        if (r.bad) { stats.bad++; onLie('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad); return false; }
+        if (r.bad) { stats.bad++; onLie('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad, 'node'); return false; }
         if (!r.gone) {
           const e = r.end;
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
@@ -253,12 +256,12 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
           let odd = null;
           if (e.active && mine && e.blueScore === BigInt(mine.blue)) {
-            if (e.tip !== mine.tip) { stats.bad++; onLie('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to'); return false; }
+            if (e.tip !== mine.tip) { stats.bad++; onLie('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to', 'feed'); return false; }
           } else if (e.active && (!mine || e.blueScore > BigInt(mine.blue))) odd = 'the lane moved at blue score ' + e.blueScore + ', but the feed has not sent it (behind or hiding orders)';
           else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show';
           behind = odd ? behind + 1 : 0;
           stats.tip = { hash: sink, active: e.active, behind };
-          if (behind >= HIDE_CHECKS) { stats.bad++; onLie(odd); return false; }
+          if (behind >= HIDE_CHECKS) { stats.bad++; onLie(odd, 'feed'); return false; }
         }
         // the second node must have the node's tip of the previous check (about ten seconds, a hundred blocks, deep: settled) on its own chain. A node
         // showing a branch of its own, mined with real proof of work that the header check cannot tell from the real chain, is caught here. (The newest
@@ -271,7 +274,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
             const agrees = !!(w && w.verboseData && w.verboseData.isChainBlock);
             if (agrees) stats.witness.checked++; else stats.witness.skipped++;
             offChain = agrees ? 0 : offChain + 1;
-            if (offChain >= HIDE_CHECKS) { stats.bad++; onLie('a second node does not have the node\'s chain on its own chain, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own'); return false; }
+            if (offChain >= HIDE_CHECKS) { stats.bad++; onLie('a second node does not have the node\'s chain on its own chain, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own', 'nodes'); return false; }
           }
         }
         prevSink = sink;
@@ -293,7 +296,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       if (r.gone) { h.gone++; unbroken = false; continue; }
       let why = r.bad || (r.missing ? 'no node has that block, though it is newer than what nodes prune: it was never on the chain' : null);
       if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
-      if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why); continue; }
+      if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); continue; }
       h.proven++;
       if (unbroken) h.provenFrom = s.firstTick;
     }
@@ -306,6 +309,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
 // ---- the lane-only feed, read by a page ------------------------------------------------------------------------------------------------------------
 
 const spkHexOf = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
+/** The address of a script public key (as a node sends it), worked out here rather than taken from the node's own label. */
+export const addressOfSpk = (kaspa, s, network) => { try { const a = kaspa.addressFromScriptPublicKey(spkHexOf(s), network); return a ? a.toString() : null; } catch { return null; } };
 
 /**
  * A lane feed client shaped like the node calls an indexer makes (src/chain/indexer.js: getVirtualChainFromBlockV2), so the same rules play it. It asks a
@@ -338,6 +343,11 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
     let sender = key ? outs.get(key) : null;
     if (sender) { outs.delete(key); stats.chained++; }
+    else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isP2pk(spkHexOf(e.entry0.scriptPublicKey)))) {
+      // signed like a plain single-key coin, but the feed names no such coin: without it the order would silently count for nobody, and the lane tip
+      // (ids, versions, positions) would not show it. That is censorship by omission, so it is a lie.
+      throw lie('the lane feed did not name the plain coin an order spends (' + id.slice(0, 12) + '): it would have dropped that order');
+    }
     else if (in0 && e.entry0 && isP2pk(spkHexOf(e.entry0.scriptPublicKey))) {
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;

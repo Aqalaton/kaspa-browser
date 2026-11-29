@@ -60,17 +60,18 @@ async function allowApp(name, rec, loggedInForIt = false) {
 }
 /** Tell the app the person's address, if it may know it (after they logged in for it, approved one of its orders, or allowed it). */
 const tellMe = (name, post) => { if (S.me && granted.has(name + ':me')) post({ kb: KB, type: 'me', address: S.me }); };
-const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (frame) { frame.remove(); frame = null; } };
+let hosting = null, kasiaStarting = null;   // the frame a lane host / a Kasia host is being started for (one at a time, per app)
+const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } hosting = kasiaStarting = null; if (frame) { frame.remove(); frame = null; } };
 /** May this app use this ability? Only if its record lists it (`caps`): an app cannot ask for more than its record says. */
 const hasCap = (rec, cap) => !!rec && Array.isArray(rec.caps) && rec.caps.includes(cap);
 // what an app keeps between visits (`store`): the browser keeps it for it (a sealed app has no storage of its own), per app and per address
 const storeKey = name => 'kb.store.' + name + '.' + S.me;
-const STORE_MAX = 2 * 1024 * 1024;
+const STORE_MAX = 2 * 1024 * 1024, STORE_TOTAL = 3 * 1024 * 1024;   // per app; all apps together (a browser keeps about 5 MB a site: the wallet always fits)
 
 async function home() {
   current = null; stopApp();
   $('addr').value = '';
-  const list = Object.entries(names).map(([n, r]) => '<li><a href="' + n + NAME_END + '" data-app="' + n + '">' + n + NAME_END + '</a> <span>' + (r.title || '') + (r.about ? ' &middot; ' + r.about : '') + '</span></li>').join('');
+  const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
   $('home').innerHTML = '<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>';
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
@@ -84,13 +85,13 @@ async function open(name) {
   if (blocked) { stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
   stopApp();
   current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
-  S.verify = S.lane = null; S.phase = 'fetching ' + name + ' from Arweave...'; bar();
+  S.verify = S.lane = null; S.phase = 'fetching ' + esc(name) + ' from Arweave...'; bar();
   let html;
   try {
-    const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + src + '...'; bar(); } });
+    const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + esc(src) + '...'; bar(); } });
     html = got.text;
-    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + rec.sha256.slice(0, 10) + '...)</span> from ' + got.source;
-  } catch (e) { S.phase = '<span class="bad">' + (e.message || e) + '</span>'; bar(); return; }
+    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source);
+  } catch (e) { S.phase = '<span class="bad">' + esc(e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;
   let sealedHtml;
   try { sealedHtml = (await sealApp(html)).html; } catch (e) { S.phase = '<span class="bad">' + esc(name) + NAME_END + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
@@ -101,37 +102,47 @@ async function open(name) {
   frame.title = rec.title || name;
   frame.srcdoc = sealedHtml;
   $('view').append(frame);
-  S.phase = 'starting ' + name; bar();
+  S.phase = 'starting ' + esc(name); bar();
 }
 
 // ---- the app's messages (only from its own frame)
 window.addEventListener('message', async e => {
   if (!frame || e.source !== frame.contentWindow) return;
   const m = e.data; if (!m || m.kb !== KB) return;
-  const name = current, rec = names[name], post = msg => frame && frame.contentWindow.postMessage(msg, '*');
+  // Everything below may wait (a node, the person). The answer goes only to the frame that asked, and only while it is still the open app: after
+  // the person moves on, a late result is stopped and dropped, never attached to the next app (whose frame is another).
+  const f = frame, name = current, rec = names[name];
+  const live = () => frame === f && current === name;
+  const post = msg => { if (live()) f.contentWindow.postMessage(msg, '*'); };
   if (m.type === 'ready') {
     tellMe(name, post);                                              // only to an app the person let know who they are
     if (host) { host.resend(); return; }
+    if (hosting === f) return;                                      // being started already (a repeated 'ready')
     if (!rec.lane) { S.phase = '<span class="ok">' + esc(name) + ' ready</span>'; bar(); return; }     // an app without a lane of its own (Kasia reads the whole chain)
+    hosting = f;
     try {
       if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      if (!live()) return;
       // a second, independent node for the lane check, found in the background (opening the app never waits for it)
       if (!witnessAsked) { witnessAsked = true; connectWitness(kaspa, rec.network, rpc.url).then(w => { witness = w; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { S.witness = false; bar(); }); }
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
-      host = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, onStatus: s => {
-        if (s.lie && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);
-        if (current !== name) return;
-        if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : '') + '.';
-        else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : s.phase;
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, onStatus: s => {
+        if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
+        if (!live()) return;
+        if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';
+        else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
-        const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span>'
+        const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks)</span>' : '');
-        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source) + hist;
+        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         bar();
       } });
-    } catch (err) { S.phase = '<span class="bad">' + (err.message || err) + '</span>'; bar(); }
+      if (!live()) { h.stop(); return; }                             // the person moved on while it started
+      host = h;
+    } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span>'; bar(); } }
+    finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'login') {
     // the app asks who the person is: logging in for it says yes; someone already logged in is asked
     const was = !!S.me;
@@ -140,10 +151,13 @@ window.addEventListener('message', async e => {
     tellMe(name, post);
   } else if (m.type === 'send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
-    const why = !rec.lane ? 'this app has no lane to send orders into' : host && host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
+    const why = !rec.lane ? 'this app has no lane to send orders into' : !host ? 'this app\'s lane is still being checked: try again in a moment'
+      : host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
-    if (confirming) { reply({ ok: false, error: 'another order is waiting for you' }); return; }
+    if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
+    if (!live()) return;
+    if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     const order = JSON.parse(JSON.stringify(m.order));            // exactly what is shown is what is signed
     const times = (autoSent.get(name) || []).filter(t => Date.now() - t < 60000), total = autoSent.get(name + ':n') || 0;
     const auto = allowed.has(name + ':' + order.t) && times.length < AUTO_PER_MIN && total < AUTO_PER_TAB;
@@ -152,7 +166,7 @@ window.addEventListener('message', async e => {
       let ok = false; try { ok = await confirmOrder(name, rec, order); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
     } else { times.push(Date.now()); autoSent.set(name, times); autoSent.set(name + ':n', total + 1); }
-    if (host && host.halted) { reply({ ok: false, error: 'this app\'s lane failed a check while you decided: nothing was signed' }); return; }
+    if (!live() || !host || host.halted) { reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
     if (!granted.has(name + ':me')) { granted.add(name + ':me'); tellMe(name, post); }   // its order is signed by this address, which is public
     try {
       const s = await senderFor(rec);
@@ -165,28 +179,41 @@ window.addEventListener('message', async e => {
     if (!granted.has(name + ':store') && !(await allowApp(name, rec))) return;
     if (m.type === 'store.load') { let v = null; try { v = JSON.parse(localStorage.getItem(storeKey(name))); } catch { /* none */ } post({ kb: KB, type: 'store', value: v }); return; }
     let text; try { text = JSON.stringify(m.value); } catch { return; }
-    if (text && text.length <= STORE_MAX) { try { localStorage.setItem(storeKey(name), text); } catch { /* storage full or off */ } }
+    if (!text || text.length > STORE_MAX) return;
+    let used = 0;
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('kb.store.') && k !== storeKey(name)) used += (localStorage.getItem(k) || '').length; } } catch { /* off */ }
+    if (used + text.length > STORE_TOTAL) return;                      // every app's data together: at most STORE_TOTAL
+    try { localStorage.setItem(storeKey(name), text); } catch { /* storage full or off */ }
   } else if (m.type === 'kasia.start') {
     // ---- `kasia`: the person's Kasia messages, opened here with their key, streamed to the app
-    if (!hasCap(rec, 'kasia') || kasiaHost) return;
-    if (!S.me) { await login(); if (!S.me) return; }
+    if (!hasCap(rec, 'kasia') || kasiaHost || kasiaStarting === f) return;
+    kasiaStarting = f;
+    try {
+    if (!S.me) { await login(); if (!S.me || !live()) return; }
     if (!granted.has(name + ':kasia') && !(await allowApp(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); return; }
     tellMe(name, post);
     try {
       if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
       const posKey = 'kb.kasia.pos.' + S.me;
-      kasiaHost = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
+      if (!live()) return;
+      const kh = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
         store: { get: () => JSON.parse(localStorage.getItem(posKey)), set: v => { try { localStorage.setItem(posKey, JSON.stringify(v)); } catch { /* off */ } } },
-        onStatus: s => { if (current !== name) return; S.phase = s.phase === 'live' ? '<span class="ok">reading Kasia messages from the chain</span> (no indexer)' : s.phase; bar(); } });
-    } catch (err) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span>'; bar(); }
+        onStatus: s => { if (!live()) return; S.phase = s.phase === 'live' ? '<span class="ok">reading Kasia messages from the chain</span> (no indexer)' : esc(s.phase); bar(); } });
+      if (!live()) { kh.stop(); return; }
+      kasiaHost = kh;
+    } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span>'; bar(); } }
+    } finally { if (kasiaStarting === f) kasiaStarting = null; }
   } else if (m.type === 'kasia.send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
     if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me) { reply({ ok: false, error: 'not allowed' }); return; }
     const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
     const why = kasiaRefusal(req);
     if (why) { reply({ ok: false, error: why }); return; }
-    if (!(await confirmKasia(name, req))) { reply({ ok: false, error: 'you cancelled it' }); return; }
+    if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
+    confirming = true;
+    let ok = false; try { ok = await confirmKasia(name, req); } finally { confirming = false; }
+    if (!ok || !live()) { reply({ ok: false, error: 'you cancelled it' }); return; }
     try {
       const { payload, payments } = kasiaPayload(req);
       const r = await (await nativeSender(rec)).sendPayload(payload, payments);
@@ -218,13 +245,18 @@ async function nativeSender(rec) {                      // ordinary transactions
   if (!native) { native = createSender({ kaspa, rpc, privateKeyHex, network: rec.network }); await native.refreshFeerate(); await native.refreshUtxos(); }
   return native;
 }
+/** Text as the person must see it: characters that reorder or hide text (direction overrides, zero-width marks) shown as \u codes, so an order
+ * cannot look like something it is not. The order signed is the one built from the app's object, not from this text. */
+const visible = t => String(t).replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u061C]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 /** Ask the person to allow an app an ability (once per tab). */
 function askAbility(name, what) {
+  if (confirming) return Promise.resolve(false);                    // another dialog is open: say no now; the app may ask again
+  confirming = true;
   return new Promise(resolve => {
     const d = $('perm');
     $('p-app').textContent = name + NAME_END; $('p-what').textContent = what;
-    const done = ok => { d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; resolve(ok); };
-    $('p-ok').onclick = () => done(true); $('p-no').onclick = () => done(false); d.onclose = () => resolve(false);
+    const done = ok => { d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; confirming = false; resolve(ok); };
+    $('p-ok').onclick = () => done(true); $('p-no').onclick = () => done(false); d.onclose = () => { confirming = false; resolve(false); };
     d.showModal();
   });
 }
@@ -248,7 +280,7 @@ function confirmOrder(name, rec, order) {
     const d = $('confirm');
     $('c-app').textContent = name + NAME_END;
     $('c-lane').textContent = rec.lane.subnetworkId.slice(0, 8);
-    $('c-order').textContent = JSON.stringify(order, null, 1);
+    $('c-order').textContent = visible(JSON.stringify(order, null, 1));
     $('c-kind').textContent = order.t;
     $('c-again').checked = false;
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read

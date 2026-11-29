@@ -39,7 +39,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, log }) : rpc;
   const stats = { source: src === rpc ? 'node' : 'feed', laneCheck: null, lie: null, tick: null, events: 0 };
-  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, log });
+  const blame = who => (who === 'feed' && stats.source === 'node' ? 'node' : who);   // without a feed, the lane's data is the node's
+  let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
+  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network,
+    onLie: why => lieSink(why, 'node'), log });
   const startTick = idx.world.tick;
   onStatus({ ...stats, phase: 'replaying the lane' });
   await idx.catchUp(n => onStatus({ ...stats, phase: 'replaying the lane: ' + n + ' blocks' }));
@@ -48,9 +51,9 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
   // (a reload) is the way on; the loader then skips the feed that failed.
   let sent = [], stopped = false;
-  const halt = why => {
+  const halt = (why, who = 'feed') => {
     if (stats.lie) return;
-    stats.lie = why; stopped = true; lc.stop();
+    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop();
     post({ kb: KB, type: 'halt', why });
     onStatus({ ...stats });
   };
@@ -62,7 +65,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   onStatus({ ...stats, phase: 'checking the lane against the chain' });
   await proveHistory();
   await lc.check();
-  if (stats.lie) return { stats, resend() {}, stop() {}, get halted() { return true; } };
+  lieSink = halt;
+  if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();
   const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();

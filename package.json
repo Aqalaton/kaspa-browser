@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && node -e \"require('fs').copyFileSync('dist/index.html', 'dist/404.html')\"",
     "build-app": "node tools/build-app.mjs",
-    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs"
+    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^1.3.0",

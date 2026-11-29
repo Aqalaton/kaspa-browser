@@ -10,7 +10,8 @@
 //   3. the lane tip moves by the block's lane context;
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
 import { decodeOrder } from '../chain/sender.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired } from '../chain/lanefeed.js';
+import { checkInput } from '../chain/sigcheck.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -30,7 +31,7 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
  */
-export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {} }) {
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', onLie = () => {}, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
@@ -48,7 +49,17 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
       const o = decodeOrder(t.payload || '');
       if (!o) continue;
       if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored
-      const a = laneSenderOf(t) || (o.t === 'save' ? 'script' : null);
+      // the sender. A feed's transactions were checked as they came (lanefeed.js checkTx). A node's are checked here: the signature of the first input
+      // must match the coin the node says it spends (Kaspa's signature hash commits to that coin), and the address is worked out from that coin's
+      // script, never taken from the node's label. A node that fails this lied (onLie); an order from a coin that is not a plain one counts for nobody.
+      let a = null;
+      if (t.fromFeed) a = laneSenderOf(t);
+      else {
+        const r = checkInput(t, 0);
+        if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + String(t.verboseData && t.verboseData.transactionId || '').slice(0, 12) + ')');
+        else if (r === 'ok') a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network);
+      }
+      a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;
       list.push({ o, a });
     }

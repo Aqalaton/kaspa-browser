@@ -8,6 +8,9 @@ import { sigOps } from './compat.js';
 import { blake3 } from '@noble/hashes/blake3';
 
 export const MAGIC = 'PMMO1'; // marks our payloads among everything else on the chain
+/** Fees: Kaspa's minimum fee rate (Toccata: 100 sompi a gram), the most this browser pays per gram whatever a node estimates (10 times that), and the
+ * most it pays for one transaction (0.05 KAS). A node that reports a huge fee rate cannot make an order cost the wallet. */
+export const FEERATE_MIN = 100n, FEERATE_MAX = 1000n, FEE_MAX = 5_000_000n;
 
 // ---- which world an order is for (rules version 13)
 // Snapshots, checkpoints, votes and challenges name their world (`game`: game.created), but plain orders (walk, gather, say, ...) did not: an order counted
@@ -108,7 +111,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   };
   const privateKey = new kaspa.PrivateKey(privateKeyHex);
   const address = privateKey.toKeypair().toAddress(network).toString();
-  let feerate = 100n;     // sompi per gram of transaction mass; refreshed from the node
+  let feerate = FEERATE_MIN;   // sompi per gram of transaction mass; refreshed from the node, never above FEERATE_MAX (a node cannot set the fee)
   let cur = null;         // the entry the next transaction spends
   let queue = Promise.resolve();
 
@@ -116,7 +119,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     try {
       const est = await rpc.getFeeEstimate({});
       const b = est.estimate && est.estimate.normalBuckets && est.estimate.normalBuckets[0];
-      if (b) feerate = BigInt(Math.ceil(b.feerate));
+      if (b) { const f = BigInt(Math.ceil(b.feerate)); feerate = f < FEERATE_MIN ? FEERATE_MIN : f > FEERATE_MAX ? FEERATE_MAX : f; }
     } catch { /* keep the last value */ }
   }
 
@@ -144,6 +147,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     const probeOut = [...payments, { address, amount: have - paid - 1000n }];
     const probe = makeTx(inputs, probeOut, payload);
     const fee = kaspa.calculateTransactionMass(network, probe, 1) * feerate + (lane ? LANE_MARGIN : 2000n);
+    if (fee > FEE_MAX) throw new Error('the network fee would be ' + (Number(fee) / 1e8).toFixed(4) + ' KAS, more than the ' + Number(FEE_MAX) / 1e8 + ' KAS this browser allows for one transaction');
     const change = have - paid - fee;
     if (change < 0n) throw new Error('not enough funds');
     const outs = [...payments, { address, amount: change }];

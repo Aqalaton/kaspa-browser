@@ -168,7 +168,12 @@ export function showLogin(network = 'testnet-10') {
         if (!pw.input.value) { pw.say('Type the password you chose for this device.', 'bad'); pw.input.focus(); return; }
         if (performance.now() < waitUntil) return;
         busy(btn, true, 'Unlocking...'); pw.say('');
-        try { const hex = await openVault(v, pw.input.value); if (v.key === OLD_VAULT) { await saveVault(hex, v.address, pw.input.value); store.del(OLD_VAULT); } finish({ privateKeyHex: hex, address: v.address }); }
+        try {
+          const hex = await openVault(v, pw.input.value), address = await addressOf(hex);   // worked out from the key: the stored address is only a label
+          if (address !== v.address) throw new Error('This saved login does not match its own key (it was changed). Use "Forget this login", then your words.');
+          if (v.key === OLD_VAULT) { await saveVault(hex, address, pw.input.value); store.del(OLD_VAULT); }
+          finish({ privateKeyHex: hex, address });
+        }
         catch (e) {
           tries++; waitUntil = performance.now() + Math.min(8000, 700 * tries); busy(btn, false, 'Unlock'); pw.input.select();
           clearInterval(timer);
