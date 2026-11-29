@@ -10,6 +10,23 @@ A web page that opens **server-free apps by name**, in any ordinary browser. Not
 
 Try it: **https://aqalaton.github.io/kaspa-browser/#canvas**, a shared pixel canvas (one cell every 6 seconds per painter).
 
+## This browser on Arweave
+
+Every version of the browser itself can be stored on Arweave (`tools/publish-site.mjs`): each file as an item, tied into one site by an
+Arweave path manifest, so that version lives at one address that never changes. The versions are listed in `site-versions.json`.
+
+- **Newest on Arweave (testnet):** https://ar-io.dev/Zj7W4wtkR6pmDzD1dhJbVPW90hPNQMGp5kAZiX5-OOo/#canvas (commit `b536d0e`).
+- The gateway serves each version from its own sub-domain, so versions are isolated from each other and from other sites.
+- The 11 MB Kaspa SDK is stored in pieces (`kaspa/wasm.json`); the browser joins them and checks their SHA-256 before using them.
+
+What this protects, and what it does not:
+- A version cannot be changed after it is published: a dishonest or hacked website cannot quietly swap the browser you open by its id.
+- The gateway is still trusted to hand over the right bytes for an id. A checking client (for example ar.io's verifying extension) removes
+  that; a plain browser tab does not check.
+- A version's name list and blocklist are frozen in it. A later blocklist entry does not reach an older version (next: signed list updates).
+- Testnet items are served only by ar.io's testnet gateway, which some networks cannot reach (one got 403). On Arweave's main network the same
+  version would be on every gateway; that costs AR, so it is a decision for the project's owner.
+
 ## How opening `canvas.kaspa` works
 
 1. **The name.** Names end in `.kaspa`. The browser never guesses at names from other Kaspa registries (KNS `.kas`, dotk.name `.k`): it says
@@ -119,8 +136,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 
 ## Known limits
 
-- **The page itself is served by a website,** and whoever serves it could change it. Next: the browser itself on Arweave under its own
-  hash, kept small enough to read, and signing through a wallet extension instead of a key in the page.
+- **The page you open from a website** could be changed by whoever serves it. Each version is also on Arweave under its own id (above);
+  next: signing through a wallet extension instead of a key in the page.
 - The name list is fixed and served with the page. The registry that replaces it is drafted in `docs/names-registry.md`.
 - An app replays its lane from its start: fine for small apps; busy apps will need snapshots.
 - The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).

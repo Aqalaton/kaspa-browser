@@ -1,0 +1,14 @@
+{
+ "note": "Versions of the Kaspa browser itself stored on Arweave (tools/publish-site.mjs). Open one at <gateway>/<manifest>/.",
+ "versions": [
+  {
+   "manifest": "Zj7W4wtkR6pmDzD1dhJbVPW90hPNQMGp5kAZiX5-OOo",
+   "url": "https://ar-io.dev/Zj7W4wtkR6pmDzD1dhJbVPW90hPNQMGp5kAZiX5-OOo/",
+   "network": "arweave-testnet (ar.io)",
+   "version": "0.1.0",
+   "commit": "b536d0e",
+   "files": 13,
+   "at": "2026-11-29"
+  }
+ ]
+}
