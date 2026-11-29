@@ -7,7 +7,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { buildDataItem, upload, fetchData, AR_TESTNET_UPLOAD, AR_TESTNET_GATEWAY } from '../src/arweave.js';
+import { buildDataItem, upload, fetchData, AR_TESTNET_UPLOAD, AR_TESTNET_GATEWAY, AR_MAINNET_UPLOAD } from '../src/arweave.js';
+// ARWEAVE_MAINNET=yes (the owner's go-ahead): Arweave mainnet through ArDrive Turbo's free tier (an app is far under 105 KiB); refused, never
+// charged, if it is not free. The record then names mainnet gateways.
+const MAINNET = process.env.ARWEAVE_MAINNET === 'yes';
+const ENDPOINT = MAINNET ? AR_MAINNET_UPLOAD : AR_TESTNET_UPLOAD, READ = MAINNET ? 'https://turbo-gateway.com' : AR_TESTNET_GATEWAY;
+const GATEWAYS = MAINNET ? ['https://arweave.net', 'https://turbo-gateway.com'] : [AR_TESTNET_GATEWAY];
 import { loadSigner } from './arweave-signer.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,19 +26,21 @@ const laneFile = read('lane.json'), app = { ...(laneFile || {}), ...(read('app.j
 if (!app.network) { console.error('src/apps/' + name + '/app.json (or lane.json) must name the network'); process.exit(1); }
 const item = await buildDataItem({ data, signer, tags: [
   { name: 'Content-Type', value: 'text/html' }, { name: 'App-Name', value: 'KaspaBrowser' }, { name: 'Kind', value: 'app' }, { name: 'Name', value: name }, { name: 'SHA-256', value: sha256 }] });
-const up = await upload(item, { endpoint: AR_TESTNET_UPLOAD });
+if (MAINNET && item.bytes.length > 107520) { console.error('over the free item size: nothing uploaded'); process.exit(1); }
+const up = await upload(item, { endpoint: ENDPOINT });
+if (MAINNET && !up.free) { console.error('Turbo did not take it for free: stopping (nothing paid)'); process.exit(1); }
 console.log('uploaded', name, '|', data.length, 'bytes | id', up.id, '| free', up.free);
 let back = null;
-for (let i = 0; i < 30 && !back; i++) { try { back = await fetchData({ gateway: AR_TESTNET_GATEWAY, id: up.id }); } catch { await new Promise(r => setTimeout(r, 4000)); } }
+for (let i = 0; i < 30 && !back; i++) { try { back = await fetchData({ gateway: READ, id: up.id }); } catch { await new Promise(r => setTimeout(r, 4000)); } }
 if (!back) { console.error('the gateway does not serve it yet: the record is NOT written'); process.exit(1); }
 if (crypto.createHash('sha256').update(back).digest('hex') !== sha256) { console.error('the gateway served other bytes: the record is NOT written'); process.exit(1); }
-console.log('read back through', AR_TESTNET_GATEWAY, ': sha256 matches');
+console.log('read back through', READ, ': sha256 matches');
 // a copy served with the browser itself, named by its hash: a fallback for whoever cannot reach the gateway (the hash check makes it as good)
 fs.mkdirSync(path.join(ROOT, 'public/apps'), { recursive: true });
 fs.writeFileSync(path.join(ROOT, 'public/apps', sha256 + '.html'), data);
 const listFile = path.join(ROOT, 'public/names.json');
 const list = JSON.parse(fs.readFileSync(listFile, 'utf8'));
-list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: [AR_TESTNET_GATEWAY], mirrors: ['apps/' + sha256 + '.html'],
+list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: GATEWAYS, mirrors: ['apps/' + sha256 + '.html'],
   network: app.network, ...(Array.isArray(app.caps) && app.caps.length ? { caps: app.caps } : {}),
   ...(laneFile ? { created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } } : {}) };
 fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');

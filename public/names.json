@@ -4,10 +4,14 @@
   "canvas": {
    "title": "Kaspa Canvas",
    "about": "a shared pixel canvas: one cell every 6 seconds",
-   "arweave": "hXoyRQXfSGFV3PMKzIxYWZLP4rQ2Xztkl3edZPpnAec",
-   "sha256": "c862286d20b9c7fa884e5d194416efc0b15fbb13fbf46abd3bb040ed8238c8db",
+   "arweave": "QIymMFnjzo-UWbQg9z_pBsaUk6v-FCIoLgw3RsJ7Lec",
+   "sha256": "ebb77b4351a2d1d98c10922f9cda010c933c7860c48a89f4d324535986456121",
    "gateways": [
-    "https://ar-io.dev"
+    "https://arweave.net",
+    "https://turbo-gateway.com"
+   ],
+   "mirrors": [
+    "apps/ebb77b4351a2d1d98c10922f9cda010c933c7860c48a89f4d324535986456121.html"
    ],
    "network": "testnet-10",
    "created": "2026-11-28T23:46:42.270Z",
@@ -19,18 +23,16 @@
     "feeds": [
      "https://impose-widescreen-debug-date.trycloudflare.com"
     ]
-   },
-   "mirrors": [
-    "apps/c862286d20b9c7fa884e5d194416efc0b15fbb13fbf46abd3bb040ed8238c8db.html"
-   ]
+   }
   },
   "kasia": {
    "title": "Kasia",
    "about": "encrypted messages on Kaspa, compatible with the Kasia app (testnet-10)",
-   "arweave": "kOGmwoj-8-RN0qBlaaVioVhgDdkX3Lww2XE4BgrBcVQ",
+   "arweave": "97dRqAStNAQD7H18YQN6Zx23CP-Xh8cxIMD8RazCKSI",
    "sha256": "1e16b4c4e4ad754e529a3fb395f71a76c37748a355c54680fa95bf81d5027e2d",
    "gateways": [
-    "https://ar-io.dev"
+    "https://arweave.net",
+    "https://turbo-gateway.com"
    ],
    "mirrors": [
     "apps/1e16b4c4e4ad754e529a3fb395f71a76c37748a355c54680fa95bf81d5027e2d.html"

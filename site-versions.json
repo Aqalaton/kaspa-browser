@@ -20,6 +20,28 @@
    "commit": "f6a9d23",
    "files": 14,
    "at": "2026-11-29"
+  },
+  {
+   "manifest": "pDXp2KA_fdXmx7Pq6FRAR1Wi-K-CcUrbESlbcEuDI_o",
+   "url": "https://arweave.net/pDXp2KA_fdXmx7Pq6FRAR1Wi-K-CcUrbESlbcEuDI_o/",
+   "network": "arweave-mainnet",
+   "version": "0.1.0",
+   "commit": "8113e68",
+   "files": 60,
+   "uploaded": 59,
+   "reused": 1,
+   "at": "2026-11-29"
+  },
+  {
+   "manifest": "2Tlah3U569bjmwW7ZAQcj_GRuZXH0cT-O7CoUYUF6DA",
+   "url": "https://arweave.net/2Tlah3U569bjmwW7ZAQcj_GRuZXH0cT-O7CoUYUF6DA/",
+   "network": "arweave-mainnet",
+   "version": "0.1.0",
+   "commit": "8113e68",
+   "files": 60,
+   "uploaded": 2,
+   "reused": 58,
+   "at": "2026-11-29"
   }
  ]
 }

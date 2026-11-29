@@ -37,6 +37,23 @@ so nobody (the project included) can take or edit someone else's name; the proje
 - The treasury address and what the money is spent on are published. Anyone can see every payment on the chain.
 - Paying the treasury buys a name, nothing else: the rules give the treasury no power over names.
 
+## 3a. Changing the prices or the treasury
+
+The price list and the treasury address are settings in the registry's rules, and they can change, in the open:
+
+- **A change is a new version of the registry's rules with a start time** at least `NOTICE` ahead (30 days). Every browser shows pending
+  changes during the notice. From the start time, browsers apply the new rules; before it, the old ones. Everyone replays the registry the
+  same way, so everyone agrees on who owns what across the change.
+- **Never retroactive.** Time already paid for stays paid. A new price applies to registrations and renewals made after the start time, so
+  anyone may renew at the old price during the notice.
+- **Public.** The current and pending prices and treasury address are in the published rules, each change with its date.
+- **The fork rule still holds** (as for every rules change): people who think a change is unfair can keep the old rules.
+- **Prices are in KAS**, whose value moves, so they are reviewed a few times a year. A dollar price would need an outside price feed, which
+  would be a new party to trust.
+
+**The treasury should be a multi-signature address from the start** (for example 2 of 3 keys kept in different places): a lost or stolen
+key then does not force a change of address, and one stolen key cannot take the funds.
+
 ## 4. Reserved names
 
 - **Protocol words**, never registrable: `kaspa`, `kas`, `www`, `admin`, `registry`, `names`, `browser`, `wallet`, `official`, `support`,
@@ -88,5 +105,5 @@ apps can then charge fees the same way.
 ## 9. Before mainnet
 
 - Prices (`BASE` and the tiers) at real prices.
-- The treasury address, and how it is kept (a multi-signature address is safer than one key).
+- The treasury address: a multi-signature address (section 3a), set before the first registration.
 - The browser itself on Arweave under its own hash, signing through a wallet extension, and an outside review of the registry's rules.
