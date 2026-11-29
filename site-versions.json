@@ -30,7 +30,9 @@
    "files": 60,
    "uploaded": 59,
    "reused": 1,
-   "at": "2026-11-29"
+   "at": "2026-11-29",
+   "source": "64bad54",
+   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)"
   },
   {
    "manifest": "2Tlah3U569bjmwW7ZAQcj_GRuZXH0cT-O7CoUYUF6DA",
@@ -41,7 +43,9 @@
    "files": 60,
    "uploaded": 2,
    "reused": 58,
-   "at": "2026-11-29"
+   "at": "2026-11-29",
+   "source": "64bad54",
+   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)"
   }
  ]
 }
