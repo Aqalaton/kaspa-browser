@@ -110,7 +110,7 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 
 - **The page itself is served by a website,** and whoever serves it could change it. Next: the browser itself on Arweave under its own
   hash, kept small enough to read, and signing through a wallet extension instead of a key in the page.
-- The name list is fixed and served with the page.
+- The name list is fixed and served with the page. The registry that replaces it is drafted in `docs/names-registry.md`.
 - An app replays its lane from its start: fine for small apps; busy apps will need snapshots.
 - The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).
 - Items on Arweave's testnet may not be kept for ever.
