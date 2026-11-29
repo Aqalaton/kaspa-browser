@@ -52,6 +52,18 @@
   <label><input type="checkbox" id="c-again"> Don't ask again for "<span id="c-kind"></span>" orders from this app until I close this tab</label>
   <div class="row"><button id="c-no">Cancel</button><button id="c-ok" class="main">Sign and send</button></div>
 </dialog>
+<dialog id="perm">
+  <h2>Allow <span id="p-app"></span>?</h2>
+  <p style="margin:0 0 6px">It asks to <span id="p-what"></span></p>
+  <p class="dim" style="margin:0">Until you close this tab. You can say no and keep using the app without it.</p>
+  <div class="row"><button id="p-no">No</button><button id="p-ok" class="main">Allow</button></div>
+</dialog>
+<dialog id="kconfirm">
+  <h2><span id="k-app"></span> asks you to send</h2>
+  <p class="dim" style="margin:0 0 6px">To <span id="k-to" style="overflow-wrap:anywhere"></span>, as a Kasia message on the Kaspa testnet. <span id="k-what"></span></p>
+  <pre id="k-text"></pre>
+  <div class="row"><button id="k-no">Cancel</button><button id="k-ok" class="main">Seal and send</button></div>
+</dialog>
 <script type="module" src="./src/browser/loader.js"></script>
 </body>
 </html>

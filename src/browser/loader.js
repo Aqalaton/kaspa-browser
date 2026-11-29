@@ -13,6 +13,7 @@ import { connectNode, hostLane } from './host.js';
 import { KB, orderRefusal } from './protocol.js';
 import { sandboxedHtml, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
+import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,11 +29,18 @@ function bar() {
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
 }
 
-let names = {}, blocklist = null, kaspa = null, rpc = null, frame = null, host = null, current = null, sender = null;
+let names = {}, blocklist = null, kaspa = null, rpc = null, frame = null, host = null, current = null, sender = null, kasiaHost = null;
 const allowed = new Set();            // `${name}:${kind}`: order kinds the person said not to ask about again, until the tab closes
+const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes
+const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (frame) { frame.remove(); frame = null; } };
+/** May this app use this ability? Only if its record lists it (`caps`): an app cannot ask for more than its record says. */
+const hasCap = (rec, cap) => !!rec && Array.isArray(rec.caps) && rec.caps.includes(cap);
+// what an app keeps between visits (`store`): the browser keeps it for it (a sealed app has no storage of its own), per app and per address
+const storeKey = name => 'kb.store.' + name + '.' + S.me;
+const STORE_MAX = 2 * 1024 * 1024;
 
 async function home() {
-  current = null; if (host) { host.stop(); host = null; } if (frame) { frame.remove(); frame = null; }
+  current = null; stopApp();
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="#' + n + '">' + n + NAME_END + '</a> <span>' + (r.title || '') + (r.about ? ' &middot; ' + r.about : '') + '</span></li>').join('');
   $('home').innerHTML = '<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>';
@@ -45,8 +53,8 @@ async function open(name) {
   if (!rec) { S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
   // the blocklist, before anything is fetched: a blocked name, or code with a blocked hash under any name, is not opened
   const blocked = nameBlock(blocklist, name) || hashBlock(blocklist, rec.sha256);
-  if (blocked) { if (host) { host.stop(); host = null; } if (frame) { frame.remove(); frame = null; } current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
-  if (host) { host.stop(); host = null; } if (frame) { frame.remove(); frame = null; }
+  if (blocked) { stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
+  stopApp();
   current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
   S.verify = S.lane = null; S.phase = 'fetching ' + name + ' from Arweave...'; bar();
   let html;
@@ -73,6 +81,7 @@ window.addEventListener('message', async e => {
   if (m.type === 'ready') {
     if (S.me) post({ kb: KB, type: 'me', address: S.me });
     if (host) { host.resend(); return; }
+    if (!rec.lane) { S.phase = '<span class="ok">' + esc(name) + ' ready</span>'; bar(); return; }     // an app without a lane of its own (Kasia reads the whole chain)
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
@@ -88,7 +97,7 @@ window.addEventListener('message', async e => {
     if (S.me) post({ kb: KB, type: 'me', address: S.me });
   } else if (m.type === 'send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
-    const why = orderRefusal(m.order);
+    const why = !rec.lane ? 'this app has no lane to send orders into' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } post({ kb: KB, type: 'me', address: S.me }); }
     const order = JSON.parse(JSON.stringify(m.order));            // exactly what is shown is what is signed
@@ -96,6 +105,38 @@ window.addEventListener('message', async e => {
     try {
       const s = await senderFor(rec);
       const r = await s.sendOrder(order);
+      reply({ ok: true, txId: r.txId });
+    } catch (err) { reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
+  } else if (m.type === 'store.load' || m.type === 'store.save') {
+    // ---- `store`: what the app keeps between visits, kept by the browser per app and per address
+    if (!hasCap(rec, 'store') || !S.me) return;
+    if (m.type === 'store.load') { let v = null; try { v = JSON.parse(localStorage.getItem(storeKey(name))); } catch { /* none */ } post({ kb: KB, type: 'store', value: v }); return; }
+    let text; try { text = JSON.stringify(m.value); } catch { return; }
+    if (text && text.length <= STORE_MAX) { try { localStorage.setItem(storeKey(name), text); } catch { /* storage full or off */ } }
+  } else if (m.type === 'kasia.start') {
+    // ---- `kasia`: the person's Kasia messages, opened here with their key, streamed to the app
+    if (!hasCap(rec, 'kasia') || kasiaHost) return;
+    if (!S.me) { await login(); if (!S.me) return; post({ kb: KB, type: 'me', address: S.me }); }
+    if (!granted.has(name + ':kasia') && !(await askAbility(name, 'read and send your Kasia messages. It will see the text of your messages (sealed for your key, opened here), never your key, and it has no network to pass them on.'))) { post({ kb: KB, type: 'kasia.denied' }); return; }
+    granted.add(name + ':kasia');
+    try {
+      if (!kaspa) kaspa = await loadKaspa();
+      if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      const posKey = 'kb.kasia.pos.' + S.me;
+      kasiaHost = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
+        store: { get: () => JSON.parse(localStorage.getItem(posKey)), set: v => { try { localStorage.setItem(posKey, JSON.stringify(v)); } catch { /* off */ } } },
+        onStatus: s => { if (current !== name) return; S.phase = s.phase === 'live' ? '<span class="ok">reading Kasia messages from the chain</span> (no indexer)' : s.phase; bar(); } });
+    } catch (err) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span>'; bar(); }
+  } else if (m.type === 'kasia.send') {
+    const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
+    if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me) { reply({ ok: false, error: 'not allowed' }); return; }
+    const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
+    const why = kasiaRefusal(req);
+    if (why) { reply({ ok: false, error: why }); return; }
+    if (!(await confirmKasia(name, req))) { reply({ ok: false, error: 'you cancelled it' }); return; }
+    try {
+      const { payload, payments } = kasiaPayload(req);
+      const r = await (await nativeSender(rec)).sendPayload(payload, payments);
       reply({ ok: true, txId: r.txId });
     } catch (err) { reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
   }
@@ -117,6 +158,36 @@ async function senderFor(rec) {
     senders.set(k, s);
   }
   return senders.get(k);
+}
+let native = null;
+async function nativeSender(rec) {                      // ordinary transactions (no lane): Kasia's
+  if (!native) { native = createSender({ kaspa, rpc, privateKeyHex, network: rec.network }); await native.refreshFeerate(); await native.refreshUtxos(); }
+  return native;
+}
+/** Ask the person to allow an app an ability (once per tab). */
+function askAbility(name, what) {
+  return new Promise(resolve => {
+    const d = $('perm');
+    $('p-app').textContent = name + NAME_END; $('p-what').textContent = what;
+    const done = ok => { d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; resolve(ok); };
+    $('p-ok').onclick = () => done(true); $('p-no').onclick = () => done(false); d.onclose = () => resolve(false);
+    d.showModal();
+  });
+}
+/** Show what a Kasia request will send, as the browser will seal it (never text the app wrote about it). */
+function confirmKasia(name, r) {
+  return new Promise(resolve => {
+    const d = $('kconfirm');
+    $('k-app').textContent = name + NAME_END; $('k-to').textContent = r.to;
+    $('k-what').textContent = r.kind === 'handshake'
+      ? (r.theirAlias ? 'Accept the conversation (a reply handshake).' : 'Start a conversation (a handshake).') + ' It pays them ' + Number(HANDSHAKE_SOMPI) / 1e8 + ' test KAS, as Kasia does.'
+      : 'This encrypted message (only they can read it):';
+    $('k-text').textContent = r.kind === 'comm' ? r.text : '';
+    $('k-text').hidden = r.kind !== 'comm';
+    const done = ok => { d.onclose = null; d.close(); $('k-ok').onclick = $('k-no').onclick = null; resolve(ok); };
+    $('k-ok').onclick = () => done(true); $('k-no').onclick = () => done(false); d.onclose = () => resolve(false);
+    d.showModal();
+  });
 }
 function confirmOrder(name, rec, order) {
   return new Promise(resolve => {

@@ -27,6 +27,32 @@ Try it: **https://aqalaton.github.io/kaspa-browser/#canvas**, a shared pixel can
    browser refuses anything that is not a short plain app order, shows you the order exactly as it will be signed, and signs it only into
    that app's own lane.
 
+## Apps
+
+| Name | What it is | Abilities it may ask for |
+|---|---|---|
+| `canvas.kaspa` | a shared pixel canvas in its own Kaspa lane | none (lane orders only) |
+| `kasia.kaspa` | encrypted messages, compatible with the [Kasia](https://github.com/K-Kluster/Kasia) messenger | `kasia`, `store` |
+
+An app's record lists the abilities it may ask for (`caps`); an app cannot ask for more. The person is asked once per tab.
+
+- **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
+  browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
+  and the text. The app sees the text of its user's own messages, and has no network to pass it on.
+- **`store`**: what the app keeps between visits (a sealed app has no storage of its own), kept by the browser per app and per address.
+
+### Kasia, compatibly
+
+- The cipher is Kasia's: the recipient's x-only key from their Schnorr address, ECDH with a random ephemeral key, HKDF-SHA256, ChaCha20-Poly1305;
+  `nonce(12) || ephemeral key(33) || ciphertext || tag(16)`. It was checked both ways against Kasia's own cipher code compiled natively, and
+  messages sealed by Kasia's code are the test fixtures (`test/fixtures/kasia-vectors.json`).
+- Payloads, handshakes (aliases, `isResponse`), the 0.2 KAS paid with a handshake and the "first payment is the recipient" rule follow Kasia's
+  `staging` branch. Tried live on testnet-10: a handshake, its acceptance and messages both ways, in about 7 seconds.
+- **No indexer.** Messages are read from the chain while the page is open, and since the last visit if that was within 20 minutes. Kasia's
+  public indexers did not answer on 29 Nov 2026; an indexer (Kasia's, or one you run) would add older history, labelled as not verified.
+- **Who talks to whom is public**: the contents are sealed, the addresses on the transactions are not.
+- Kasia's own app now defaults to testnet-12; this browser is on testnet-10.
+
 ## The protocol between the browser and an app
 
 Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js` (`connectBrowser`).
@@ -41,6 +67,10 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | browser | `tick` | `tick` |
 | browser | `me` | `address` |
 | browser | `sent` | `id`, `ok`, `txId` or `error` |
+| app | `store.load`, `store.save` | `value` (with the `store` ability) |
+| browser | `store` | `value` |
+| app | `kasia.start`; `kasia.send` | `id`, `kind` (`handshake`/`comm`), `to`, `alias`, `theirAlias?`, `text?` (with the `kasia` ability) |
+| browser | `kasia.msg`; `kasia.gone`; `kasia.denied` | `msg: {txId, time, kind, from or to, text?, alias?, mine or sent}`; `txIds` |
 
 Replaying the events (advance your state to `e.t`, then apply `e.o` as sent by `e.a`) gives the same state on every machine. After a
 reorganisation the app gets a new `reset`.
@@ -88,5 +118,6 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 ## Notes
 
 `src/chain/lanefeed.js`, `sigcheck.js`, `headers.js` and `sender.js` come from the engine of a larger project; some of their comments mention
-files that are not in this repository. `public/kaspa/` is a build of the Kaspa WASM SDK (ISC licence, see `public/kaspa/LICENSE`) that
+files that are not in this repository. The Kasia compatibility follows Kasia's protocol (K-Kluster/Kasia, ISC licence, copyright the Kasia authors); its cipher is reimplemented here
+with `@noble`, and its test fixtures were made with Kasia's own cipher code. `public/kaspa/` is a build of the Kaspa WASM SDK (ISC licence, see `public/kaspa/LICENSE`) that
 includes the lane-proof functions of rusty-kaspa pull request 1178.

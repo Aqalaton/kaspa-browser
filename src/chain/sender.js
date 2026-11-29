@@ -192,6 +192,23 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     });
   }
 
+  /**
+   * Send exact payload bytes (another protocol's, e.g. Kasia's), with optional payments ([{ address, amount }], before the change output, so the
+   * first output is the first payment), in line behind earlier sends. Retries once from the confirmed state, as sendOrder.
+   */
+  function sendPayload(bytes, payments = []) {
+    if (!(bytes instanceof Uint8Array)) return Promise.reject(new Error('a payload is bytes'));
+    return enqueue(async () => {
+      try { return await sendOnce(payments, bytes); }
+      catch (e) {
+        await new Promise(r => setTimeout(r, 1200));
+        await refreshUtxos();
+        if (e.txId && cur && cur.outpoint.transactionId === e.txId) return { txId: e.txId, ms: 0, fee: 0n };
+        return await sendOnce(payments, bytes);
+      }
+    });
+  }
+
   /** Pay someone (the test faucet) and, optionally, carry a payload: an order (an object) or the exact bytes (a Uint8Array, as a keep-alive coin's save needs). */
   function pay(toAddress, amount, payloadObj, extra = []) {
     return enqueue(async () => {
@@ -233,5 +250,5 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   /** Make a coin of ours out of an entry listed by the node (for `extra` above). */
   const entryOf = e => plain(e, e.amount, { transactionId: e.outpoint.transactionId, index: e.outpoint.index });
 
-  return { address, sendOrder, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, get balance() { return cur ? cur.amount : 0n; } };
+  return { address, sendOrder, sendPayload, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, get balance() { return cur ? cur.amount : 0n; } };
 }

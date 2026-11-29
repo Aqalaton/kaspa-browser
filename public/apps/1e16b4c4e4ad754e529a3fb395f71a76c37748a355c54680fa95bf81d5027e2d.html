@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kasia (in the Kaspa browser)</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #121218; color: #ecebe6; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .app { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; }
+  @media (max-width: 700px) { .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .side { max-height: 40vh; } }
+  .side { border-right: 1px solid #2f2f3a; display: flex; flex-direction: column; min-height: 0; }
+  .side h1 { font-size: 17px; margin: 0; padding: 12px 12px 4px; }
+  .side .sub { color: #9b9aa6; font-size: 12px; padding: 0 12px 8px; }
+  .new { display: flex; gap: 6px; padding: 0 12px 10px; }
+  input, textarea { background: #0b0b10; color: #ecebe6; border: 1px solid #2f2f3a; border-radius: 8px; padding: 7px 9px; font: inherit; min-width: 0; }
+  .new input { flex: 1; }
+  button { background: #2a2a35; color: #ecebe6; border: 1px solid #2f2f3a; border-radius: 8px; padding: 7px 11px; font: inherit; cursor: pointer; }
+  button.main { background: #49c5b6; color: #062220; border-color: transparent; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  #convs { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  #convs li { padding: 9px 12px; border-top: 1px solid #23232c; cursor: pointer; }
+  #convs li.on { background: #1d1d26; }
+  #convs .who { font-size: 12.5px; overflow-wrap: anywhere; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 9px; background: #2a2a35; color: #c9c8d2; margin-left: 4px; }
+  .tag.req { background: #5a3d12; color: #ffd28a; } .tag.wait { background: #263a55; color: #a9cbff; } .tag.ok { background: #18402f; color: #8ce0b4; }
+  .main-pane { display: flex; flex-direction: column; min-height: 0; }
+  .head { padding: 10px 14px; border-bottom: 1px solid #2f2f3a; font-size: 13px; overflow-wrap: anywhere; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  #msgs { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .m { max-width: 75%; padding: 7px 10px; border-radius: 10px; background: #22222c; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .m.out { align-self: flex-end; background: #1f4d47; }
+  .m small { display: block; color: #9b9aa6; font-size: 11px; margin-top: 3px; }
+  .sys { align-self: center; color: #9b9aa6; font-size: 12px; }
+  .compose { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid #2f2f3a; }
+  .compose textarea { flex: 1; resize: none; height: 44px; }
+  .empty { margin: auto; color: #9b9aa6; text-align: center; padding: 20px; }
+  #toast { min-height: 1.3em; font-size: 12.5px; padding: 0 12px 8px; color: #ff8f8f; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <h1>Kasia</h1>
+    <div class="sub" id="me">encrypted messages on Kaspa, compatible with the Kasia app</div>
+    <div class="new"><input id="to" placeholder="kaspatest:q... to start a chat" spellcheck="false" autocomplete="off"><button id="start" class="main">Start</button></div>
+    <div id="toast"></div>
+    <ul id="convs"></ul>
+  </aside>
+  <section class="main-pane">
+    <div class="head" id="head"><span>No conversation open</span></div>
+    <div id="msgs"><div class="empty" id="empty">Log in, then start a chat with a Kaspa testnet address, or wait for someone to start one with you.<br><br><button id="login" class="main">Log in</button></div></div>
+    <div class="compose"><textarea id="text" placeholder="Write an encrypted message" disabled></textarea><button id="send" class="main" disabled>Send</button></div>
+  </section>
+</div>
+<script>(()=>{function L({onReset:t=()=>{},onEvents:e=()=>{},onTick:s=()=>{},onMe:g=()=>{},onStatus:x=()=>{},onHello:A=()=>{},onStore:o=()=>{},onKasia:a=()=>{},onKasiaGone:d=()=>{},onKasiaDenied:m=()=>{}}={}){let k=new Map,M=1,w=c=>window.parent.postMessage({kb:1,...c},"*");window.addEventListener("message",c=>{if(c.source!==window.parent)return;let n=c.data;if(!(!n||n.kb!==1))if(n.type==="hello")A(n);else if(n.type==="reset")t(n.events,n.startTick,n.tick);else if(n.type==="events")e(n.from,n.events,n.tick);else if(n.type==="tick")s(n.tick);else if(n.type==="me")g(n.address);else if(n.type==="status")x(n);else if(n.type==="sent"){let p=k.get(n.id);p&&(k.delete(n.id),n.ok?p.ok({txId:n.txId}):p.no(new Error(n.error||"not sent")))}else n.type==="store"?o(n.value):n.type==="kasia.msg"?a(n.msg):n.type==="kasia.gone"?d(n.txIds):n.type==="kasia.denied"&&m()}),w({type:"ready"});let b=(c,n)=>new Promise((p,B)=>{let I=M++;k.set(I,{ok:p,no:B}),w({type:c,id:I,...n})});return{send:c=>b("send",{order:c}),login:()=>w({type:"login"}),store:{load:()=>w({type:"store.load"}),save:c=>w({type:"store.save",value:c})},kasia:{start:()=>w({type:"kasia.start"}),handshake:(c,n,p=null)=>b("kasia.send",{kind:"handshake",to:c,alias:n,theirAlias:p}),message:(c,n,p)=>b("kasia.send",{kind:"comm",to:c,alias:n,text:p})}}}var i=t=>document.getElementById(t),T=()=>[...crypto.getRandomValues(new Uint8Array(6))].map(t=>t.toString(16).padStart(2,"0")).join(""),K=t=>t?t.slice(0,16)+"..."+t.slice(-6):"",N=/^[0-9a-f]{12}$/i,E=null,r=null,D=!1,l={convs:{},seen:[]},v=new Set,C=()=>{l.seen=[...v].slice(-3e3),u.store.save(l)},y=(t,e=6e3)=>{i("toast").textContent=t,clearTimeout(y.t),y.t=setTimeout(()=>{i("toast").textContent=""},e)},h=t=>l.convs[t];function O(t){if(!v.has(t.txId)){if(v.add(t.txId),t.sent){let e=h(t.to);if(e){let s=e.msgs.find(g=>g.id===t.txId);s&&(s.state="on chain")}}else if(t.kind==="handshake"){let e=null;try{e=JSON.parse(t.text)}catch{}if(!e||e.type!=="handshake"||!N.test(String(e.alias))||e.version!==void 0&&e.version>1)return;let s=h(t.from);s?(s.theirAlias=e.alias.toLowerCase(),e.isResponse&&s.status==="pending"&&(s.status="active",s.msgs.push({sys:!0,text:"They accepted",time:t.time}))):(s=l.convs[t.from]={myAlias:T(),theirAlias:e.alias.toLowerCase(),status:e.isResponse&&N.test(String(e.theirAlias))?"active":"incoming",initiatedByMe:!1,msgs:[]},s.msgs.push({sys:!0,text:"They started a conversation",time:t.time}))}else if(t.kind==="comm"){let e=h(t.from);if(!e||e.status!=="active"||e.theirAlias!==t.alias)return;e.msgs.push({id:t.txId,dir:"in",text:t.text,time:t.time})}else if(t.kind==="payment"){let e=h(t.from),s=null;try{s=JSON.parse(t.text)}catch{}e&&s&&s.type==="payment"&&e.msgs.push({sys:!0,text:"They sent "+s.amount+" KAS"+(e.status==="active"&&s.message&&s.message.trim()?": "+s.message:""),time:t.time})}C(),f()}}var u=L({onMe:t=>{E=t,i("me").textContent="you: "+K(t),u.store.load()},onStore:t=>{if(t&&t.convs){l=t;for(let e of t.seen||[])v.add(e)}D=!0,f(),u.kasia.start()},onKasia:O,onKasiaGone:t=>{for(let e of Object.values(l.convs))for(let s of e.msgs)t.includes(s.id)&&(s.state="left the chain (it may come back)");C(),f()},onKasiaDenied:()=>y("Without your permission this app cannot read or send your Kasia messages.",15e3)});i("login").addEventListener("click",()=>u.login());i("start").addEventListener("click",async()=>{let t=i("to").value.trim();if(!E){u.login();return}if(!/^kaspa(test)?:q[a-z0-9]{40,}$/.test(t)){y("That is not a Kaspa address (kaspatest:q...).");return}if(t===E){y("That is you.");return}if(h(t)){r=t,f();return}let e=T();try{let s=await u.kasia.handshake(t,e);l.convs[t]={myAlias:e,theirAlias:null,status:"pending",initiatedByMe:!0,msgs:[{sys:!0,text:"You started this conversation (tx "+s.txId.slice(0,10)+"...). Waiting for them to accept.",time:Date.now()}]},v.add(s.txId),r=t,i("to").value="",C(),f()}catch(s){y(s.message)}});async function W(t){let e=h(t);try{let s=await u.kasia.handshake(t,e.myAlias,e.theirAlias);e.status="active",e.msgs.push({sys:!0,text:"You accepted",time:Date.now()}),v.add(s.txId),C(),f()}catch(s){y(s.message)}}i("send").addEventListener("click",async()=>{let t=r&&h(r),e=i("text").value;if(!(!t||t.status!=="active"||!e.trim())){i("send").disabled=!0;try{let s=await u.kasia.message(r,t.myAlias,e);t.msgs.push({id:s.txId,dir:"out",text:e,time:Date.now(),state:"sent"}),v.add(s.txId),i("text").value="",C()}catch(s){y(s.message)}f()}});i("text").addEventListener("keydown",t=>{t.key==="Enter"&&!t.shiftKey&&(t.preventDefault(),i("send").click())});function f(){let t=i("convs");t.textContent="";let e=Object.keys(l.convs).sort((o,a)=>S(l.convs[a])-S(l.convs[o]));for(let o of e){let a=l.convs[o],d=document.createElement("li");d.className=o===r?"on":"";let m=document.createElement("div");m.className="who",m.textContent=K(o);let k=document.createElement("span");k.className="tag "+(a.status==="incoming"?"req":a.status==="pending"?"wait":"ok"),k.textContent=a.status==="incoming"?"wants to chat":a.status==="pending"?"waiting":"active",m.append(k),d.append(m),d.addEventListener("click",()=>{r=o,f()}),t.append(d)}let s=r&&h(r),g=i("head"),x=i("msgs");if(g.textContent="",x.textContent="",s){let o=document.createElement("span");if(o.textContent=r,g.append(o),s.status==="incoming"){let a=document.createElement("button");a.className="main",a.textContent="Accept",a.onclick=()=>W(r),g.append(a)}for(let a of s.msgs){let d=document.createElement("div");if(a.sys)d.className="sys",d.textContent=a.text;else{d.className="m"+(a.dir==="out"?" out":""),d.textContent=a.text;let m=document.createElement("small");m.textContent=new Date(a.time).toLocaleString()+(a.state?" \xB7 "+a.state:""),d.append(m)}x.append(d)}x.scrollTop=x.scrollHeight}else{g.textContent="No conversation open";let o=document.createElement("div");if(o.className="empty",o.textContent=E?D?"Start a chat with a Kaspa testnet address, or open one on the left. New messages are read from the chain while this page is open.":"Loading...":"Log in to read and send Kasia messages.",!E){let a=document.createElement("button");a.className="main",a.textContent="Log in",a.style.marginTop="12px",a.onclick=()=>u.login(),o.append(document.createElement("br"),a)}x.append(o)}let A=!!(s&&s.status==="active");i("text").disabled=!A,i("send").disabled=!A,i("text").placeholder=s?s.status==="incoming"?"Accept to reply":s.status==="pending"?"Waiting for them to accept":"Write an encrypted message":"Open a conversation"}var S=t=>{for(let e=t.msgs.length-1;e>=0;e--)if(t.msgs[e].time)return t.msgs[e].time;return 0};f();})();
+</script>
+</body>
+</html>

@@ -1,7 +1,8 @@
 // Publish a built app (tools/build-app.mjs) to Arweave and write its record into the name list (public/names.json).
 //   AR_KEY=<arweave key file (JWK)> node tools/publish-app.mjs canvas
 // TESTNET: it uploads to ar.io's free testnet service and reads the item back through the testnet gateway, checking the SHA-256, before it writes the
-// record. The app's lane comes from src/apps/<name>/lane.json.
+// record. The app's record comes from src/apps/<name>/app.json (title, about, network, caps: the abilities it may ask the browser for) and,
+// for an app with a lane of its own, src/apps/<name>/lane.json.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -15,7 +16,9 @@ if (!process.env.AR_KEY) { console.error('AR_KEY=<arweave key file> is needed');
 const signer = loadSigner(process.env.AR_KEY);
 const file = path.join(ROOT, 'dist-apps', name + '.html'), data = new Uint8Array(fs.readFileSync(file));
 const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/apps', name, 'lane.json'), 'utf8'));
+const read = f => { const p = path.join(ROOT, 'src/apps', name, f); return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null; };
+const laneFile = read('lane.json'), app = { ...(laneFile || {}), ...(read('app.json') || {}) };
+if (!app.network) { console.error('src/apps/' + name + '/app.json (or lane.json) must name the network'); process.exit(1); }
 const item = await buildDataItem({ data, signer, tags: [
   { name: 'Content-Type', value: 'text/html' }, { name: 'App-Name', value: 'KaspaBrowser' }, { name: 'Kind', value: 'app' }, { name: 'Name', value: name }, { name: 'SHA-256', value: sha256 }] });
 const up = await upload(item, { endpoint: AR_TESTNET_UPLOAD });
@@ -31,6 +34,7 @@ fs.writeFileSync(path.join(ROOT, 'public/apps', sha256 + '.html'), data);
 const listFile = path.join(ROOT, 'public/names.json');
 const list = JSON.parse(fs.readFileSync(listFile, 'utf8'));
 list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: [AR_TESTNET_GATEWAY], mirrors: ['apps/' + sha256 + '.html'],
-  network: app.network, created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } };
+  network: app.network, ...(Array.isArray(app.caps) && app.caps.length ? { caps: app.caps } : {}),
+  ...(laneFile ? { created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } } : {}) };
 fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
 console.log('record written to public/names.json');

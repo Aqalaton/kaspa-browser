@@ -99,5 +99,55 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(u.startsWith('https://github.com/Aqalaton/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
 }
 
+// ---- 8. Kasia: the cipher against Kasia's own code, payloads, what is mine, what the browser will send
+{
+  const fs = await import('node:fs');
+  const K = await import('../src/browser/kasia.js');
+  const { readScanned, createKasiaScan } = await import('../src/browser/kasia-scan.js');
+  const { kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } = await import('../src/browser/kasia-host.js');
+  const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/kasia-vectors.json', import.meta.url), 'utf8'));
+  const secret = K.fromHex(fx.secret);
+  ok(fx.vectors.length >= 4 && fx.vectors.every(v => K.open(secret, K.fromHex(v.sealedHex)) === v.text), 'messages sealed by Kasia\'s own cipher code open here, UTF-8 and a long one included (' + fx.vectors.length + ')');
+  const other = K.fromHex('33'.repeat(32));
+  let refused = 0; for (const v of fx.vectors) { try { K.open(other, K.fromHex(v.sealedHex)); } catch { refused++; } }
+  ok(refused === fx.vectors.length, 'and another key opens none of them');
+  const x = K.xOnlyOfAddress(fx.address);
+  ok(K.open(secret, K.seal(x, 'round trip ✓')) === 'round trip ✓', 'sealing to an address and opening with its key gives the text back');
+  let bad = null; try { K.xOnlyOfAddress(fx.address.slice(0, -1) + (fx.address.endsWith('q') ? 'p' : 'q')); } catch (e) { bad = e.message; }
+  ok(bad && /checksum/.test(bad), 'an address with a typo is refused (' + bad + '), so nothing is sealed to a wrong key');
+  const sealed = K.seal(x, 'hi');
+  const hs = K.handshakePayload(sealed), cm = K.commPayload('a1b2c3d4e5f6', sealed);
+  ok(new TextDecoder().decode(hs.subarray(0, 21)) === 'ciph_msg:1:handshake:' && K.parsePayload(hs).kind === 'handshake' && K.open(secret, K.parsePayload(hs).sealed) === 'hi', 'a handshake payload is the header then the sealed bytes, and reads back');
+  const pc = K.parsePayload(cm);
+  ok(/^ciph_msg:1:comm:a1b2c3d4e5f6:[A-Za-z0-9+/=]+$/.test(new TextDecoder().decode(cm)) && pc.kind === 'comm' && pc.alias === 'a1b2c3d4e5f6' && K.open(secret, pc.sealed) === 'hi', 'a message payload is text: the header, the sender\'s alias, base64 of the sealed bytes');
+  ok(K.parsePayload(new TextEncoder().encode('PMMO1{"t":"paint"}')) === null && K.parsePayload(new TextEncoder().encode('ciph_msg:1:bcast:kaspa:hello')).kind === 'bcast', 'other payloads are not Kasia\'s; a broadcast is read as plain text');
+  const resp = K.readHandshake(K.handshakeJson({ alias: 'aaaaaaaaaaaa', theirAlias: 'bbbbbbbbbbbb' }));
+  ok(resp.isResponse && resp.alias === 'aaaaaaaaaaaa' && resp.theirAlias === 'bbbbbbbbbbbb' && K.readHandshake('{"type":"handshake","alias":"zz","version":1}') === null && K.readHandshake('{"type":"handshake","alias":"aaaaaaaaaaaa","version":2}') === null, 'handshake JSON: a response names both aliases; a bad alias or a newer version is refused, as Kasia does');
+  // what a scanned transaction means to me
+  const ME = fx.address, PEER = 'kaspatest:qq' + 'p'.repeat(58), OPEN = s => K.open(secret, s);
+  const scanned = (sender, outputs, payload) => ({ txId: 'aa' + Math.random(), block: 'b', time: 1, sender, outputs, parsed: K.parsePayload(payload) });
+  const toMe = readScanned(scanned(PEER, [ME, PEER], K.handshakePayload(K.seal(x, K.handshakeJson({ alias: 'cccccccccccc' })))), ME, OPEN);
+  ok(toMe && toMe.mine && toMe.kind === 'handshake' && toMe.from === PEER, 'a handshake sealed for me, paying me first, is mine');
+  ok(readScanned(scanned(PEER, ['kaspatest:qq' + 'z'.repeat(58), PEER], K.handshakePayload(K.seal(x, K.handshakeJson({ alias: 'cccccccccccc' })))), ME, OPEN) === null, 'a handshake whose first payment is to someone else is not mine, even if it opens (as Kasia reads it)');
+  ok(readScanned(scanned(PEER, [PEER], K.commPayload('cccccccccccc', K.seal(K.fromHex('02'.repeat(32)).slice(0, 32), 'x'))), ME, OPEN) === null, 'a message sealed for someone else is not mine');
+  const mine = readScanned(scanned(ME, [ME], K.commPayload('dddddddddddd', sealed)), ME, OPEN);
+  ok(mine && mine.sent && !mine.text, 'something I sent is seen as sent, without its text (it was sealed for them)');
+  // what the browser will send for an app
+  ok(kasiaRefusal({ kind: 'comm', to: PEER, alias: 'a1b2c3d4e5f6', text: 'hi' }) !== null, 'a recipient address with a bad checksum is refused before anything is sealed');
+  ok(kasiaRefusal({ kind: 'comm', to: ME, alias: 'a1b2c3d4e5f6', text: '' }) && kasiaRefusal({ kind: 'payment', to: ME, alias: 'a1b2c3d4e5f6' }) && kasiaRefusal({ kind: 'comm', to: ME, alias: 'bad', text: 'x' }), 'and so are an empty message, other kinds, and a bad alias');
+  const hp = kasiaPayload({ kind: 'handshake', to: ME, alias: 'a1b2c3d4e5f6' });
+  ok(hp.payments.length === 1 && hp.payments[0].address === ME && hp.payments[0].amount === HANDSHAKE_SOMPI && K.readHandshake(K.open(secret, K.parsePayload(hp.payload).sealed)).alias === 'a1b2c3d4e5f6', 'a handshake pays the recipient 0.2 KAS (first output) and seals the alias for them');
+  ok(kasiaPayload({ kind: 'comm', to: ME, alias: 'a1b2c3d4e5f6', text: 'yo' }).payments.length === 0, 'a message pays nobody (change only)');
+  // the scanner: what it reads, and what a reorganisation withdraws
+  const hex = b => K.toHex(b), blk = (h, txs) => ({ chainBlockHeader: { hash: h, timestamp: '1' }, acceptedTransactions: txs });
+  const tx = (id, payload) => ({ payload: hex(payload), verboseData: { transactionId: id }, inputs: [{ verboseData: { utxoEntry: { verboseData: { scriptPublicKeyAddress: PEER } } } }], outputs: [{ verboseData: { scriptPublicKeyAddress: ME } }] });
+  const answers = [{ chainBlockAcceptedTransactions: [blk('b1', [tx('t1', hs), tx('t2', new TextEncoder().encode('PMMO1{}'))]), blk('b2', [tx('t3', cm)])], removedChainBlockHashes: [] },
+    { chainBlockAcceptedTransactions: [blk('b2x', [])], removedChainBlockHashes: ['b2'] }];
+  let k = 0; const got = [], gone = [];
+  const sc = createKasiaScan({ rpc: { async getVirtualChainFromBlockV2() { return answers[k++] || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; } }, startHash: 's', onMessage: m => got.push(m.txId), onGone: ids => gone.push(...ids) });
+  await sc.poll(); await sc.poll();
+  ok(got.join() === 't1,t3' && gone.join() === 't3' && sc.lastHash === 'b2x', 'the scanner keeps only Kasia payloads, and a block leaving the chain withdraws its messages');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

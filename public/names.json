@@ -23,6 +23,23 @@
    "mirrors": [
     "apps/c862286d20b9c7fa884e5d194416efc0b15fbb13fbf46abd3bb040ed8238c8db.html"
    ]
+  },
+  "kasia": {
+   "title": "Kasia",
+   "about": "encrypted messages on Kaspa, compatible with the Kasia app (testnet-10)",
+   "arweave": "kOGmwoj-8-RN0qBlaaVioVhgDdkX3Lww2XE4BgrBcVQ",
+   "sha256": "1e16b4c4e4ad754e529a3fb395f71a76c37748a355c54680fa95bf81d5027e2d",
+   "gateways": [
+    "https://ar-io.dev"
+   ],
+   "mirrors": [
+    "apps/1e16b4c4e4ad754e529a3fb395f71a76c37748a355c54680fa95bf81d5027e2d.html"
+   ],
+   "network": "testnet-10",
+   "caps": [
+    "kasia",
+    "store"
+   ]
   }
  }
 }

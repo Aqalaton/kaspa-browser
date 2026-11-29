@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kasia (in the Kaspa browser)</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #121218; color: #ecebe6; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .app { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; }
+  @media (max-width: 700px) { .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .side { max-height: 40vh; } }
+  .side { border-right: 1px solid #2f2f3a; display: flex; flex-direction: column; min-height: 0; }
+  .side h1 { font-size: 17px; margin: 0; padding: 12px 12px 4px; }
+  .side .sub { color: #9b9aa6; font-size: 12px; padding: 0 12px 8px; }
+  .new { display: flex; gap: 6px; padding: 0 12px 10px; }
+  input, textarea { background: #0b0b10; color: #ecebe6; border: 1px solid #2f2f3a; border-radius: 8px; padding: 7px 9px; font: inherit; min-width: 0; }
+  .new input { flex: 1; }
+  button { background: #2a2a35; color: #ecebe6; border: 1px solid #2f2f3a; border-radius: 8px; padding: 7px 11px; font: inherit; cursor: pointer; }
+  button.main { background: #49c5b6; color: #062220; border-color: transparent; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  #convs { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  #convs li { padding: 9px 12px; border-top: 1px solid #23232c; cursor: pointer; }
+  #convs li.on { background: #1d1d26; }
+  #convs .who { font-size: 12.5px; overflow-wrap: anywhere; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 9px; background: #2a2a35; color: #c9c8d2; margin-left: 4px; }
+  .tag.req { background: #5a3d12; color: #ffd28a; } .tag.wait { background: #263a55; color: #a9cbff; } .tag.ok { background: #18402f; color: #8ce0b4; }
+  .main-pane { display: flex; flex-direction: column; min-height: 0; }
+  .head { padding: 10px 14px; border-bottom: 1px solid #2f2f3a; font-size: 13px; overflow-wrap: anywhere; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  #msgs { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .m { max-width: 75%; padding: 7px 10px; border-radius: 10px; background: #22222c; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .m.out { align-self: flex-end; background: #1f4d47; }
+  .m small { display: block; color: #9b9aa6; font-size: 11px; margin-top: 3px; }
+  .sys { align-self: center; color: #9b9aa6; font-size: 12px; }
+  .compose { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid #2f2f3a; }
+  .compose textarea { flex: 1; resize: none; height: 44px; }
+  .empty { margin: auto; color: #9b9aa6; text-align: center; padding: 20px; }
+  #toast { min-height: 1.3em; font-size: 12.5px; padding: 0 12px 8px; color: #ff8f8f; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <h1>Kasia</h1>
+    <div class="sub" id="me">encrypted messages on Kaspa, compatible with the Kasia app</div>
+    <div class="new"><input id="to" placeholder="kaspatest:q... to start a chat" spellcheck="false" autocomplete="off"><button id="start" class="main">Start</button></div>
+    <div id="toast"></div>
+    <ul id="convs"></ul>
+  </aside>
+  <section class="main-pane">
+    <div class="head" id="head"><span>No conversation open</span></div>
+    <div id="msgs"><div class="empty" id="empty">Log in, then start a chat with a Kaspa testnet address, or wait for someone to start one with you.<br><br><button id="login" class="main">Log in</button></div></div>
+    <div class="compose"><textarea id="text" placeholder="Write an encrypted message" disabled></textarea><button id="send" class="main" disabled>Send</button></div>
+  </section>
+</div>
+<script>/*APP*/</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+ "title": "Kasia",
+ "about": "encrypted messages on Kaspa, compatible with the Kasia app (testnet-10)",
+ "network": "testnet-10",
+ "caps": ["kasia", "store"]
+}
