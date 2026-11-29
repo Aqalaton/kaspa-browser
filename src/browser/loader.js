@@ -44,9 +44,9 @@ async function open(name) {
   S.verify = S.lane = null; S.phase = 'fetching ' + name + ' from Arweave...'; bar();
   let html;
   try {
-    const got = await fetchApp(rec, { onTry: g => { S.phase = 'fetching from ' + new URL(g).host + '...'; bar(); } });
+    const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + src + '...'; bar(); } });
     html = got.text;
-    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + rec.sha256.slice(0, 10) + '...)</span> from ' + new URL(got.gateway).host;
+    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + rec.sha256.slice(0, 10) + '...)</span> from ' + got.source;
   } catch (e) { S.phase = '<span class="bad">' + (e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;
   frame = document.createElement('iframe');

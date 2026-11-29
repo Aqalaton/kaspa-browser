@@ -49,7 +49,17 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
   const asked = [];
   const fetchFn = async url => { const g = url.slice(0, url.indexOf('/raw/')); asked.push(g); return gw[g] ? { ok: true, arrayBuffer: async () => gw[g].buffer.slice(0) } : { ok: false, status: 404 }; };
   const got = await fetchApp({ arweave: id, sha256: h, gateways: ['https://down.gw', 'https://bad.gw', 'https://good.gw'] }, { fetchFn });
-  ok(got.text === '<!doctype html><p>app</p>' && got.gateway === 'https://good.gw' && asked.length === 3, 'a gateway that is down, then one serving other code, are passed over');
+  ok(got.text === '<!doctype html><p>app</p>' && got.source === 'good.gw' && asked.length === 3, 'a gateway that is down, then one serving other code, are passed over');
+  // a gateway this machine cannot reach at all (blocked: "Failed to fetch"): the record's copy next to the browser is used, checked the same way
+  const site = 'https://me.example/kaspa-browser/', copies = { [site + 'apps/' + h + '.html']: code, [site + 'apps/bad.html']: gw['https://bad.gw'] };
+  const net = async url => { if (url.startsWith('https://blocked.gw')) throw new TypeError('Failed to fetch'); const b = copies[url]; return b ? { ok: true, arrayBuffer: async () => b.buffer.slice(0) } : { ok: false, status: 404 }; };
+  const viaCopy = await fetchApp({ arweave: id, sha256: h, gateways: ['https://blocked.gw'], mirrors: ['apps/' + h + '.html'] }, { fetchFn: net, base: site });
+  ok(viaCopy.text === '<!doctype html><p>app</p>' && viaCopy.source === 'me.example (a copy)', 'a blocked gateway: the copy served with the browser is used, after the same hash check');
+  let badCopy = null; try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://blocked.gw'], mirrors: ['apps/bad.html'] }, { fetchFn: net, base: site }); } catch (e) { badCopy = e.message; }
+  ok(badCopy && /blocked\.gw: Failed to fetch/.test(badCopy) && /\(a copy\): the code does not match/.test(badCopy), 'and a copy with other code is refused like a lying gateway');
+  const hang = async (url, o) => new Promise((_, no) => o.signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+  let slow = null; const t0 = Date.now(); try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://slow.gw'] }, { fetchFn: hang, timeoutMs: 200 }); } catch (e) { slow = e.message; }
+  ok(slow && /no answer in 0.2 s/.test(slow) && Date.now() - t0 < 2000, 'a source that never answers is passed over after its time limit');
   let refused = null; try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://bad.gw'] }, { fetchFn }); } catch (e) { refused = e.message; }
   ok(refused && /does not match its record/.test(refused), 'code that does not match its record is never run');
   let noHash = null; try { await fetchApp({ arweave: id, gateways: ['https://good.gw'] }, { fetchFn }); } catch (e) { noHash = e.message; }

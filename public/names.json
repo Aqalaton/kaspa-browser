@@ -19,7 +19,10 @@
     "feeds": [
      "https://impose-widescreen-debug-date.trycloudflare.com"
     ]
-   }
+   },
+   "mirrors": [
+    "apps/c862286d20b9c7fa884e5d194416efc0b15fbb13fbf46abd3bb040ed8238c8db.html"
+   ]
   }
  }
 }

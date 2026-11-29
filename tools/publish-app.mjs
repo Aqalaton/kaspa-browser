@@ -25,9 +25,12 @@ for (let i = 0; i < 30 && !back; i++) { try { back = await fetchData({ gateway: 
 if (!back) { console.error('the gateway does not serve it yet: the record is NOT written'); process.exit(1); }
 if (crypto.createHash('sha256').update(back).digest('hex') !== sha256) { console.error('the gateway served other bytes: the record is NOT written'); process.exit(1); }
 console.log('read back through', AR_TESTNET_GATEWAY, ': sha256 matches');
+// a copy served with the browser itself, named by its hash: a fallback for whoever cannot reach the gateway (the hash check makes it as good)
+fs.mkdirSync(path.join(ROOT, 'public/apps'), { recursive: true });
+fs.writeFileSync(path.join(ROOT, 'public/apps', sha256 + '.html'), data);
 const listFile = path.join(ROOT, 'public/names.json');
 const list = JSON.parse(fs.readFileSync(listFile, 'utf8'));
-list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: [AR_TESTNET_GATEWAY],
+list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: [AR_TESTNET_GATEWAY], mirrors: ['apps/' + sha256 + '.html'],
   network: app.network, created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } };
 fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
 console.log('record written to public/names.json');

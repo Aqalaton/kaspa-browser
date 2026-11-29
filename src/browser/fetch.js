@@ -17,23 +17,33 @@ export const APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-sr
  */
 export const sandboxedHtml = html => '<meta http-equiv="Content-Security-Policy" content="' + APP_CSP + '">' + html;
 
-/** Fetch an app's bytes from its gateways in turn, and accept them only if their SHA-256 is the record's. Resolves to { text, gateway }. */
-export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = () => {} } = {}) {
+export const FETCH_TIMEOUT_MS = 10000;          // a source that does not answer in this long is passed over
+
+/**
+ * Fetch an app's bytes and accept them only if their SHA-256 is the record's. Sources, in turn: the record's Arweave gateways (`/raw/<id>`), then its
+ * `mirrors`: copies at any address (relative ones are read against `base`, the browser's own page). The hash check is what makes a copy as good as
+ * Arweave: a source is never trusted, only the bytes it hands over, and a wrong byte is refused. Resolves to { text, source }.
+ */
+export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = () => {}, base = typeof document !== 'undefined' ? document.baseURI : undefined, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(String(rec.arweave))) throw new Error('the record names no Arweave item');
   if (!/^[0-9a-f]{64}$/.test(String(rec.sha256))) throw new Error('the record has no SHA-256 to check the code against');
   const gateways = Array.isArray(rec.gateways) && rec.gateways.length ? rec.gateways : DEFAULT_GATEWAYS;
+  const sources = [...gateways.map(g => ({ url: g + '/raw/' + rec.arweave, label: new URL(g).host })),
+    ...(Array.isArray(rec.mirrors) ? rec.mirrors : []).map(m => { const u = new URL(m, base); return { url: u.href, label: u.host + ' (a copy)' }; })];
   const why = [];
-  for (const g of gateways) {
+  for (const { url, label } of sources) {
+    const stop = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = stop && setTimeout(() => stop.abort(), timeoutMs);
     try {
-      onTry(g);
-      const r = await fetchFn(g + '/raw/' + rec.arweave, { cache: 'no-store' });
-      if (!r.ok) { why.push(new URL(g).host + ': ' + r.status); continue; }
+      onTry(label);
+      const r = await fetchFn(url, { cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) });
+      if (!r.ok) { why.push(label + ': ' + r.status); continue; }
       const bytes = new Uint8Array(await r.arrayBuffer());
-      if (bytes.length > APP_MAX_BYTES) { why.push(new URL(g).host + ': too big'); continue; }
+      if (bytes.length > APP_MAX_BYTES) { why.push(label + ': too big'); continue; }
       const h = await sha256Hex(bytes);
-      if (h !== rec.sha256) { why.push(new URL(g).host + ': the code does not match its record (sha256 ' + h.slice(0, 10) + '...)'); continue; }
-      return { text: new TextDecoder().decode(bytes), gateway: g };
-    } catch (e) { why.push(new URL(g).host + ': ' + String((e && e.message) || e).slice(0, 60)); }
+      if (h !== rec.sha256) { why.push(label + ': the code does not match its record (sha256 ' + h.slice(0, 10) + '...)'); continue; }
+      return { text: new TextDecoder().decode(bytes), source: label };
+    } catch (e) { why.push(label + ': ' + (e && e.name === 'AbortError' ? 'no answer in ' + timeoutMs / 1000 + ' s' : String((e && e.message) || e).slice(0, 60))); }
+    finally { if (timer) clearTimeout(timer); }
   }
   throw new Error('could not get the app: ' + why.join('; '));
 }
