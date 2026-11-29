@@ -8,7 +8,7 @@
 //      app wrote) before signing it, into the app's own lane only.
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
-import { showLanding } from '../auth.js';
+import { showLogin } from './login.js';
 import { connectNode, hostLane } from './host.js';
 import { KB, orderRefusal } from './protocol.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
@@ -150,7 +150,8 @@ let privateKeyHex = null;
 const senders = new Map();
 async function login() {
   if (S.me) return;
-  const r = await showLanding('testnet-10', { title: 'Kaspa Browser', tag: 'log in once; apps can only ask you to sign' });
+  const r = await showLogin('testnet-10');
+  if (!r) return;                                                     // closed without logging in
   privateKeyHex = r.privateKeyHex; S.me = r.address; bar();
 }
 async function senderFor(rec) {

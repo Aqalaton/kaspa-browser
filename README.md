@@ -54,7 +54,8 @@ What this protects, and what it does not:
 4. **The runtime.** The browser reads the app's lane through a lane feed (or a node), and every 10 s checks the lane tip it rebuilt against a
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). `src/lane/replay.js` keeps every order in the lane with the tick
    it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
-5. **The wallet.** The key stays in the browser's page (encrypted with your password in this browser). An app asks to send an order; the
+5. **The wallet.** Logging in is a popup over the whole page (create a testnet key, use your own, or unlock a saved one). The key stays
+   in the browser's page (saved only if you choose, encrypted with your password). An app asks to send an order; the
    browser refuses anything that is not a short plain app order, shows you the order exactly as it will be signed, and signs it only into
    that app's own lane.
 
