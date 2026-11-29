@@ -1,0 +1,88 @@
+// A lane replayer: the part of the engine an app on Kaspa needs to READ its lane (README.md). Given a source of chain blocks (a node,
+// or a lane feed: src/chain/lanefeed.js createLaneSource), it keeps every order sent in the lane, with the tick it lands on, the lane tip (so
+// createLaneCheck can hold it against Kaspa's lane proofs), and undoes a reorganisation of the chain's tip.
+//
+// It applies no rules: an app replays the orders with its own (advance its state to e.t, then apply e.o as e.a). It plays a block exactly as the
+// engine it comes from does (checked against it order for order, ticks and lane tip included, through reorganisations):
+//   1. only the lane's transactions (version 1 or later, in the lane's subnetwork), decoded, no bigger than ORDER_CHARS (twice, as encoded),
+//      sent by the plain pay-to-public-key coin their first input spends;
+//   2. time moves to the block's tick (DAA score / DAA_PER_TICK), never back;
+//   3. the lane tip moves by the block's lane context;
+//   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
+import { decodeOrder } from '../chain/sender.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf } from '../chain/lanefeed.js';
+
+export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
+export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
+export const ORDER_CHARS = 2000;               // an app order (encoded, it is twice as many hex characters)
+const BIG_KINDS = new Set(['back', 'save', 'snap', 'chunk', 'part', 'copy']);
+const orderCap = o => (BIG_KINDS.has(o.t) ? Infinity : o.t === 'batch' ? 2 * ORDER_CHARS : ORDER_CHARS);   // as the engine's indexer
+export const ENGINE_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'save', 'part', 'chunk', 'snap', 'challenge']);
+export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: replay from the start)
+
+/**
+ * createLaneReplay({ rpc, startHash, startDaa, lane: { subnetworkId, start, kaspa } })
+ *   poll() -> { blocks }   read and play whatever new chain blocks exist (a reorganisation is undone first)
+ *   catchUp(onProgress)    poll until level with the chain
+ *   world                  { tick, lane, ev: [{ t, a, o }] }
+ *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
+ */
+export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {} }) {
+  const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
+  let world, history, prevHdr, lastHash, lastDaa;
+  const stats = { blocks: 0, orders: 0, reorgs: 0 };
+  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); };
+  reset();
+
+  function processBlock(cb) {
+    const hdr = cb.chainBlockHeader, hash = hdr.hash, daa = Number(hdr.daaScore);
+    let laneCtx, hdrNow = null;
+    if ('laneCtx' in cb) laneCtx = cb.laneCtx;                       // a lane feed hands it
+    else { laneCtx = laneCtxOfFull(cb, sub, prevHdr); hdrNow = hdrOf(hdr); }
+    const list = [];
+    for (const t of cb.acceptedTransactions) {
+      if (!isLaneTx(t, sub)) continue;
+      const o = decodeOrder(t.payload || '');
+      if (!o) continue;
+      if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored
+      const a = laneSenderOf(t) || (o.t === 'save' ? 'script' : null);
+      if (!a) continue;
+      list.push({ o, a });
+    }
+    history.push({ hash, daa, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr } });
+    if (history.length > HISTORY_KEEP) history.shift();
+    world.tick = Math.max(world.tick, tickOfDaa(daa));
+    if (laneCtx) world.lane = laneNext(lane.kaspa, laneKey, world.lane, laneCtx);
+    for (const { o, a } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o }); stats.orders++; }
+    history[history.length - 1].laneAfter = world.lane;
+    prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
+  }
+
+  function rollback(removed) {
+    const gone = new Set(removed), i = history.findIndex(h => gone.has(h.hash));
+    stats.reorgs++;
+    if (i < 0) { log('deep reorganisation: replaying from the start block'); reset(); return; }
+    const b = history[i].before;
+    world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr;
+    lastHash = i > 0 ? history[i - 1].hash : startHash; lastDaa = i > 0 ? history[i - 1].daa : Number(startDaa);
+    history.length = i;
+  }
+
+  async function poll() {
+    const r = await rpc.getVirtualChainFromBlockV2({ startHash: lastHash, dataVerbosityLevel: 'Full', minConfirmationCount: 0 });
+    if (r.removedChainBlockHashes && r.removedChainBlockHashes.length) rollback(r.removedChainBlockHashes);
+    const blocks = r.chainBlockAcceptedTransactions || [];
+    if (blocks.length && !('laneCtx' in blocks[0]) && !prevHdr) prevHdr = hdrOf((await rpc.getBlock({ hash: lastHash, includeTransactions: false })).block.header);
+    for (const cb of blocks) processBlock(cb);
+    return { blocks: blocks.length };
+  }
+
+  return {
+    poll,
+    async catchUp(onProgress) { for (;;) { const r = await poll(); if (onProgress) onProgress(stats.blocks); if (!r.blocks) return; } },
+    laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, lane: h.laneAfter } : null; },
+    get world() { return world; },
+    get lastDaa() { return lastDaa; },
+    stats,
+  };
+}

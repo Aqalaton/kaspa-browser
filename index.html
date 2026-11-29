@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kaspa Browser</title>
+<style>
+  :root { --bg: #111116; --bar: #1c1c24; --ink: #ecebe6; --dim: #9b9aa6; --line: #33333e; --ok: #6fd49a; --bad: #ff6b6b; --accent: #49c5b6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { background: var(--bar); border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; gap: 6px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row input { flex: 1; min-width: 0; background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 18px; padding: 7px 14px; font: inherit; }
+  button { background: #2a2a35; color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
+  button.main { background: var(--accent); color: #062220; border-color: transparent; font-weight: 600; }
+  #status { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
+  #view { flex: 1; position: relative; min-height: 0; }
+  #view iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #15151a; }
+  #home { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+  #home h1 { margin: 0 0 8px; font-size: 22px; }
+  #home ul { padding: 0; list-style: none; display: grid; gap: 8px; }
+  #home li { background: var(--bar); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  #home li a { color: var(--accent); font-weight: 600; text-decoration: none; margin-right: 8px; }
+  #home li span { color: var(--dim); }
+  dialog { background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 16px; max-width: min(460px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h2 { margin: 0 0 8px; font-size: 16px; }
+  dialog pre { background: #0d0d11; border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; max-height: 40vh; font-size: 12.5px; }
+  dialog .row { justify-content: flex-end; margin-top: 10px; }
+  dialog label { font-size: 13px; color: var(--dim); display: flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <button id="homebtn" title="home" aria-label="home">&#8962;</button>
+    <input id="addr" placeholder="canvas.kaspa" aria-label="app name" autocomplete="off" spellcheck="false">
+    <button id="go">Open</button>
+    <button id="wallet" class="main">Log in</button>
+  </div>
+  <div id="status">starting</div>
+</header>
+<div id="view"><section id="home"></section></div>
+<dialog id="confirm">
+  <h2><span id="c-app"></span> asks you to sign</h2>
+  <p class="dim" style="margin:0 0 6px">This order goes into the app's own Kaspa lane (<span id="c-lane"></span>...) and costs about 0.002 test KAS. This is the order itself, as it will be signed:</p>
+  <pre id="c-order"></pre>
+  <label><input type="checkbox" id="c-again"> Don't ask again for "<span id="c-kind"></span>" orders from this app until I close this tab</label>
+  <div class="row"><button id="c-no">Cancel</button><button id="c-ok" class="main">Sign and send</button></div>
+</dialog>
+<script type="module" src="./src/browser/loader.js"></script>
+</body>
+</html>

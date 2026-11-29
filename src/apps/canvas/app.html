@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kaspa Canvas</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #15151a; color: #ecebe6; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 240px; align-items: start; }
+  @media (max-width: 700px) { .wrap { grid-template-columns: minmax(0, 1fr); } }
+  h1 { margin: 0 0 2px; font-size: 19px; }
+  p { margin: 0; color: #9b9aa6; }
+  #board { width: 100%; aspect-ratio: 1; image-rendering: pixelated; display: block; border: 1px solid #34343f; border-radius: 6px; background: #f4efe4; cursor: crosshair; touch-action: manipulation; }
+  .side { background: #1f1f27; border: 1px solid #34343f; border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  #palette { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  #palette button { aspect-ratio: 1; border: 2px solid transparent; border-radius: 5px; cursor: pointer; padding: 0; }
+  #palette button.on { border-color: #ecebe6; box-shadow: 0 0 0 2px #15151a inset; }
+  #login { background: #49c5b6; color: #062220; border: 0; border-radius: 6px; padding: 9px 12px; font-weight: 600; cursor: pointer; }
+  #info { font-size: 12.5px; color: #9b9aa6; overflow-wrap: anywhere; }
+  #toast { min-height: 1.4em; font-size: 13px; } .bad { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section>
+    <h1>Kaspa Canvas</h1>
+    <p>Paint one cell every 6 seconds. Every paint is a Kaspa testnet transaction.</p>
+    <div style="height:10px"></div>
+    <canvas id="board" width="512" height="512"></canvas>
+  </section>
+  <aside class="side">
+    <div id="palette"></div>
+    <button id="login">Log in to paint</button>
+    <div id="toast"></div>
+    <div id="info">waiting for the lane...</div>
+  </aside>
+</div>
+<script>/*APP*/</script>
+</body>
+</html>

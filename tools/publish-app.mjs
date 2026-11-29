@@ -1,0 +1,33 @@
+// Publish a built app (tools/build-app.mjs) to Arweave and write its record into the name list (public/names.json).
+//   AR_KEY=<arweave key file (JWK)> node tools/publish-app.mjs canvas
+// TESTNET: it uploads to ar.io's free testnet service and reads the item back through the testnet gateway, checking the SHA-256, before it writes the
+// record. The app's lane comes from src/apps/<name>/lane.json.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { buildDataItem, upload, fetchData, AR_TESTNET_UPLOAD, AR_TESTNET_GATEWAY } from '../src/arweave.js';
+import { loadSigner } from './arweave-signer.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const name = process.argv[2] || 'canvas';
+if (!process.env.AR_KEY) { console.error('AR_KEY=<arweave key file> is needed'); process.exit(1); }
+const signer = loadSigner(process.env.AR_KEY);
+const file = path.join(ROOT, 'dist-apps', name + '.html'), data = new Uint8Array(fs.readFileSync(file));
+const sha256 = crypto.createHash('sha256').update(data).digest('hex');
+const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/apps', name, 'lane.json'), 'utf8'));
+const item = await buildDataItem({ data, signer, tags: [
+  { name: 'Content-Type', value: 'text/html' }, { name: 'App-Name', value: 'KaspaBrowser' }, { name: 'Kind', value: 'app' }, { name: 'Name', value: name }, { name: 'SHA-256', value: sha256 }] });
+const up = await upload(item, { endpoint: AR_TESTNET_UPLOAD });
+console.log('uploaded', name, '|', data.length, 'bytes | id', up.id, '| free', up.free);
+let back = null;
+for (let i = 0; i < 30 && !back; i++) { try { back = await fetchData({ gateway: AR_TESTNET_GATEWAY, id: up.id }); } catch { await new Promise(r => setTimeout(r, 4000)); } }
+if (!back) { console.error('the gateway does not serve it yet: the record is NOT written'); process.exit(1); }
+if (crypto.createHash('sha256').update(back).digest('hex') !== sha256) { console.error('the gateway served other bytes: the record is NOT written'); process.exit(1); }
+console.log('read back through', AR_TESTNET_GATEWAY, ': sha256 matches');
+const listFile = path.join(ROOT, 'public/names.json');
+const list = JSON.parse(fs.readFileSync(listFile, 'utf8'));
+list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: [AR_TESTNET_GATEWAY],
+  network: app.network, created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } };
+fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
+console.log('record written to public/names.json');

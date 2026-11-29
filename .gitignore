@@ -1,0 +1,4 @@
+node_modules
+dist
+dist-apps
+*.local.json

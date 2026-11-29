@@ -1,0 +1,237 @@
+// Signs and sends orders as Kaspa transactions. TESTNET ONLY.
+// The Kaspa SDK is passed in, so the same code runs in Node (the cjs build) and in the browser (the web build).
+//
+// Each transaction spends the change of the one before it, straight from memory, so a burst of clicks is
+// a chain of unconfirmed transactions and nobody waits for a block between orders.
+
+import { sigOps } from './compat.js';
+import { blake3 } from '@noble/hashes/blake3';
+
+export const MAGIC = 'PMMO1'; // marks our payloads among everything else on the chain
+
+// ---- which world an order is for (rules version 13)
+// Snapshots, checkpoints, votes and challenges name their world (`game`: game.created), but plain orders (walk, gather, say, ...) did not: an order counted
+// in every world that reads the same chain, a fork's included. Now a page's orders carry `w`, a short id of its world, and the rules ignore an order whose
+// `w` names another world (src/chain/indexer.js). An order without `w` still counts (old pages, bots and tools that do not set it).
+// The id is the first 8 hex characters of BLAKE3 over game.created (the world's ISO creation time): 15 bytes more an order (`,"w":"1a2b3c4d"`), where the
+// whole 24-character `created` would be 31. 32 bits is plenty, because nothing rests on two ids never colliding: two worlds whose ids happened to collide
+// (about 1 in 4 billion for a pair) would only count each other's orders, as every world did before; and somebody who MADE a fork collide on purpose
+// gains nothing he could not get by sending his orders to this world directly, which anybody may. The id separates honest worlds; it is not a password.
+export const WORLD_ID_CHARS = 8;
+export function worldIdOf(created) {
+  const b = blake3(new TextEncoder().encode(String(created)));
+  let h = ''; for (let i = 0; i < WORLD_ID_CHARS / 2; i++) h += b[i].toString(16).padStart(2, '0');
+  return h;
+}
+/** For createSender's `world`: the id of the world created at `created` once the world (`getWorld()`) runs rules 13 or later, null before. */
+export const worldTag = (created, getWorld) => {
+  const wid = worldIdOf(created);
+  return () => { const w = getWorld(); return w && Number.isInteger(w.sv) && w.sv >= 13 ? wid : null; };
+};
+/** Does this order count in the world with id `wid`? Yes unless it names another world. (`wid` null: a reader that does not know its world counts everything.) */
+export const orderForWorld = (o, wid) => !wid || !o || o.w === undefined || o.w === wid;
+
+export const encodeOrder = obj => new TextEncoder().encode(MAGIC + JSON.stringify(obj));
+const HEXV = new Uint8Array(128); for (let i = 0; i < 16; i++) { HEXV['0123456789abcdef'.charCodeAt(i)] = i; HEXV['0123456789ABCDEF'.charCodeAt(i)] = i; }
+const MAGIC_HEX = [...MAGIC].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+// (rules version 10) Crafted payloads. Everything the rules do with an order must come out the same in every browser engine, so a payload is refused,
+// in every engine alike, before anything engine-dependent can happen to it:
+//   - nesting deeper than MAX_DEPTH: a `save` nested 5,000 deep (10 KB) overflowed the stack in the rules' recursive hashing, on every page at once (the
+//     world stopped), and stack limits differ by engine, so a depth between them would have split one engine's world from another's. Honest orders nest
+//     at most 6 deep. The depth is counted on the text, before JSON.parse (whose own limits differ by engine too).
+//   - a key named like anything a plain object inherits, anywhere: keyed state is plain objects, and __proto__ reaching one changes what it inherits, while
+//     toString, valueOf or hasOwnProperty shadow its methods. (rules version 11: version 10 banned only __proto__, constructor and prototype.) The list is
+//     fixed here, not read from Object.prototype, so every engine refuses exactly the same keys. Keys are checked on the PARSED object, so an escaped
+//     spelling ("__proto__") is caught too.
+export const MAX_DEPTH = 16;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+  'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf']);
+export function payloadDepth(s) {
+  let d = 0, max = 0, inStr = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (inStr) { if (c === 92) i++; else if (c === 34) inStr = false; continue; }   // \ skips the next character; " ends the string
+    if (c === 34) inStr = true;
+    else if (c === 91 || c === 123) { if (++d > max) max = d; }                     // [ {
+    else if (c === 93 || c === 125) d--;
+  }
+  return max;
+}
+function hasBadKey(v) {
+  const stack = [v];
+  while (stack.length) {
+    const x = stack.pop();
+    if (x === null || typeof x !== 'object') continue;
+    if (Array.isArray(x)) { for (const y of x) stack.push(y); continue; }
+    for (const k of Object.keys(x)) { if (BAD_KEYS.has(k)) return true; stack.push(x[k]); }
+  }
+  return false;
+}
+/** JSON.parse with the same refusals as an order's payload (too deep, or a bad key): throws, as JSON.parse does on bad text. For snapshot pieces and saves. */
+export function safeParse(text) {
+  if (payloadDepth(text) > MAX_DEPTH) throw new Error('nested too deep');
+  const v = JSON.parse(text);
+  if (hasBadKey(v)) throw new Error('a forbidden key');
+  return v;
+}
+export function decodeOrder(hex) {
+  if (typeof hex !== 'string' || hex.slice(0, MAGIC_HEX.length).toLowerCase() !== MAGIC_HEX) return null;   // not ours: nothing decoded (every page sees all of Kaspa's payloads)
+  const n = hex.length >> 1, bytes = new Uint8Array(n);
+  for (let i = 0; i < n; i++) bytes[i] = (HEXV[hex.charCodeAt(2 * i)] << 4) | HEXV[hex.charCodeAt(2 * i + 1)];
+  const s = new TextDecoder().decode(bytes);
+  if (!s.startsWith(MAGIC)) return null;
+  const body = s.slice(MAGIC.length);
+  if (payloadDepth(body) > MAX_DEPTH) return null;
+  let o; try { o = JSON.parse(body); } catch { return null; }
+  if (o === null || typeof o !== 'object' || Array.isArray(o) || hasBadKey(o)) return null;
+  return o;
+}
+
+const plain = (e, amount, outpoint) => ({
+  address: e.address, outpoint, amount, scriptPublicKey: e.scriptPublicKey,
+  blockDaaScore: e.blockDaaScore, isCoinbase: false,
+});
+
+// `lane` (a lane world, src/chain/lanefeed.js): the world's subnetwork id. Its orders go out as version-1 transactions in that lane, each input with a compute
+// budget of LANE_BUDGET instead of a signature-operation count (Kaspa refuses a version-0 transaction outside the native lane).
+// `world` (worldIdOf(game.created)): every order this sender sends names that world (`w`, unless it names one already), so no other world counts it.
+// `world` may be a function giving that id or null: a world still on rules 12 (before its switch tick) is sent orders without `w`, as
+// rules 12 pages send them (rules 12 takes an order as it is, `w` and all, so an order sent then is the same order to every page).
+export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, world = null }) {
+  const tag = o => { const wid = typeof world === 'function' ? world() : world; return wid && o && typeof o === 'object' && !(o instanceof Uint8Array) && !Array.isArray(o) && o.w === undefined ? { ...o, w: wid } : o; };
+  const LANE_BUDGET = 11, LANE_MARGIN = 20000n;        // (lanefeed.js LANE_BUDGET; not imported, so the sender stays free of the lane code)
+  const makeTx = (inputs, outs, payload) => {
+    if (!lane) return kaspa.createTransaction(inputs, outs, 0n, payload, sigOps(kaspa, 1));
+    const tx = kaspa.createTransaction(inputs, outs, 0n, payload, kaspa.ComputeCommit.fromComputeBudget(LANE_BUDGET), 1);
+    tx.subnetworkId = lane;
+    return tx;
+  };
+  const privateKey = new kaspa.PrivateKey(privateKeyHex);
+  const address = privateKey.toKeypair().toAddress(network).toString();
+  let feerate = 100n;     // sompi per gram of transaction mass; refreshed from the node
+  let cur = null;         // the entry the next transaction spends
+  let queue = Promise.resolve();
+
+  async function refreshFeerate() {
+    try {
+      const est = await rpc.getFeeEstimate({});
+      const b = est.estimate && est.estimate.normalBuckets && est.estimate.normalBuckets[0];
+      if (b) feerate = BigInt(Math.ceil(b.feerate));
+    } catch { /* keep the last value */ }
+  }
+
+  let spare = [];         // our other coins, biggest first: added to a transaction only when `cur` alone cannot pay it
+  const MAX_SPARE_INPUTS = 40, SPARE_MARGIN = 10000000n;     // (40 inputs stay well under the standard mass; 0.1 KAS covers the fee of a big post)
+
+  async function refreshUtxos() {
+    const { entries } = await rpc.getUtxosByAddresses([address]);
+    if (!entries.length) { cur = null; spare = []; return; }
+    entries.sort((a, b) => (a.amount < b.amount ? 1 : -1));
+    const [e, ...rest] = entries.map(x => plain(x, x.amount, { transactionId: x.outpoint.transactionId, index: x.outpoint.index }));
+    cur = e; spare = rest;
+  }
+
+  // outputs: [{address, amount}] to pay; the rest comes back to us as the last output
+  // extra: coins that belong to other keys we are given (the relay address's published key): [{ entry, privateKeyHex }]. They are spent too, and come back as change.
+  // When the biggest coin cannot pay (a wallet worn down to many small coins), the next biggest are spent with it, so posting never stalls on dust.
+  async function build(payments, payload, extra = []) {
+    const paid = payments.reduce((a, p) => a + p.amount, 0n);
+    const own = [cur];
+    let have = cur.amount + extra.reduce((a, x) => a + x.entry.amount, 0n);
+    while (have < paid + SPARE_MARGIN && spare.length && own.length < MAX_SPARE_INPUTS) { const s = spare.shift(); own.push(s); have += s.amount; }
+    if (have <= paid + 1000n) throw new Error('not enough funds');
+    const inputs = [...own, ...extra.map(x => x.entry)];
+    const probeOut = [...payments, { address, amount: have - paid - 1000n }];
+    const probe = makeTx(inputs, probeOut, payload);
+    const fee = kaspa.calculateTransactionMass(network, probe, 1) * feerate + (lane ? LANE_MARGIN : 2000n);
+    const change = have - paid - fee;
+    if (change < 0n) throw new Error('not enough funds');
+    const outs = [...payments, { address, amount: change }];
+    const tx = makeTx(inputs, outs, payload);
+    return { signed: kaspa.signTransaction(tx, [privateKey, ...extra.map(x => new kaspa.PrivateKey(x.privateKeyHex))], true), outs, fee };
+  }
+
+  async function sendOnce(payments, payload, extra = []) {
+    const tb = performance.now();
+    if (!cur) await refreshUtxos();
+    if (!cur) throw new Error('no funds at ' + address);
+    const { signed, outs, fee } = await build(payments, payload, extra);
+    const t0 = performance.now(), buildMs = t0 - tb;
+    let transactionId;
+    try { ({ transactionId } = await rpc.submitTransaction({ transaction: signed })); }
+    catch (e) { e.txId = String(signed.id); throw e; }      // so a retry can tell whether this one got through after all
+    const ms = performance.now() - t0;
+    cur = plain(cur, outs[outs.length - 1].amount, { transactionId, index: outs.length - 1 });
+    return { txId: transactionId, ms, fee, buildMs };
+  }
+
+  function enqueue(fn) {
+    const run = queue.then(fn, fn);
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Send one order, in line behind the ones before it. Retries once from the confirmed state. */
+  // (the answer also says where the time went, for the ?demo panel: waitMs behind earlier sends, buildMs, ms at the node, and `retried` with the first
+  // attempt's error when it failed and was sent again)
+  function sendOrder(order) {
+    const tq = performance.now();
+    return enqueue(async () => {
+      const waitMs = performance.now() - tq;
+      const payload = encodeOrder(tag(order));
+      try { return { ...(await sendOnce([], payload)), waitMs }; }
+      catch (e) {
+        const retried = String((e && e.message) || e).slice(0, 140);
+        await new Promise(r => setTimeout(r, 1200));
+        await refreshUtxos();
+        // The node may have taken it although the reply was lost (a timeout): if the change it left is the coin we
+        // now hold, it is on its way, and sending the order again would make it twice.
+        if (e.txId && cur && cur.outpoint.transactionId === e.txId) return { txId: e.txId, ms: 0, fee: 0n, waitMs, retried };
+        return { ...(await sendOnce([], payload)), waitMs, retried };
+      }
+    });
+  }
+
+  /** Pay someone (the test faucet) and, optionally, carry a payload: an order (an object) or the exact bytes (a Uint8Array, as a keep-alive coin's save needs). */
+  function pay(toAddress, amount, payloadObj, extra = []) {
+    return enqueue(async () => {
+      const payload = !payloadObj ? null : payloadObj instanceof Uint8Array ? payloadObj : encodeOrder(tag(payloadObj));
+      try { return await sendOnce([{ address: toAddress, amount }], payload, extra); }
+      catch (e) {
+        await new Promise(r => setTimeout(r, 1200));
+        await refreshUtxos();
+        return await sendOnce([{ address: toAddress, amount }], payload, extra);
+      }
+    });
+  }
+
+  /** Pay several addresses in one transaction ([{address, amount}]): the crowd's funding (tools/bot/crowd.mjs). Keep it to a few outputs: Kaspa's storage
+   *  mass makes many small outputs in one transaction too heavy to be standard. */
+  function payMany(outputs) {
+    return enqueue(async () => {
+      try { return await sendOnce(outputs, null); }
+      catch (e) { await new Promise(r => setTimeout(r, 1200)); await refreshUtxos(); if (e.txId && cur && cur.outpoint.transactionId === e.txId) return { txId: e.txId, ms: 0, fee: 0n }; return await sendOnce(outputs, null); }
+    });
+  }
+
+  /**
+   * Send a transaction that is built from our current coin, in line behind our orders: build({ entry, privateKey, address }) returns
+   * { tx, changeIndex, changeAmount, meta }, and the change becomes the coin the next order spends. (A keeper's renewal of somebody's keep-alive
+   * coin is one: it takes our coin as its second input.) If the node refuses it, the current coin is untouched.
+   */
+  function spend(build) {
+    return enqueue(async () => {
+      if (!cur) await refreshUtxos();
+      if (!cur) throw new Error('no funds at ' + address);
+      const { tx, changeIndex, changeAmount, meta } = build({ entry: cur, privateKey, address });
+      const { transactionId } = await rpc.submitTransaction({ transaction: tx });
+      cur = plain(cur, changeAmount, { transactionId, index: changeIndex });
+      return { txId: transactionId, meta };
+    });
+  }
+
+  /** Make a coin of ours out of an entry listed by the node (for `extra` above). */
+  const entryOf = e => plain(e, e.amount, { transactionId: e.outpoint.transactionId, index: e.outpoint.index });
+
+  return { address, sendOrder, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, get balance() { return cur ? cur.amount : 0n; } };
+}

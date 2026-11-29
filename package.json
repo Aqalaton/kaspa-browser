@@ -1,0 +1,20 @@
+{
+  "name": "kaspa-browser",
+  "version": "0.1.0",
+  "description": "A web page that opens server-free apps by name: code on Arweave, data in a Kaspa lane checked with lane proofs, the app sealed in a sandbox. Testnet only.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build-app": "node tools/build-app.mjs",
+    "test": "node test/browser.test.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.0",
+    "@noble/hashes": "1.8.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5",
+    "vite": "^5.4.0"
+  }
+}

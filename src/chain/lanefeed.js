@@ -1,0 +1,301 @@
+// A world's orders in a Kaspa lane of its own (KIP-21), and a feed that serves only that lane, checked so the feed cannot drop, add, change or reorder one.
+//
+// Kaspa keeps, for each lane (subnetwork id), a running tip in every chain block's header commitment (accepted_id_merkle_root = seq_commit):
+//   tip(B) = H(tip before B, lane key, digest of the lane's transactions B accepted (id, version, position), B's context)
+// so a page that knows a trusted tip at some block, and is handed every later block where the lane moved with its transactions, can rebuild the tip
+// itself and compare it with a node's lane proof at a later block, checked against a header the page verified (src/chain/headers.js). A feed that
+// left out a block, a transaction, or changed one, ends on a different tip. A lying node cannot help it: the proof is checked against the header.
+//
+// A LANE WORLD (game config `lane: { subnetworkId, start }`) counts only orders sent as version-1 transactions in its lane whose first input spends a
+// plain pay-to-public-key coin, and takes the luck of its ticks from the lane tip (not from the newest chain block's hash). Both rules make a page that
+// reads the whole chain and a page that reads only the lane compute exactly the same world. The lane tip lives in the world itself (`world.lane`:
+// { tip, blue }), so a snapshot carries it.
+//
+// The SDK functions used here (verifySeqCommitLaneProof, seqCommitLaneTipNext, seqCommitLaneKey) are in our own build of Kaspa's SDK until Kaspa
+// ships them (rusty-kaspa pull request 1178).
+//
+// A feed block: { hash, blueScore, daaScore, parentTimestamp, parentSeqCommit, txs: [{ transactionId, version, mergeIndex, payload }] }, in chain order,
+// only blocks that accepted transactions of the lane. `parentTimestamp` is the selected parent's header timestamp (the lane tip's context uses it).
+import { checkInput } from './sigcheck.js';
+import { verifyHeader } from './headers.js';
+const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
+
+/** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
+export const LANE_FINALITY_DEPTH = 432000;
+/** The compute budget of a lane order's input: 11 units = 1,100 grams, one signature check (1,000) and its bytes. */
+export const LANE_BUDGET = 11;
+
+/** The lane key of a subnetwork id (40 hex characters). */
+export const laneKeyOf = (kaspa, subnetworkId) => kaspa.seqCommitLaneKey(subnetworkId);
+
+/** Is this transaction (as a node sends it) one of the lane's? Version 1 or later, in the lane's subnetwork. */
+export const isLaneTx = (t, subnetworkId) => Number(t.version) >= 1 && String(t.subnetworkId || '').toLowerCase() === subnetworkId;
+
+const P2PK = /^0000(20[0-9a-f]{64}ac)$/;
+/** A script public key as the node sends it ("0000" + script hex): is it a plain pay-to-public-key script? */
+export const isP2pk = spk => typeof spk === 'string' && P2PK.test(spk.toLowerCase());
+
+/** The sender of a lane world's order: the address of the coin its first input spends, if that coin is a plain pay-to-public-key one; else null. */
+export function laneSenderOf(t) {
+  const e = t.inputs && t.inputs[0] && t.inputs[0].verboseData && t.inputs[0].verboseData.utxoEntry;
+  if (!e || !isP2pk(e.scriptPublicKey)) return null;
+  return (e.verboseData && e.verboseData.scriptPublicKeyAddress) || null;
+}
+
+/** The luck a lane world's ticks roll from: the lane tip (0 before the lane's first transaction). */
+export const laneSeed = world => (world.lane && world.lane.tip ? seedOf(world.lane.tip) : 0);
+
+/** A chain block header's part a lane tip needs from it when it is the next block's selected parent: { ts, sc }. */
+export const hdrOf = h => ({ ts: String(h.timestamp), sc: String(h.acceptedIdMerkleRoot) });
+
+/**
+ * The lane context of a chain block as a node sends it at the "Full" data level (`cb`: { chainBlockHeader, acceptedTransactions }), or null when it accepted
+ * none of the lane's transactions. `prev` is the previous chain block's hdrOf (the selected parent: along the chain, the block before).
+ * A transaction's position is its index among ALL the transactions the block accepted (consensus counts them all).
+ */
+export function laneCtxOfFull(cb, subnetworkId, prev) {
+  const txs = [];
+  cb.acceptedTransactions.forEach((t, i) => { if (isLaneTx(t, subnetworkId)) txs.push({ transactionId: t.verboseData.transactionId, version: Number(t.version), mergeIndex: i }); });
+  if (!txs.length) return null;
+  if (!prev) throw new Error('lane: the previous chain block\'s header is not known');
+  const h = cb.chainBlockHeader;
+  return { blueScore: String(h.blueScore), daaScore: String(h.daaScore), parentTimestamp: prev.ts, parentSeqCommit: prev.sc, txs };
+}
+
+/** The lane state after one block: `cur` ({ tip, blue } or null), the block's context `ctx` (laneCtxOfFull's shape). Returns { tip, blue }. */
+export function laneNext(kaspa, laneKey, cur, ctx, finalityDepth = LANE_FINALITY_DEPTH) {
+  const blue = BigInt(ctx.blueScore);
+  const live = cur && BigInt(cur.blue) >= blue - BigInt(finalityDepth);
+  const tip = kaspa.seqCommitLaneTipNext({
+    parentRef: live ? cur.tip : ctx.parentSeqCommit, laneKey,
+    transactions: ctx.txs.map(t => ({ transactionId: t.transactionId, version: Number(t.version), mergeIndex: Number(t.mergeIndex) })),
+    timestamp: BigInt(ctx.parentTimestamp), daaScore: BigInt(ctx.daaScore), blueScore: blue,
+  });
+  return { tip, blue: String(blue) };
+}
+
+/**
+ * Checks a lane proof against a verified header. Returns { active, tip, blueScore } or throws.
+ * `blockHash` is the block the proof was asked for, and `header` that block's header as this page verified it (its hash and proof of work: headers.js);
+ * `header` needs acceptedIdMerkleRoot. `parentHeader` (optional) is the selected parent's, to check the proof's parent link too.
+ * The SDK (rusty-kaspa PR 1178) binds the proof to `blockHash`: a header the node sends with the proof must hash to it, and `seqCommit` (from the
+ * header verified here) must match it; a node that sends no header (all public nodes today) is checked against `seqCommit` alone.
+ * Works with both SDK shapes: the newer returns the lane entry or undefined, the older { active, lane }.
+ */
+export function checkProof(kaspa, { proof, laneKey, blockHash, header, parentHeader }) {
+  if (!blockHash) throw new Error('checkProof needs the hash of the block the proof is for');
+  const v = kaspa.verifySeqCommitLaneProof({ proof, laneKey, blockHash, seqCommit: header.acceptedIdMerkleRoot, ...(parentHeader ? { parentSeqCommit: parentHeader.acceptedIdMerkleRoot } : {}) });
+  const entry = v && typeof v === 'object' && 'active' in v ? (v.active ? v.lane : null) : (v || null);
+  return entry ? { active: true, tip: entry.tip, blueScore: BigInt(entry.blueScore) } : { active: false };
+}
+
+/**
+ * Rebuilds the lane tip over the feed's blocks, starting from a trusted tip `start` ({ tip, blueScore } from a checked proof, or null for a lane with
+ * no entry yet). `finalityDepth` is the network's finality depth in blocks: an entry older than that has expired, and the next block anchors on its
+ * parent's seq_commit instead (as consensus does). Returns { tip, blueScore } after the last block.
+ */
+export function rebuildTip(kaspa, { laneKey, start, blocks, finalityDepth }) {
+  let cur = start ? { tip: start.tip, blue: String(start.blueScore) } : null;
+  let lastBlue = -1n;
+  for (const b of blocks) {
+    const blue = BigInt(b.blueScore);
+    if (blue <= lastBlue) throw new Error('feed blocks out of order at ' + b.hash);
+    lastBlue = blue;
+    if (!b.txs.length) throw new Error('feed block ' + b.hash + ' has no transactions of the lane');
+    cur = laneNext(kaspa, laneKey, cur, b, finalityDepth);
+  }
+  return cur && { tip: cur.tip, blueScore: BigInt(cur.blue) };
+}
+
+/**
+ * The whole check: the feed's blocks, rebuilt from the trusted start, must end exactly on the tip a verified proof shows at `end` (a chain block at
+ * or after the feed's last block). Returns true or throws with the reason. A proof whose lane entry is newer than the feed's last block means the
+ * feed left out later activity; an older one means the feed made some up.
+ */
+export function checkFeed(kaspa, { laneKey, start, blocks, finalityDepth, endProof, endHash, endHeader, endParentHeader }) {
+  const end = checkProof(kaspa, { proof: endProof, laneKey, blockHash: endHash, header: endHeader, parentHeader: endParentHeader });
+  const rebuilt = rebuildTip(kaspa, { laneKey, start, blocks, finalityDepth });
+  return sameLane(end, rebuilt && { tip: rebuilt.tip, blue: String(rebuilt.blueScore) }, blocks.length > 0);
+}
+
+/** Does a checked proof (`end`) agree with a lane state the page rebuilt (`lane`: { tip, blue } or null)? True or throws with the reason. */
+function sameLane(end, lane, sawActivity = !!lane) {
+  if (!end.active) {
+    if (sawActivity) throw new Error('the feed shows activity, but the lane has no entry at the end block');
+    return true;
+  }
+  if (!lane) throw new Error('the lane moved, but the feed shows nothing');
+  if (BigInt(lane.blue) !== end.blueScore) throw new Error(`the lane last moved at blue score ${end.blueScore}, the feed's last block is at ${lane.blue}`);
+  if (lane.tip !== end.tip) throw new Error('the transactions in the feed do not hash to the lane tip in the proof');
+  return true;
+}
+
+/**
+ * The page's watch on its lane: every `every` ms it takes a chain block it has played (`current()` -> { hash, lane }: the block and the lane state right
+ * after it), asks its NODE for that block's header, its selected parent's header and a lane proof, verifies both headers (hash and proof of work) and the
+ * proof against them, and compares. A feed or a node that dropped, added or changed a lane transaction is caught here (onLie). A block that went away in
+ * a reorganisation, or a node that does not answer, says nothing (stats.skipped).
+ */
+export function createLaneCheck({ kaspa, rpc, laneKey, current, onLie = () => {}, every = 10000 }) {
+  const stats = { checked: 0, skipped: 0, bad: 0, last: null };
+  let timer = null, busy = false;
+  async function check() {
+    if (busy) return null; busy = true;
+    try {
+      const at = current();
+      if (!at || !at.hash) return null;
+      let b, p, proof;
+      try {
+        b = (await rpc.getBlock({ hash: at.hash, includeTransactions: false })).block;
+        p = (await rpc.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
+        proof = await rpc.getSeqCommitLaneProof({ blockHash: at.hash, laneKey });
+      } catch { stats.skipped++; return null; }
+      let why = null;
+      const hv = verifyHeader(kaspa, b.header, at.hash), pv = verifyHeader(kaspa, p.header, b.verboseData.selectedParentHash);
+      if (!hv.ok) why = 'its header failed: ' + hv.why; else if (!pv.ok) why = 'its parent\'s header failed: ' + pv.why;
+      if (!why) {
+        try { sameLane(checkProof(kaspa, { proof, laneKey, blockHash: at.hash, header: b.header, parentHeader: p.header }), at.lane); }
+        catch (e) { why = String(e.message || e); }
+      }
+      stats.checked++;
+      stats.last = { hash: at.hash, ok: !why, why };
+      if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why); }
+      return !why;
+    } finally { busy = false; }
+  }
+  return { stats, check, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
+}
+
+// ---- the lane-only feed, read by a page ------------------------------------------------------------------------------------------------------------
+
+const spkHexOf = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
+
+/**
+ * A lane feed client shaped like the node calls an indexer makes (src/chain/indexer.js: getVirtualChainFromBlockV2), so the same rules play it. It asks a
+ * feed (tools/kaspa/lane-feed.mjs, or anyone serving the same answers) for the chain blocks after the newest it holds, and checks what it can at once:
+ *   - every transaction is in the lane, and its id, recomputed from its contents, is the id the feed names (so its payload is the one Kaspa accepted);
+ *   - its sender: the coin its first input spends. If that coin is an output of a lane transaction already checked, its address is known; otherwise
+ *     (a coin from outside the lane) the feed names the coin, and the first input's signature is checked against it (Kaspa's signature hash commits to the
+ *     coin's script and amount, so a feed cannot name another coin).
+ * What it cannot check at once (that no lane transaction was left out or added) is the lane tip, rebuilt by the indexer and compared with proofs
+ * (createLaneCheck). Throws on a lie.
+ * `start` ({ hash, daa }): where this reader starts, when that may be older than the feed still holds (src/chain/laneserve.js): until the first answer,
+ * the request also names the start's DAA score, and every block in that answer must come after it.
+ */
+export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null }) {
+  const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
+  const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
+  let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
+  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, polls: 0 };
+  const addrOf = spk => { const a = kaspa.addressFromScriptPublicKey(spk, network); return a ? a.toString() : null; };
+
+  function checkTx(e) {
+    const t = e.tx;
+    if (!isLaneTx(t, subnetworkId)) throw lie('the lane feed sent a transaction from outside the lane');
+    const id = new kaspa.Transaction({
+      version: Number(t.version), lockTime: BigInt(t.lockTime), subnetworkId: t.subnetworkId, gas: BigInt(t.gas), payload: t.payload || '',
+      inputs: t.inputs.map(i => ({ previousOutpoint: i.previousOutpoint, signatureScript: i.signatureScript, sequence: BigInt(i.sequence), sigOpCount: Number(i.sigOpCount || 0), computeBudget: Number(i.computeBudget || 0) })),
+      outputs: t.outputs.map(o => ({ value: BigInt(o.value), scriptPublicKey: o.scriptPublicKey, ...(o.covenant ? { covenant: o.covenant } : {}) })),
+    }).id;
+    if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
+    const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
+    let sender = key ? outs.get(key) : null;
+    if (sender) { outs.delete(key); stats.chained++; }
+    else if (in0 && e.entry0 && isP2pk(spkHexOf(e.entry0.scriptPublicKey))) {
+      const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
+      const r = checkInput(tx, 0); stats.sigChecks++;
+      if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
+      if (r === 'ok') { const spk = spkHexOf(e.entry0.scriptPublicKey); sender = { addr: addrOf(spk), spk }; }
+    }
+    // (rules version 14) a keep-alive renewal's second input is the renewer's coin (src/chain/indexer.js renewalOf): resolved like the first, from a lane
+    // transaction already checked or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names neither (one older than rules
+    // 14) cannot be played: the page reads the node's full data instead, rather than count the renewal differently from it.
+    let second = null;
+    const in1 = t.inputs[1];
+    if (t.inputs.length === 2 && /^00/.test(String(in0 && in0.signatureScript || '').toLowerCase())) {
+      const key1 = in1.previousOutpoint.transactionId + ':' + in1.previousOutpoint.index;
+      second = outs.get(key1) || null;
+      if (second) { outs.delete(key1); stats.chained++; }
+      else if (e.entry1) {
+        const spk1 = spkHexOf(e.entry1.scriptPublicKey);
+        if (isP2pk(spk1)) {
+          const tx = { ...t, inputs: t.inputs.map((x, i) => (i !== 1 ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry1.amount), scriptPublicKey: spk1 } } })) };
+          const r = checkInput(tx, 1); stats.sigChecks++;
+          if (r === 'bad') throw lie('the lane feed named a second coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
+          if (r === 'ok') second = { addr: addrOf(spk1), spk: spk1 };
+        } else second = { addr: null, spk: spk1 };                       // not a plain coin: no renewer, as on the node's full data
+      } else throw new Error('the lane feed does not name the second coin of a script spend (an older feed): reading the node instead');
+    }
+    t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isP2pk(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk }); });
+    if (outs.size > 200000) for (const k of [...outs.keys()].slice(0, 50000)) outs.delete(k);
+    stats.txs++;
+    const known = (s, x) => ({ ...x, verboseData: { utxoEntry: { scriptPublicKey: s.spk, verboseData: s.addr ? { scriptPublicKeyAddress: s.addr } : {} } } });
+    return {
+      ...t, verboseData: { transactionId: id }, fromFeed: true,       // (its sender is checked here: the page's own signature check skips it)
+      inputs: t.inputs.map((x, i) => (i === 0 && sender ? known(sender, x) : i === 1 && second ? known(second, x) : x)),
+    };
+  }
+
+  return {
+    stats,
+    url: url,
+    async getVirtualChainFromBlockV2({ startHash }) {
+      const i = held.lastIndexOf(startHash);
+      if (i < 0) held = [startHash]; else held.length = i + 1;
+      const fromDaa = start && held.length === 1 && held[0] === start.hash && Number.isFinite(Number(start.daa)) ? Number(start.daa) : null;   // nothing received yet
+      const r = await fetchImpl(url.replace(/\/$/, '') + '/lane?have=' + held.slice(-keep).join(',') + (fromDaa !== null ? '&daa=' + fromDaa : ''));
+      const text = await r.text(); stats.bytes += text.length; stats.polls++;
+      if (!r.ok) throw new Error('lane feed: ' + r.status + ' ' + text.slice(0, 120));
+      const j = JSON.parse(text);
+      const removed = Array.isArray(j.removed) ? j.removed : [];
+      if (removed.length) {
+        const gone = new Set(removed), k = held.findIndex(h => gone.has(h));
+        if (k <= 0 || held.slice(k).some(h => !gone.has(h))) throw lie('the lane feed removed blocks that are not the newest it sent');
+        held.length = k;
+      }
+      if (fromDaa !== null && (j.blocks || []).some(b => !(Number(b.daaScore) > fromDaa))) throw lie('the lane feed answered from before the start it was given');
+      const blocks = [];
+      for (const b of j.blocks || []) {
+        const txs = (b.txs || []).map(checkTx);
+        const ctx = txs.length ? { blueScore: String(b.blueScore), daaScore: String(b.daaScore), parentTimestamp: String(b.parentTimestamp), parentSeqCommit: b.parentSeqCommit,
+          txs: b.txs.map((e, k) => ({ transactionId: txs[k].verboseData.transactionId, version: Number(txs[k].version), mergeIndex: Number(e.mergeIndex) })) } : null;
+        if (ctx) for (let k = 1; k < ctx.txs.length; k++) if (!(ctx.txs[k].mergeIndex > ctx.txs[k - 1].mergeIndex)) throw lie('the lane feed sent positions out of order');
+        blocks.push({ chainBlockHeader: { hash: b.hash, daaScore: String(b.daaScore) }, acceptedTransactions: txs, laneCtx: ctx });
+        held.push(b.hash);
+      }
+      if (held.length > 4000) held.splice(0, held.length - 4000);
+      return { removedChainBlockHashes: removed, chainBlockAcceptedTransactions: blocks };
+    },
+  };
+}
+
+/**
+ * Where a lane world's page reads its world: the lane feeds it knows (`feeds`: URLs, tried in order), and the node's full data when none answers. Shaped like
+ * the node calls an indexer makes. A feed that fails is left alone for `retryMs` and tried again later; a feed caught lying (a transaction that does not hash
+ * to its id, a sender that did not sign) is never asked again (`ban` does the same for one the lane check caught). Switching between a feed and the node is
+ * seamless: the indexer plays both with the same rules. stats.using: the feed's URL, or 'node'.
+ */
+export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, log = () => {} }) {
+  const list = feeds.map(url => ({ url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(fetchImpl ? { fetchImpl } : {}) }), downUntil: 0, banned: false }));
+  const stats = { using: null, fails: 0, lies: 0, switches: 0, feeds: list.map(c => c.rpc.stats), bytes: 0 };
+  const use = u => { if (stats.using !== u) { if (stats.using !== null) stats.switches++; log('lane world: reading from ' + u); stats.using = u; } };
+  return {
+    stats,
+    get url() { return node.url; },
+    getBlock: a => node.getBlock(a),
+    getSeqCommitLaneProof: a => node.getSeqCommitLaneProof(a),
+    ban(url) { const c = list.find(x => x.url === url); if (c) c.banned = true; },
+    async getVirtualChainFromBlockV2(args) {
+      for (const c of list) {
+        if (c.banned || Date.now() < c.downUntil) continue;
+        try { const r = await c.rpc.getVirtualChainFromBlockV2(args); use(c.url); stats.bytes = list.reduce((a, x) => a + x.rpc.stats.bytes, 0); return r; }
+        catch (e) {
+          if (e && e.lie) { c.banned = true; stats.lies++; log('lane feed ' + c.url + ' lied: ' + e.message); }
+          else { c.downUntil = Date.now() + retryMs; stats.fails++; log('lane feed ' + c.url + ' did not answer: ' + String((e && e.message) || e).slice(0, 100)); }
+        }
+      }
+      use('node');
+      return node.getVirtualChainFromBlockV2({ ...args, dataVerbosityLevel: 'Full' });
+    },
+  };
+}
