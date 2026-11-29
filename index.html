@@ -11,7 +11,15 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   body { display: flex; flex-direction: column; }
-  header { background: var(--bar); border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; gap: 6px; }
+  header { background: var(--bar); border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  /* phones: the bar fits in the width (the name box shrinks, Enter opens a name, a long wallet address is cut short) */
+  @media (max-width: 480px) {
+    header { padding: 8px; }
+    header .row { gap: 6px; }
+    header button, header a.btn { padding: 6px 10px; }
+    #go { display: none; }
+    #wallet { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; }
+  }
   .row { display: flex; gap: 8px; align-items: center; }
   .row input { flex: 1; min-width: 0; background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 18px; padding: 7px 14px; font: inherit; }
   button { background: #2a2a35; color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
