@@ -37,7 +37,8 @@ const AUTO_PER_MIN = 10, AUTO_PER_TAB = 200;
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
 const badFeeds = () => { try { const v = JSON.parse(localStorage.getItem(BAD_FEEDS)) || {}; return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 const skipFeed = url => { const v = badFeeds(); v[url] = Date.now() + BAD_FEED_MS; try { localStorage.setItem(BAD_FEEDS, JSON.stringify(v)); } catch { /* off */ } };
-let confirming = false;               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
+let confirming = false;
+let sendLine = Promise.resolve();      // the orders being sent, one after another (see 'send')               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
 const ABILITY_TEXT = {                // each finishes "It asks to ..."
   me: 'know your address (every app you allow this can recognise you)',
   kasia: 'read and send your Kasia messages (it sees their text, never your key)',
@@ -136,7 +137,7 @@ window.addEventListener('message', async e => {
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks)</span>' : '');
-        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         bar();
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
@@ -151,7 +152,7 @@ window.addEventListener('message', async e => {
     tellMe(name, post);
   } else if (m.type === 'send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
-    const why = !rec.lane ? 'this app has no lane to send orders into' : !host ? 'this app\'s lane is still being checked: try again in a moment'
+    const why = !rec.lane ? 'this app has no lane to send orders into' : !host || !host.checked ? 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has'
       : host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
@@ -168,11 +169,14 @@ window.addEventListener('message', async e => {
     } else { times.push(Date.now()); autoSent.set(name, times); autoSent.set(name + ':n', total + 1); }
     if (!live() || !host || host.halted) { reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
     if (!granted.has(name + ':me')) { granted.add(name + ':me'); tellMe(name, post); }   // its order is signed by this address, which is public
-    try {
-      const s = await senderFor(rec);
-      const r = await s.sendOrder(order);
-      reply({ ok: true, txId: r.txId });
-    } catch (err) { reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
+    // orders go out one at a time, each checked again right before it is signed: an order waiting behind others is never signed after a halt
+    const go = sendLine.then(async () => {
+      if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
+      return (await senderFor(rec)).sendOrder(order);
+    });
+    sendLine = go.catch(() => {});
+    try { const r = await go; reply({ ok: true, txId: r.txId }); }
+    catch (err) { reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
   } else if (m.type === 'store.load' || m.type === 'store.save') {
     // ---- `store`: what the app keeps between visits, kept by the browser per app and per address
     if (!hasCap(rec, 'store') || !S.me) return;
@@ -225,11 +229,17 @@ window.addEventListener('message', async e => {
 // ---- the wallet
 let privateKeyHex = null;
 const senders = new Map();
+let loggingIn = null;                 // the one login panel open (an app asking again waits for it; it never opens a second)
 async function login() {
   if (S.me) return;
-  const r = await showLogin('testnet-10');
-  if (!r) return;                                                     // closed without logging in
-  privateKeyHex = r.privateKeyHex; S.me = r.address; bar();
+  if (loggingIn) return loggingIn;
+  if (confirming) return;                                             // another dialog is open: no login panel on top of it
+  loggingIn = (async () => {
+    const r = await showLogin('testnet-10');
+    if (!r) return;                                                   // closed without logging in
+    privateKeyHex = r.privateKeyHex; S.me = r.address; bar();
+  })().finally(() => { loggingIn = null; });
+  return loggingIn;
 }
 async function senderFor(rec) {
   const k = rec.lane.subnetworkId;
@@ -247,7 +257,8 @@ async function nativeSender(rec) {                      // ordinary transactions
 }
 /** Text as the person must see it: characters that reorder or hide text (direction overrides, zero-width marks) shown as \u codes, so an order
  * cannot look like something it is not. The order signed is the one built from the app's object, not from this text. */
-const visible = t => String(t).replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u061C]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const visible = t => String(t).replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u2028\u2029\u0000-\u0008\u000b-\u001f\u007f-\u009f\u115f\u1160\u3164\uffa0]/gu,
+  c => { const n = c.codePointAt(0); return n > 0xffff ? '\\u{' + n.toString(16) + '}' : '\\u' + n.toString(16).padStart(4, '0'); });
 /** Ask the person to allow an app an ability (once per tab). */
 function askAbility(name, what) {
   if (confirming) return Promise.resolve(false);                    // another dialog is open: say no now; the app may ask again
@@ -264,11 +275,11 @@ function askAbility(name, what) {
 function confirmKasia(name, r) {
   return new Promise(resolve => {
     const d = $('kconfirm');
-    $('k-app').textContent = name + NAME_END; $('k-to').textContent = r.to;
+    $('k-app').textContent = name + NAME_END; $('k-to').textContent = visible(r.to);
     $('k-what').textContent = r.kind === 'handshake'
       ? (r.theirAlias ? 'Accept the conversation (a reply handshake).' : 'Start a conversation (a handshake).') + ' It pays them ' + Number(HANDSHAKE_SOMPI) / 1e8 + ' test KAS, as Kasia does.'
       : 'This encrypted message (only they can read it):';
-    $('k-text').textContent = r.kind === 'comm' ? r.text : '';
+    $('k-text').textContent = r.kind === 'comm' ? visible(r.text) : '';
     $('k-text').hidden = r.kind !== 'comm';
     const done = ok => { d.onclose = null; d.close(); $('k-ok').onclick = $('k-no').onclick = null; resolve(ok); };
     $('k-ok').onclick = () => done(true); $('k-no').onclick = () => done(false); d.onclose = () => resolve(false);

@@ -32,6 +32,9 @@ export const laneKeyOf = (kaspa, subnetworkId) => kaspa.seqCommitLaneKey(subnetw
 export const isLaneTx = (t, subnetworkId) => Number(t.version) >= 1 && String(t.subnetworkId || '').toLowerCase() === subnetworkId;
 
 const P2PK = /^0000(20[0-9a-f]{64}ac)$/;
+const P2PK_ECDSA = /^0000(21[0-9a-f]{66}ab)$/;
+/** A plain single-key coin, Schnorr or ECDSA: the coins whose signature this page can check itself (sigcheck.js checkInput). */
+export const isPlainCoin = spk => typeof spk === 'string' && (P2PK.test(spk.toLowerCase()) || P2PK_ECDSA.test(spk.toLowerCase()));
 /** A signature script that is one Schnorr signature with SIGHASH_ALL: how a plain pay-to-public-key coin is spent (sigcheck.js checkInput). */
 export const PLAIN_SIG = /^41[0-9a-fA-F]{128}01$/;
 /** A script public key as the node sends it ("0000" + script hex): is it a plain pay-to-public-key script? */
@@ -40,7 +43,7 @@ export const isP2pk = spk => typeof spk === 'string' && P2PK.test(spk.toLowerCas
 /** The sender of a lane world's order: the address of the coin its first input spends, if that coin is a plain pay-to-public-key one; else null. */
 export function laneSenderOf(t) {
   const e = t.inputs && t.inputs[0] && t.inputs[0].verboseData && t.inputs[0].verboseData.utxoEntry;
-  if (!e || !isP2pk(e.scriptPublicKey)) return null;
+  if (!e || !isPlainCoin(typeof e.scriptPublicKey === 'string' ? e.scriptPublicKey : spkHexOf(e.scriptPublicKey))) return null;
   return (e.verboseData && e.verboseData.scriptPublicKeyAddress) || null;
 }
 
@@ -156,26 +159,30 @@ const HIDE_CHECKS = 3;
 export const NODE_LAG_MAX = 600n;
 /** A block this much newer (in DAA score, about an hour) than a node's pruning point is one every node must still have. */
 export const PRUNE_MARGIN_DAA = 36000n;
+/** A block this much older (in DAA score, about a minute) than the newest verified tip has reached every node, or never existed. */
+export const SETTLE_DAA = 600n;
+/** Checks in a row with no proof that could be checked (about a minute) before the lane counts as uncheckable and the app halts. */
+export const UNCHECKED_MAX = 6;
+/** The page's clock against the chain's verified tip, in ticks (DAA_PER_TICK DAA scores each): never more than CLOCK_SLACK_TICKS (a minute) ahead. */
+export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
 /**
  * `witness` (optional): a second node, found separately (or a function giving it, or null while it is being found). Each check it must (a) see the block just checked as a chain block, so a node showing the page
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
  * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
  */
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, witness = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
-  const stats = { checked: 0, skipped: 0, bad: 0, last: null, tip: null, history: null, witness: { checked: 0, skipped: 0, lag: null } };
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
+  // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
+  // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
+  const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, witness: { checked: 0, skipped: 0, lag: null } };
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
-  let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, prevSink = null;
-  /** A verified proof at `hash`: { block blue score, the proof checked against the block's header } or { gone } or { bad: why }. */
+  let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
+  let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
   // Targets (difficulty) seen on verified headers: from the second node's own tip when there is one (a reference the node cannot set), else from the
   // node's. A header whose target is more than EASY_FACTOR times easier than their median is refused: a branch mined at an easy target of its own.
   const refTargets = [], ownTargets = [];
   const median = l => [...l].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))[l.length >> 1];
   const tooEasy = t => { const ref = refTargets.length >= 3 ? refTargets : ownTargets.length >= 5 ? ownTargets : null; return !!ref && t > median(ref) * EASY_FACTOR; };
   const keepTarget = (l, t) => { l.push(t); if (l.length > 50) l.shift(); };
-  async function noteWitnessTarget() {
-    const w = wit(); if (!w) return;
-    try { const s = (await w.getSink()).sink, h = (await w.getBlock({ hash: s, includeTransactions: false })).block.header, v = verifyHeader(kaspa, h, s); if (v.ok) keepTarget(refTargets, v.target); } catch { /* no answer */ }
-  }
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
   let pruned = { at: 0, daa: null };
   async function pruningDaa() {
@@ -185,100 +192,135 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     return pruned.daa;
   }
   /**
-   * A verified lane proof at `hash` (`daa`: its DAA score, if the page knows it): { blue, end } (the block's blue score, the proof checked against
-   * its header), { bad: why }, { gone } (no node has the block, and it is older than nodes keep: nothing can be said), or { missing } (no node has it,
-   * though it is newer than every node's pruning point: it was never on the chain, so whoever named it lied).
-   * Both headers must hash to their blocks and meet their proof of work, the block must name its selected parent as a parent, and neither target may
-   * be far easier than the chain's. A node that cannot give the block is not believed on that: the second node is asked.
+   * A verified lane proof at `hash` (`daa`: its DAA score, if the page knows it), from `nodes` in turn: { blue, daa, end } (the block's blue and DAA
+   * scores from its verified header, the proof checked against that header), { bad: why }, { gone } (no node has the block, and it is older than nodes
+   * keep: nothing can be said), or { missing } (no node has it, though it is newer than every node's pruning point: it was never on the chain, so
+   * whoever named it lied). Both headers must hash to their blocks and meet their proof of work, the block must name its selected parent as a parent,
+   * and neither target may be far easier than the chain's. A node that cannot give the block is not believed on that: the second node is asked.
    */
-  async function provenAt(hash, daa = null) {
-    for (const node of [rpc, wit()].filter(Boolean)) {
+  async function provenAt(hash, daa = null, nodes = [rpc, wit()]) {
+    let known = false;                                                 // did any node have the block at all (even if it could not prove it)?
+    for (const node of nodes.filter(Boolean)) {
       let b, p, proof;
+      try { b = (await node.getBlock({ hash, includeTransactions: false })).block; } catch { continue; }   // this node does not have it: try the other
+      known = true;
       try {
-        b = (await node.getBlock({ hash, includeTransactions: false })).block;
         p = (await node.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
         proof = await node.getSeqCommitLaneProof({ blockHash: hash, laneKey });
-      } catch { continue; }                                            // this node cannot: try the other
+      } catch { continue; }                                            // has it, cannot prove it (it left the chain, or is too new): try the other
       const ph = b.verboseData.selectedParentHash;
       const hv = verifyHeader(kaspa, b.header, hash, ph), pv = verifyHeader(kaspa, p.header, ph);
       if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
       if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
-      keepTarget(ownTargets, hv.target);
-      try { return { blue: BigInt(b.header.blueScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      keepTarget(node === rpc ? ownTargets : refTargets, hv.target);
+      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
-    const pd = daa === null ? null : await pruningDaa();
-    if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true };
+    // never on the chain: NO node has the block, though it is old enough to have reached every node (SETTLE_DAA before the newest verified tip)
+    // and new enough that every node still keeps it (PRUNE_MARGIN_DAA after the pruning point). A block nodes know but cannot prove, or one too new
+    // or too old to judge, says nothing.
+    if (!known && daa !== null && lastTipDaa !== null && BigInt(daa) < lastTipDaa - SETTLE_DAA) {
+      const pd = await pruningDaa();
+      if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true };
+    }
     return { gone: true };
   }
+  const fail = (why, who) => { stats.bad++; onLie(why, who); return false; };
   async function check() {
     if (busy) return null; busy = true;
     try {
-      let why = null;
+      let why = null, proved = false;
+      // 1. a block the page played (from the feed): the tips must match
       const at = current();
       if (at && at.hash) {
         const r = await provenAt(at.hash, at.daa === undefined ? null : at.daa);
-        if (r.missing) { stats.bad++; onLie('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain', 'feed'); return false; }
+        if (r.missing) return fail('the feed sent chain block ' + at.hash.slice(0, 12) + ', which no node has though it is recent: it was never on the chain', 'feed');
         if (r.gone) stats.skipped++;
         else {
           if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
           stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
-          if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); return false; }
+          if (why) return fail('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed');
+          proved = true;
           // the second node: if it knows the block, it must be on its chain too (an old block it has pruned says nothing)
           if (wit()) {
             let w = null; try { w = (await wit().getBlock({ hash: at.hash, includeTransactions: false })).block; } catch { /* pruned, or never seen */ }
             offAt = w && w.verboseData && w.verboseData.isChainBlock === false ? offAt + 1 : 0;
-            if (offAt >= HIDE_CHECKS) { stats.bad++; onLie('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own', 'nodes'); return false; }
+            if (offAt >= HIDE_CHECKS) return fail('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own', 'nodes');
           }
         }
       }
-      // the second node's tip against the node's: a node far behind is stalled or holding back blocks
-      if (wit()) {
-        try {
-          const [a, b] = await Promise.all([rpc.getBlockDagInfo(), wit().getBlockDagInfo()]);
-          const lag = BigInt(b.virtualDaaScore) - BigInt(a.virtualDaaScore);
-          lagging = lag > NODE_LAG_MAX ? lagging + 1 : 0;
-          stats.witness.lag = String(lag);
-          if (lagging >= HIDE_CHECKS) { stats.bad++; onLie('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks', 'nodes'); return false; }
-        } catch { /* one of them did not answer */ }
-      }
-      await noteWitnessTarget();
-      // the chain's tip: has the lane moved past what the page has played?
+      // 2. the chain's tip, by the node: the lane there, and the page's clock against the tip's verified DAA score
       let sink = null; try { sink = (await rpc.getSink()).sink; } catch { /* no answer */ }
+      let sinkDaa = null;
       if (sink) {
-        const r = await provenAt(sink), mine = latest();
-        if (r.bad) { stats.bad++; onLie('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad, 'node'); return false; }
+        const r = await provenAt(sink, null, [rpc]), mine = latest();
+        if (r.bad) return fail('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad, 'node');
         if (!r.gone) {
           const e = r.end;
+          sinkDaa = r.daa;
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
           // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
           let odd = null;
           if (e.active && mine && e.blueScore === BigInt(mine.blue)) {
-            if (e.tip !== mine.tip) { stats.bad++; onLie('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to', 'feed'); return false; }
+            if (e.tip !== mine.tip) return fail('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to', 'feed');
           } else if (e.active && (!mine || e.blueScore > BigInt(mine.blue))) odd = 'the lane moved at blue score ' + e.blueScore + ', but the feed has not sent it (behind or hiding orders)';
           else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show';
           behind = odd ? behind + 1 : 0;
           stats.tip = { hash: sink, active: e.active, behind };
-          if (behind >= HIDE_CHECKS) { stats.bad++; onLie(odd, 'feed'); return false; }
+          if (behind >= HIDE_CHECKS) return fail(odd, 'feed');
+          if (!odd) proved = true;
         }
-        // the second node must have the node's tip of the previous check (about ten seconds, a hundred blocks, deep: settled) on its own chain. A node
-        // showing a branch of its own, mined with real proof of work that the header check cannot tell from the real chain, is caught here. (The newest
-        // tip is not asked about: at ten blocks a second it is often a parallel block on another node, and settles a moment later.)
-        if (wit() && prevSink) {
-          let ours = null, w = null;
-          try { ours = (await rpc.getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* gone in a reorganisation */ }
-          try { w = (await wit().getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* never seen */ }
-          if (ours && ours.verboseData && ours.verboseData.isChainBlock) {
-            const agrees = !!(w && w.verboseData && w.verboseData.isChainBlock);
-            if (agrees) stats.witness.checked++; else stats.witness.skipped++;
-            offChain = agrees ? 0 : offChain + 1;
-            if (offChain >= HIDE_CHECKS) { stats.bad++; onLie('a second node does not have the node\'s chain on its own chain, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own', 'nodes'); return false; }
+      }
+      let tipDaa = sinkDaa;                                            // the newest verified tip, of either node (for the clock, step 4)
+      if (sinkDaa !== null && (lastTipDaa === null || sinkDaa > lastTipDaa)) lastTipDaa = sinkDaa;
+      // 3. the second node, judged only by what this page verified itself (never by the first node's word on its own chain):
+      //    - its own tip, proven: if the lane moved there later than anything the page has, the page is being shown less than the chain holds;
+      //    - the two verified tips' DAA scores: the first node far behind is stalled, or holding back blocks;
+      //    - the first node's tip of the previous check (about ten seconds, a hundred blocks, deep: settled) must be on the second node's chain: a
+      //      node showing a branch of its own, mined with real proof of work that the header check cannot tell from the real chain, is caught.
+      const w = wit();
+      if (w) {
+        let ws = null; try { ws = (await w.getSink()).sink; } catch { /* no answer */ }
+        if (ws) {
+          const r = await provenAt(ws, null, [w]), mine = latest();
+          if (r.bad) return fail('the second node\'s chain tip did not check: ' + r.bad, 'nodes');
+          if (!r.gone) {
+            if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
+            hiddenW = r.end.active && (!mine || r.end.blueScore > BigInt(mine.blue)) ? hiddenW + 1 : 0;
+            if (hiddenW >= HIDE_CHECKS) return fail('a second node shows the lane moved at blue score ' + r.end.blueScore + ', which this page was never shown', 'nodes');
+            if (sinkDaa !== null) {
+              const lag = r.daa - sinkDaa;
+              lagging = lag > NODE_LAG_MAX ? lagging + 1 : 0;
+              stats.witness.lag = String(lag);
+              if (lagging >= HIDE_CHECKS) return fail('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks', 'nodes');
+            }
           }
         }
-        prevSink = sink;
+        if (prevSink) {
+          // the second node must KNOW the first node's tip of ten seconds ago. Blocks of a branch mined in private never reach other nodes; an honest
+          // tip that lost to a parallel block is still known everywhere (only not on the chain), so "not on its chain" is no sign of a lie.
+          let wb = null; try { wb = (await w.getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* never seen */ }
+          const agrees = !!(wb && wb.verboseData);
+          if (agrees) stats.witness.checked++; else stats.witness.skipped++;
+          offChain = agrees ? 0 : offChain + 1;
+          if (offChain >= HIDE_CHECKS) return fail('a second node has never seen the node\'s chain tip, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own', 'nodes');
+        }
       }
+      if (sink) prevSink = sink;
+      // 4. the page's clock (its ticks come from the DAA scores the feed sends, which only lane blocks' tips cover): never ahead of the newest verified
+      //    tip of either node. A feed that names a quiet chain block with a made-up DAA score would move every app's time. (A clock BEHIND is only
+      //    late: honest feeds do not send every quiet block, and orders held back are caught by step 2.)
+      const t = tickOf();
+      if (t !== null && t !== undefined && tipDaa !== null) {
+        const tipTick = Number(tipDaa) / DAA_PER_TICK;
+        stats.clockLag = Math.round(tipTick - t);
+        if (t > tipTick + CLOCK_SLACK_TICKS) return fail('the feed set the app\'s clock ahead of the chain (tick ' + t + ', the chain\'s tip is at ' + Math.floor(tipTick) + ')', 'feed');
+      }
+      // 5. nothing proven this round
+      if (proved) { stats.proofs++; unchecked = 0; } else unchecked++;
+      if (unchecked >= UNCHECKED_MAX) return fail('no node has given a proof that could be checked for ' + UNCHECKED_MAX + ' checks: the lane cannot be checked', 'node');
       return true;
     } finally { busy = false; }
   }
@@ -343,12 +385,12 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
     let sender = key ? outs.get(key) : null;
     if (sender) { outs.delete(key); stats.chained++; }
-    else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isP2pk(spkHexOf(e.entry0.scriptPublicKey)))) {
+    else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
       // signed like a plain single-key coin, but the feed names no such coin: without it the order would silently count for nobody, and the lane tip
       // (ids, versions, positions) would not show it. That is censorship by omission, so it is a lie.
       throw lie('the lane feed did not name the plain coin an order spends (' + id.slice(0, 12) + '): it would have dropped that order');
     }
-    else if (in0 && e.entry0 && isP2pk(spkHexOf(e.entry0.scriptPublicKey))) {
+    else if (in0 && e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey))) {
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
@@ -373,7 +415,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         } else second = { addr: null, spk: spk1 };                       // not a plain coin: no renewer, as on the node's full data
       } else throw new Error('the lane feed does not name the second coin of a script spend (an older feed): reading the node instead');
     }
-    t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isP2pk(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk }); });
+    t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isPlainCoin(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk }); });
     if (outs.size > 200000) for (const k of [...outs.keys()].slice(0, 50000)) outs.delete(k);
     stats.txs++;
     const known = (s, x) => ({ ...x, verboseData: { utxoEntry: { scriptPublicKey: s.spk, verboseData: s.addr ? { scriptPublicKeyAddress: s.addr } : {} } } });

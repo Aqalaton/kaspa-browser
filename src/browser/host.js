@@ -38,8 +38,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, log }) : rpc;
-  const stats = { source: src === rpc ? 'node' : 'feed', laneCheck: null, lie: null, tick: null, events: 0 };
-  const blame = who => (who === 'feed' && stats.source === 'node' ? 'node' : who);   // without a feed, the lane's data is the node's
+  // where the lane is read from NOW: a feed, or the node (after every feed failed or lied: createLaneSource falls back by itself)
+  const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : 'feed');
+  const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
+  const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
   const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network,
     onLie: why => lieSink(why, 'node'), log });
@@ -57,7 +59,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     post({ kb: KB, type: 'halt', why });
     onStatus({ ...stats });
   };
-  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, witness,
+  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness,
     onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
   let provedStretches = -1;
   const proveHistory = () => { const n = idx.stretches.length; if (n === provedStretches) return null; provedStretches = n; return lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
@@ -80,9 +82,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });
       stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length; stats.laneCheck = lc.stats;
+      stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); }, get halted() { return !!stats.lie; } };
+  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
 }

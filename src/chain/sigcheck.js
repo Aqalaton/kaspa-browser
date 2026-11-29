@@ -15,9 +15,14 @@
 // lock time, subnetwork, gas and the payload's hash, and the hash type. Checked against signatures the Kaspa SDK makes and real testnet-10 transactions
 // (tools/test-sigcheck.mjs).
 import { blake2b } from '@noble/hashes/blake2b';
-import { schnorr } from '@noble/curves/secp256k1';
+import { sha256 } from '@noble/hashes/sha256';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
 
 const KEY = new TextEncoder().encode('TransactionSigningHash');
+// Kaspa's ECDSA signature hash: SHA-256, prefixed with the SHA-256 of 'TransactionSigningHashECDSA', over the Schnorr signature hash (rusty-kaspa
+// consensus/core/src/hashing/sighash.rs calc_ecdsa_signature_hash; crypto/hashes TransactionSigningHashECDSA, checked against its test vectors)
+const ECDSA_DOMAIN = sha256(new TextEncoder().encode('TransactionSigningHashECDSA'));
+const ecdsaHash = h => { const m = new Uint8Array(64); m.set(ECDSA_DOMAIN); m.set(h, 32); return sha256(m); };
 const SIGHASH_ALL = 1;
 const ZERO = new Uint8Array(32);
 
@@ -96,8 +101,12 @@ export function checkInput(tx, i = 0) {
     const input = tx.inputs && tx.inputs[i], entry = input && input.verboseData && input.verboseData.utxoEntry;
     if (!entry) return 'other';
     const s = spk(entry.scriptPublicKey), sig = String(input.signatureScript || '');
-    if (s.version !== 0 || s.script.length !== 34 || s.script[0] !== 0x20 || s.script[33] !== 0xac) return 'other';
     if (sig.length !== 132 || !sig.startsWith('41') || !sig.endsWith('01')) return 'other';
-    return schnorr.verify(unhex(sig.slice(2, 130)), sighashAll(tx, i), s.script.slice(1, 33)) ? 'ok' : 'bad';
+    if (s.version !== 0) return 'other';
+    // a plain Schnorr coin: <32-byte key> OpCheckSig
+    if (s.script.length === 34 && s.script[0] === 0x20 && s.script[33] === 0xac) return schnorr.verify(unhex(sig.slice(2, 130)), sighashAll(tx, i), s.script.slice(1, 33)) ? 'ok' : 'bad';
+    // a plain ECDSA coin: <33-byte key> OpCheckSigECDSA (a compact signature, low S, as Kaspa's node checks it)
+    if (s.script.length === 35 && s.script[0] === 0x21 && s.script[34] === 0xab) return secp256k1.verify(unhex(sig.slice(2, 130)), ecdsaHash(sighashAll(tx, i)), s.script.slice(1, 34)) ? 'ok' : 'bad';
+    return 'other';
   } catch { return 'bad'; }
 }

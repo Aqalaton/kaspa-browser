@@ -63,5 +63,39 @@ ok(forged.senders.length === 0 && forged.lies.length === 1 && /signature does no
 const relabelled = await viaNode(tx.inputs[0].signatureScript, 'kaspatest:qzlabelthenodemadeupxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx');
 ok(relabelled.senders.length === 1 && relabelled.senders[0] === realAddr && relabelled.lies.length === 0, 'a correctly signed order counts for the address of its coin\'s script, not for the label the node put on it');
 
+const noCoin = await (async () => {
+  const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
+    acceptedTransactions: [{ ...tx, verboseData: { transactionId: TXID } }] };              // the node leaves out the coin the order spends
+  let once = true;
+  const node = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [block], removedChainBlockHashes: [] }) : empty),
+    getBlock: async () => ({ block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
+  const lies = [];
+  const idx = createLaneReplay({ rpc: node, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, onLie: w => lies.push(w) });
+  await idx.catchUp();
+  return lies;
+})();
+ok(noCoin.length === 1 && /did not give the plain coin/.test(noCoin[0]), 'a node that leaves out the coin of a plainly signed order is caught (it would have dropped the order silently)');
+
+// ---- ECDSA coins (Kaspa's other plain coin): checked with Kaspa's ECDSA signature hash, counted for their own address, never called a lie
+{
+  const { secp256k1 } = await import('@noble/curves/secp256k1');
+  const { sha256 } = await import('@noble/hashes/sha256');
+  const D = sha256(new TextEncoder().encode('TransactionSigningHashECDSA')), ecdsaHash = h => { const m = new Uint8Array(64); m.set(D); m.set(h, 32); return sha256(m); };
+  const epriv = secp256k1.utils.randomPrivateKey(), epub = secp256k1.getPublicKey(epriv, true);
+  const espk = '000021' + hex(epub) + 'ac'.replace('ac', 'ab'), eentry = { amount: '500000', scriptPublicKey: espk };
+  const etx = { ...tx, inputs: [{ ...tx.inputs[0], signatureScript: '' }], outputs: [{ value: '100000', scriptPublicKey: espk }] };
+  const sh = sighashAll({ ...etx, inputs: [{ ...etx.inputs[0], verboseData: { utxoEntry: eentry } }] }, 0);
+  etx.inputs[0].signatureScript = '41' + hex(secp256k1.sign(ecdsaHash(sh), epriv).toCompactRawBytes()) + '01';
+  const eaddr = k.addressFromScriptPublicKey(espk, NET).toString();
+  const feedOf = t => { const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32), txs: [{ transactionId: TXID, mergeIndex: 1, tx: t, entry0: eentry }] }] });
+    return createLaneFeedRpc({ kaspa: stubId, url: 'http://feed', subnetworkId: SUB, network: NET, fetchImpl: async () => ({ ok: true, text: async () => body }) }); };
+  const run = async t => { const f = feedOf(t); let first = true; const idx = createLaneReplay({ rpc: { getVirtualChainFromBlockV2: async a => (first ? (first = false, f.getVirtualChainFromBlockV2(a)) : empty) }, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET });
+    try { await idx.catchUp(); return idx.world.ev.map(e => e.a); } catch (e) { return 'lie: ' + e.message; } };
+  const good = await run(etx), forgedE = await run({ ...etx, inputs: [{ ...etx.inputs[0], signatureScript: '41' + '11'.repeat(64) + '01' }] });
+  if (!(Array.isArray(good) && good[0] === eaddr)) console.log('   got', good, 'want', eaddr);
+  ok(Array.isArray(good) && good.length === 1 && good[0] === eaddr && eaddr.startsWith('kaspatest:qy'), 'an order from an ECDSA coin, signed with Kaspa\'s ECDSA hash, counts for its own address (an honest feed naming it is not a liar)');
+  ok(typeof forgedE === 'string' && /did not sign/.test(forgedE), 'a forged ECDSA signature is caught');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');
 process.exit(fails ? 1 : 0);

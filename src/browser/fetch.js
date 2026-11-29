@@ -17,7 +17,15 @@ export async function sha256Hex(bytes) {
 //     attribute, no eval, no javascript: link runs. A frame the app makes inside the box inherits the policy, so it too can run only the
 //     combined script, which takes WebRTC away there first (an empty frame is another origin: the app cannot reach into it).
 // The page that holds the box forbids its frames to navigate anywhere (index.html: frame-src), so an app cannot leave carrying data in a URL.
-export const NO_WEBRTC = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCDtlsTransport','RTCIceTransport','RTCSctpTransport','RTCCertificate']){try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){}}})();\n";
+// It is written with nothing the app could replace. The app's code is in the same script, and a top-level function declaration in it (say
+// `function Object(){}`) replaces that global before ANY code of the script runs, this removal included: an earlier version that called
+// Object.defineProperty was switched off that way (found by review, 29 Nov 2026; test/leaks.html probe hoistObject). So it is only `delete` (an
+// operator) on `window` (which a script cannot redeclare). A `var` of the same name keeps the original, which is then deleted; a function declaration
+// of the same name replaces the original before anything runs, so nothing is left to reach either way.
+const RTC_NAMES = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate', 'RTCRtpSender', 'RTCRtpReceiver',
+  'RTCRtpTransceiver', 'RTCDtlsTransport', 'RTCIceTransport', 'RTCSctpTransport', 'RTCCertificate', 'RTCDTMFSender', 'RTCEncodedAudioFrame', 'RTCEncodedVideoFrame',
+  'RTCRtpScriptTransform', 'RTCPeerConnectionIceEvent', 'RTCDataChannelEvent', 'RTCTrackEvent', 'RTCError', 'RTCErrorEvent', 'RTCStatsReport'];
+export const NO_WEBRTC = RTC_NAMES.map(n => 'delete window.' + n + ';').join('') + '\n';
 
 /** The policy for an app whose one script has this SHA-256 (base64): nothing from the network, and no script but that one. */
 export const appCsp = scriptHashB64 => "default-src 'none'; script-src 'sha256-" + scriptHashB64 + "'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";

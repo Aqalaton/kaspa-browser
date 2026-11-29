@@ -11,7 +11,7 @@
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
 import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, PLAIN_SIG } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -55,9 +55,11 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       let a = null;
       if (t.fromFeed) a = laneSenderOf(t);
       else {
-        const r = checkInput(t, 0);
-        if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + String(t.verboseData && t.verboseData.transactionId || '').slice(0, 12) + ')');
+        const r = checkInput(t, 0), txid = String(t.verboseData && t.verboseData.transactionId || '').slice(0, 12);
+        if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + txid + ')');
         else if (r === 'ok') a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network);
+        // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
+        else if (PLAIN_SIG.test(String(t.inputs[0] && t.inputs[0].signatureScript || ''))) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
       }
       a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;

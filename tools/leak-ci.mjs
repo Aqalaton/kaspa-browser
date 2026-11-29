@@ -37,13 +37,13 @@ try {
       await page.goto(DEV + '/test/leaks.html' + (mode === 'control' ? '?control' : ''));
       await page.waitForFunction(() => window.__leaks, null, { timeout: 60000 });
       const r = await page.evaluate(() => window.__leaks);
-      result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k);
+      result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); if (mode === 'fix') result.fixAll = r.out;
     }
     await browser.close();
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;
     if (!controlOk || !fixOk) failed++;
     console.log((controlOk && fixOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'control leaked ' + result.control.length + ' (' + (result.control.join(', ') || 'none: the probes saw nothing, so this browser proves nothing') + '); '
-      + 'the box: ' + (fixOk ? 'all 7 probes held' : 'LEAKED ' + result.fix.join(', ')));
+      + 'the box: ' + (fixOk ? 'all ' + Object.keys(result.fixAll || {}).length + ' probes held' : 'LEAKED ' + result.fix.join(', ')));
   }
 } catch (e) { failed++; console.error('FAIL', e.message || e); }
 stopAll();
