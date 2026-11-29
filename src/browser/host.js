@@ -1,6 +1,7 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
 import { createLaneSource, createLaneCheck, laneKeyOf } from '../chain/lanefeed.js';
+import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { diffEvents, KB } from './protocol.js';
 
@@ -37,13 +38,25 @@ export async function connectWitness(kaspa, networkId, avoidUrl) {
 export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null }) {   // show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
-  const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, log }) : rpc;
+  // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
+  // verified tip's is refused (a block anyone could mine). The second node's tip when there is one, else the node's; refreshed every minute.
+  let refTarget = null;
+  const refreshTarget = async () => {
+    const w = typeof witness === 'function' ? witness() : witness;
+    for (const n of [w, rpc].filter(Boolean)) {
+      try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); if (v.ok) { refTarget = v.target; return; } } catch { /* the next */ }
+    }
+  };
+  await refreshTarget();
+  const targetTimer = setInterval(refreshTarget, 60000);
+  const targetOk = t => (refTarget === null ? null : t <= refTarget * EASY_FACTOR);
+  const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, log }) : rpc;
   // where the lane is read from NOW: a feed, or the node (after every feed failed or lied: createLaneSource falls back by itself)
   const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : 'feed');
   const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
   const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
-  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network,
+  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk,
     onLie: why => lieSink(why, 'node'), log });
   const startTick = idx.world.tick;
   onStatus({ ...stats, phase: 'replaying the lane' });
@@ -89,5 +102,5 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
+  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
 }

@@ -18,6 +18,7 @@
 // only blocks that accepted transactions of the lane. `parentTimestamp` is the selected parent's header timestamp (the lane tip's context uses it).
 import { checkInput } from './sigcheck.js';
 import { verifyHeader, EASY_FACTOR } from './headers.js';
+import { minedProblem } from './txproof.js';
 const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
 
 /** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
@@ -383,7 +384,8 @@ export const addressOfSpk = (kaspa, s, network) => { try { const a = kaspa.addre
  * `start` ({ hash, daa }): where this reader starts, when that may be older than the feed still holds (src/chain/laneserve.js): until the first answer,
  * the request also names the start's DAA score, and every block in that answer must come after it.
  */
-export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null }) {
+// `targetOk(target)`: is a block's target near the chain's (true / false / null: no reference yet)? For the blocks feeds say mined an order (below).
+export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null, targetOk = () => null }) {
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
@@ -411,6 +413,10 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       throw lie('the lane feed did not name the plain coin an order spends (' + id.slice(0, 12) + '): it would have dropped that order');
     }
     else if (in0 && e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey))) {
+      // The coin is from outside the lane, named by the feed, and the signature too: the id covers neither. So the signatures must be the ones a
+      // real block mined (txproof.js: the block's header and the merkle path to it). Then the signature is checked against the named coin.
+      const why = minedProblem({ t, mined: e.mined, verify: (hd, h) => verifyHeader(kaspa, hd, h), targetOk });
+      if (why) throw lie('an order paid from a coin outside the lane is not proven mined (' + id.slice(0, 12) + '): ' + why);
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
@@ -488,8 +494,8 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
  * to its id, a sender that did not sign) is never asked again (`ban` does the same for one the lane check caught). Switching between a feed and the node is
  * seamless: the indexer plays both with the same rules. stats.using: the feed's URL, or 'node'.
  */
-export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, log = () => {} }) {
-  const list = feeds.map(url => ({ url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(fetchImpl ? { fetchImpl } : {}) }), downUntil: 0, banned: false }));
+export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, log = () => {} }) {
+  const list = feeds.map(url => ({ url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(targetOk ? { targetOk } : {}), ...(fetchImpl ? { fetchImpl } : {}) }), downUntil: 0, banned: false }));
   const stats = { using: null, fails: 0, lies: 0, switches: 0, feeds: list.map(c => c.rpc.stats), bytes: 0 };
   const use = u => { if (stats.using !== u) { if (stats.using !== null) stats.switches++; log('lane world: reading from ' + u); stats.using = u; } };
   return {

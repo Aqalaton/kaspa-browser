@@ -11,6 +11,8 @@
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
 import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
+import { verifyHeader } from '../chain/headers.js';
+import { txHash, merkleRoot } from '../chain/txproof.js';
 import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, PLAIN_SIG, txIdOf } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
@@ -31,7 +33,7 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
  */
-export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', onLie = () => {}, log = () => {} }) {
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
@@ -63,7 +65,8 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (t.fromFeed) a = laneSenderOf(t);
       else {
         const r = checkInput(t, 0), txid = String(t.verboseData && t.verboseData.transactionId || '').slice(0, 12);
-        if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + txid + ')');
+        if (t.minedOk !== true) onLie('the node gave an order whose signatures are not the ones a real block mined (' + txid + '): ' + (t.minedWhy || 'no proof'));
+        else if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + txid + ')');
         else if (r === 'ok') a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network);
         // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
         else if (PLAIN_SIG.test(String(t.inputs[0] && t.inputs[0].signatureScript || ''))) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
@@ -105,8 +108,35 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     history.length = i;
   }
 
+  // Node data: the node gives each transaction's signatures, which its id does not cover (txproof.js). So each lane transaction must be in the block
+  // the node says mined it: that block's header must hash to it, meet a real target (targetOk), and its merkle root must cover exactly the
+  // transactions the node gives for it, this one included. Each block is fetched once. (A feed's transactions carry their proof: lanefeed.js.)
+  const mined = new Map();                                             // block hash -> { hashes: Set, why } (kept for the last MINED_KEEP blocks)
+  async function minedBlock(hash) {
+    if (mined.has(hash)) return mined.get(hash);
+    let m;
+    try {
+      const b = (await rpc.getBlock({ hash, includeTransactions: true })).block;
+      const v = verifyHeader(lane.kaspa, b.header, hash), ok = v.ok ? targetOk(v.target) : false;
+      const hashes = b.transactions.map(t => txHash(t));
+      m = !v.ok ? { why: 'its header failed: ' + v.why } : ok !== true ? { why: ok === null ? 'no difficulty to judge it against yet' : 'its target is far easier than the chain\'s' }
+        : merkleRoot(hashes) !== String(b.header.hashMerkleRoot).toLowerCase() ? { why: 'its transactions do not hash to its merkle root' } : { hashes: new Set(hashes) };
+    } catch (e) { m = { why: 'the node did not give the block that mined it' }; }
+    mined.set(hash, m); if (mined.size > 2000) mined.delete(mined.keys().next().value);
+    return m;
+  }
+  async function proveMined(blocks) {
+    for (const cb of blocks) for (const t of cb.acceptedTransactions || []) {
+      if (!isLaneTx(t, sub) || t.fromFeed) continue;
+      const bh = t.verboseData && t.verboseData.blockHash;
+      const m = bh ? await minedBlock(String(bh).toLowerCase()) : { why: 'the node did not say which block mined it' };
+      if (m.hashes && m.hashes.has(txHash(t))) t.minedOk = true; else { t.minedOk = false; t.minedWhy = m.why || 'that block did not mine these signatures'; }
+    }
+  }
+
   async function poll() {
     const r = await rpc.getVirtualChainFromBlockV2({ startHash: lastHash, dataVerbosityLevel: 'Full', minConfirmationCount: 0 });
+    await proveMined(r.chainBlockAcceptedTransactions || []);
     if (r.removedChainBlockHashes && r.removedChainBlockHashes.length) rollback(r.removedChainBlockHashes);
     const blocks = r.chainBlockAcceptedTransactions || [];
     if (blocks.length && !('laneCtx' in blocks[0]) && !prevHdr) prevHdr = hdrOf((await rpc.getBlock({ hash: lastHash, includeTransactions: false })).block.header);
