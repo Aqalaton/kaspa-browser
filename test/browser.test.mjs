@@ -165,7 +165,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const good = '22'.repeat(32);
   ok(keyProblem(good) === null && keyProblem(' 0x' + good.toUpperCase() + '\n') === null, 'a 64-hex key is accepted, with spaces, 0x or capitals around it');
   ok(/64 characters long\. This one has 63: part of it is missing/.test(keyProblem(good.slice(1))) && /has 65: there is extra/.test(keyProblem(good + 'a')), 'a short or long key says how many characters it has');
-  ok(/"g" is not allowed/.test(keyProblem('g' + good.slice(1))) && /phrase is not supported/.test(keyProblem('word '.repeat(12))), 'a wrong character is named; a word phrase is told it is not supported');
+  ok(/"g" is not allowed/.test(keyProblem("g" + good.slice(1))) && /looks like a secret phrase/.test(keyProblem("hunt bitter praise lift")), "a wrong character is named; words are pointed to the Secret phrase tab");
   ok(/Paste your private key/.test(keyProblem('   ')), 'an empty key asks for one');
 }
 
