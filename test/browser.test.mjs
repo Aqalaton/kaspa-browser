@@ -77,5 +77,27 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
 ok(parseAddress('canvas') === 'canvas' && parseAddress('Canvas.kaspa') === 'canvas' && parseAddress('https://evil.com') === null && parseAddress('') === null, 'names: "canvas" and "canvas.kaspa" open canvas; a web address does not');
 ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' && otherRegistry('canvas.k') === 'dotk.name', 'a KNS ".kas" or dotk ".k" name is never guessed at');
 
+// ---- 7. the blocklist: names, code hashes, senders; it fails closed
+{
+  const { parseBlocklist, nameBlock, hashBlock, senderBlock, visibleEvents, reportUrl } = await import('../src/browser/blocklist.js');
+  const fs = await import('node:fs');
+  const shipped = parseBlocklist(JSON.parse(fs.readFileSync(new URL('../public/blocklist.json', import.meta.url), 'utf8')));
+  ok(shipped.names.size === 0 && shipped.hashes.size === 0 && shipped.senders.size === 0, 'the shipped blocklist reads, and blocks nothing today');
+  const BAD = 'kaspatest:qq' + 'x'.repeat(58), GOOD = 'kaspatest:qq' + 'y'.repeat(58), H = 'ab'.repeat(32);
+  const bl = parseBlocklist({ version: 1, names: [{ name: 'evil', reason: 'a scam', added: '2026-11-29' }], hashes: [{ sha256: H, reason: 'illegal content' }], senders: [{ address: BAD, reason: 'abuse' }] });
+  ok(nameBlock(bl, 'Evil').reason === 'a scam' && !nameBlock(bl, 'canvas'), 'a blocked name is found (any case); others are not');
+  ok(hashBlock(bl, H.toUpperCase()).reason === 'illegal content' && !hashBlock(bl, 'cd'.repeat(32)), 'code with a blocked hash is found, under whatever name it comes');
+  const ev = [{ t: 1, a: BAD, o: { t: 'paint' } }, { t: 2, a: GOOD, o: { t: 'paint' } }, { t: 3, a: BAD.toUpperCase(), o: { t: 'paint' } }];
+  const shown = visibleEvents(bl, ev);
+  ok(shown.length === 1 && shown[0].a === GOOD && senderBlock(bl, BAD), 'a blocked sender\'s orders are hidden from the app; everyone else\'s are shown');
+  ok(visibleEvents(shipped, ev) === ev, 'control: with nothing blocked, the app is shown every order');
+  for (const [what, j] of [['no version', {}], ['a list that is not a list', { version: 1, names: 'evil' }], ['a bad hash', { version: 1, hashes: [{ sha256: 'xyz' }] }], ['a bad address', { version: 1, senders: [{ address: 'bob' }] }]]) {
+    let threw = false; try { parseBlocklist(j); } catch { threw = true; }
+    ok(threw, '  a blocklist with ' + what + ' is refused (the browser then opens nothing)');
+  }
+  const u = reportUrl({ name: 'canvas', sha256: H, arweave: 'A'.repeat(43) });
+  ok(u.startsWith('https://github.com/Aqalaton/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

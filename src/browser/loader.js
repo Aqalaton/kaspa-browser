@@ -12,8 +12,10 @@ import { showLanding } from '../auth.js';
 import { connectNode, hostLane } from './host.js';
 import { KB, orderRefusal } from './protocol.js';
 import { sandboxedHtml, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
+import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 
 const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const S = { phase: 'starting', node: null, verify: null, lane: null, me: null };
 function bar() {
   const parts = [S.phase];
@@ -22,9 +24,11 @@ function bar() {
   if (S.node) parts.push('node ' + S.node);
   $('status').innerHTML = parts.join(' &middot; ');
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
+  const rec = current && names[current];
+  $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
 }
 
-let names = {}, kaspa = null, rpc = null, frame = null, host = null, current = null, sender = null;
+let names = {}, blocklist = null, kaspa = null, rpc = null, frame = null, host = null, current = null, sender = null;
 const allowed = new Set();            // `${name}:${kind}`: order kinds the person said not to ask about again, until the tab closes
 
 async function home() {
@@ -38,7 +42,10 @@ async function home() {
 
 async function open(name) {
   const rec = names[name];
-  if (!rec) { S.phase = '<span class="bad">no app named ' + name + '</span>'; bar(); return; }
+  if (!rec) { S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
+  // the blocklist, before anything is fetched: a blocked name, or code with a blocked hash under any name, is not opened
+  const blocked = nameBlock(blocklist, name) || hashBlock(blocklist, rec.sha256);
+  if (blocked) { if (host) { host.stop(); host = null; } if (frame) { frame.remove(); frame = null; } current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
   if (host) { host.stop(); host = null; } if (frame) { frame.remove(); frame = null; }
   current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
   S.verify = S.lane = null; S.phase = 'fetching ' + name + ' from Arweave...'; bar();
@@ -69,9 +76,9 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
-      host = await hostLane({ kaspa, rpc, rec, post, log: t => console.info(t), onStatus: s => {
+      host = await hostLane({ kaspa, rpc, rec, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), onStatus: s => {
         if (current !== name) return;
-        S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' : s.phase;
+        S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : s.phase;
         S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + s.lie + '</span>' : s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source;
         bar();
       } });
@@ -142,5 +149,8 @@ window.addEventListener('hashchange', route);
 (async () => {
   try { names = (await (await fetch('names.json', { cache: 'no-store' })).json()).names || {}; }
   catch (e) { S.phase = '<span class="bad">the name list could not be read</span>'; bar(); return; }
+  // fails closed: without its blocklist the browser opens nothing
+  try { blocklist = parseBlocklist(await (await fetch('blocklist.json', { cache: 'no-store' })).json()); }
+  catch (e) { S.phase = '<span class="bad">the blocklist could not be read (' + esc(e.message || e) + '), so nothing is opened</span>'; bar(); return; }
   route();
 })();

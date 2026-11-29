@@ -23,7 +23,7 @@ export async function connectNode(kaspa, networkId) {
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {} }) {
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev }) {   // show: what the app is shown (the blocklist's view)
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, log }) : rpc;
@@ -36,16 +36,16 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), onLie: why => { stats.lie = why; onStatus({ ...stats }); } });
   lc.start();
   let sent = [], stopped = false;
-  const sendAll = () => { const ev = idx.world.ev; sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const sendAll = () => { const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
-      const d = diffEvents(sent, idx.world.ev), tick = idx.world.tick;
+      const ev = show(idx.world.ev), d = diffEvents(sent, ev), tick = idx.world.tick;
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });
-      stats.tick = tick; stats.events = sent.length; stats.laneCheck = lc.stats;
+      stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length; stats.laneCheck = lc.stats;
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));
     }

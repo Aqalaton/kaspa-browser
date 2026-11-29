@@ -1,0 +1,8 @@
+{
+ "version": 1,
+ "note": "The Kaspa browser's default blocklist (README.md, Content policy). Blocked names are not opened, code with a blocked hash is not run, and blocked senders' orders are hidden from apps. Every entry says why and when.",
+ "updated": "2026-11-29",
+ "names": [],
+ "hashes": [],
+ "senders": []
+}

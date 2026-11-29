@@ -61,6 +61,21 @@ npm test
 npm run dev
 ```
 
+## Content policy
+
+Nothing on Kaspa or Arweave can be deleted, so this browser moderates **what it opens and shows**, not the data:
+
+- **`public/blocklist.json`** is the default blocklist. A blocked **name** is not opened; code with a blocked **SHA-256** is not run under any
+  name; the orders of a blocked **sender** are hidden from apps (they stay on the chain, unshown). Every entry carries its reason and date,
+  and the file's history is public. If the list cannot be read, the browser opens nothing.
+- **The name list** (`public/names.json`) is curated: an app can be unlisted.
+- **What this site hosts** (copies of apps under `public/apps/`, the page itself) is removed on a valid report.
+- **To report** an app or something in it, use the **Report** button in the browser's bar, or open an issue here. Never post illegal material
+  or links to it. For child sexual abuse material: report it to the authorities (in the US, NCMEC: https://report.cybertip.org) and tell us
+  privately through **Security > Report a vulnerability**.
+
+Anybody may run their own copy of the browser with another list; this one keeps the copy people use free of illegal content.
+
 ## Known limits
 
 - **The page itself is served by a website,** and whoever serves it could change it. Next: the browser itself on Arweave under its own
