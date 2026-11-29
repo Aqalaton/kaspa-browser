@@ -8,14 +8,36 @@ export async function sha256Hex(bytes) {
   return [...d].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** What the box allows: inline scripts and styles, pictures from data/blob; nothing else (no fetch, no sockets, no frames, no forms). */
-export const APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
+// ---- the box (tested in a real browser: test/leaks.html)
+// A Content-Security-Policy blocks fetch, sockets, pictures and frames from the network, but not WebRTC: Chrome ignores `webrtc 'block'`, and a
+// test app reached a STUN server from inside the box (29 Nov 2026). So the box also takes WebRTC away, and makes sure no other code can run:
+//   - the app is ONE HTML file with ONE plain inline script;
+//   - NO_WEBRTC is put in front of that script, in the same script, so it runs before any of the app's code;
+//   - the policy allows exactly that combined script, by its SHA-256: no other inline script, no new script element, no event-handler
+//     attribute, no eval, no javascript: link runs. A frame the app makes inside the box inherits the policy, so it too can run only the
+//     combined script, which takes WebRTC away there first (an empty frame is another origin: the app cannot reach into it).
+// The page that holds the box forbids its frames to navigate anywhere (index.html: frame-src), so an app cannot leave carrying data in a URL.
+export const NO_WEBRTC = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCDtlsTransport','RTCIceTransport','RTCSctpTransport','RTCCertificate']){try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){}}})();\n";
+
+/** The policy for an app whose one script has this SHA-256 (base64): nothing from the network, and no script but that one. */
+export const appCsp = scriptHashB64 => "default-src 'none'; script-src 'sha256-" + scriptHashB64 + "'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
 /**
- * The app's HTML with this page's policy IN FRONT of it: the meta tag is the very first thing parsed, so it is in force before any of the app's
- * own markup or scripts, and nothing the app writes later can loosen it (a second policy can only add limits).
+ * Seal an app's HTML for the box: refuse it unless it has exactly one plain inline script; put NO_WEBRTC in front of that script; and put the
+ * policy allowing only the combined script IN FRONT of everything (the first thing parsed, so it holds before any of the app's markup).
+ * Resolves to { html, hash } or throws.
  */
-export const sandboxedHtml = html => '<meta http-equiv="Content-Security-Policy" content="' + APP_CSP + '">' + html;
+export async function sealApp(html) {
+  const text = String(html).replace(/\r\n?/g, '\n');                   // as the HTML parser will see it (the hash must match)
+  const scripts = [...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+  if (scripts.length !== 1) throw new Error('an app is one HTML file with exactly one inline script (it has ' + scripts.length + ')');
+  if (scripts[0][1].trim()) throw new Error('the app\'s script must be a plain inline <script> (no src, type or other attributes)');
+  if (/<script\b/i.test(text.slice(0, scripts[0].index) + text.slice(scripts[0].index + scripts[0][0].length))) throw new Error('the app has another script tag');
+  const combined = NO_WEBRTC + scripts[0][2];
+  const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combined)))));
+  const body = text.slice(0, scripts[0].index) + '<script>' + combined + '</script>' + text.slice(scripts[0].index + scripts[0][0].length);
+  return { html: '<meta http-equiv="Content-Security-Policy" content="' + appCsp(hash) + '">' + body, hash };
+}
 
 export const FETCH_TIMEOUT_MS = 10000;          // a source that does not answer in this long is passed over
 

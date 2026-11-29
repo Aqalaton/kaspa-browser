@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!-- an app's frame may not navigate anywhere (it could leave carrying data in the URL); the app itself is a srcdoc, which this does not affect -->
+<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
 <title>Kaspa Browser</title>
 <style>
   :root { --bg: #111116; --bar: #1c1c24; --ink: #ecebe6; --dim: #9b9aa6; --line: #33333e; --ok: #6fd49a; --bad: #ff6b6b; --accent: #49c5b6; }

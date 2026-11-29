@@ -3,7 +3,7 @@
 import { webcrypto } from 'node:crypto';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;          // Web Crypto, as in a page (Node 18 does not put it on the global)
 const { diffEvents, replayEvents, orderRefusal } = await import('../src/browser/protocol.js');
-const { fetchApp, sandboxedHtml, sha256Hex, parseAddress, otherRegistry, APP_CSP } = await import('../src/browser/fetch.js');
+const { fetchApp, sealApp, NO_WEBRTC, sha256Hex, parseAddress, otherRegistry } = await import('../src/browser/fetch.js');
 const { createCanvas, paint, tickCanvas, COOLDOWN_TICKS } = await import('../src/apps/canvas/core.js');
 
 let fails = 0;
@@ -68,9 +68,19 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
 
 // ---- 5. the box
 {
-  const sealed = sandboxedHtml('<script>fetch("https://x.example")</script>');
-  ok(sealed.startsWith('<meta http-equiv="Content-Security-Policy"') && sealed.indexOf('<script>') > sealed.indexOf(APP_CSP), 'the browser\'s policy comes before anything of the app\'s');
-  ok(/default-src 'none'/.test(APP_CSP) && !/connect-src/.test(APP_CSP) && !/https?:/.test(APP_CSP), 'and allows no network at all');
+  // (what the box really holds is tested in a browser: test/leaks.html, with a control that leaks; these check how sealApp builds it)
+  const appCode = 'document.title = "app";\r\nlet x = 1;';
+  const { html: sealed, hash } = await sealApp('<!doctype html><p>hi</p><script>' + appCode + '</script>');
+  const csp = sealed.slice(sealed.indexOf('content="') + 9, sealed.indexOf('">'));
+  const combined = NO_WEBRTC + appCode.replace(/\r\n?/g, '\n');
+  const want = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combined))).toString('base64');
+  ok(sealed.startsWith('<meta http-equiv="Content-Security-Policy"') && hash === want && csp.includes("script-src 'sha256-" + want + "'"), 'the policy comes first, and allows exactly one script: WebRTC taken away, then the app\'s code (by its SHA-256)');
+  ok(!/unsafe-inline'[^;]*;?/.test(csp.split(';').find(d => d.trim().startsWith('script-src'))) && !/unsafe-eval/.test(csp) && sealed.includes('<script>' + combined + '</script>'), 'no other inline script, no eval; the combined script is in the page as hashed (line ends as the parser sees them)');
+  ok(/default-src 'none'/.test(csp) && !/connect-src|frame-src|https?:/.test(csp), 'and the app may reach nothing on the network');
+  for (const [what, html] of [['no script', '<p>x</p>'], ['two scripts', '<script>a</script><script>b</script>'], ['a script from elsewhere', '<script src="https://x.example/a.js"></script>'], ['a module script', '<script type="module">a</script>']]) {
+    let refused = null; try { await sealApp(html); } catch (e) { refused = e.message; }
+    ok(refused, '  an app with ' + what + ' is refused (' + (refused || '').slice(0, 60) + ')');
+  }
 }
 
 // ---- 6. names

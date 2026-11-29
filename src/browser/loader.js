@@ -11,7 +11,7 @@ import { createSender } from '../chain/sender.js';
 import { showLanding } from '../auth.js';
 import { connectNode, hostLane } from './host.js';
 import { KB, orderRefusal } from './protocol.js';
-import { sandboxedHtml, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
+import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 
@@ -64,11 +64,14 @@ async function open(name) {
     S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + rec.sha256.slice(0, 10) + '...)</span> from ' + got.source;
   } catch (e) { S.phase = '<span class="bad">' + (e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;
+  let sealedHtml;
+  try { sealedHtml = (await sealApp(html)).html; } catch (e) { S.phase = '<span class="bad">' + esc(name) + NAME_END + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
+  if (current !== name) return;
   frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');               // NOT allow-same-origin: an opaque origin, nothing of this page is reachable
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = rec.title || name;
-  frame.srcdoc = sandboxedHtml(html);
+  frame.srcdoc = sealedHtml;
   $('view').append(frame);
   S.phase = 'starting ' + name; bar();
 }

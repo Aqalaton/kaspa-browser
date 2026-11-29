@@ -18,8 +18,17 @@ Try it: **https://aqalaton.github.io/kaspa-browser/#canvas**, a shared pixel can
 2. **The code.** The record names an Arweave item and its SHA-256. The browser fetches the item from any gateway in the record and runs it only
    if the hash matches. A gateway is not trusted (`src/browser/fetch.js`).
 3. **The box.** The app runs in an iframe with `sandbox="allow-scripts"` and no `allow-same-origin`: an opaque origin that cannot read the
-   browser's page, storage or key. In front of the app's HTML the browser puts a Content-Security-Policy with `default-src 'none'`, so the
-   app has no network at all.
+   browser's page, storage or key. It has no network:
+   - in front of the app's HTML the browser puts a Content-Security-Policy with `default-src 'none'` (no fetch, sockets, pictures or frames
+     from the network);
+   - a policy does not stop WebRTC, so the browser takes WebRTC away before the app's code runs: the app must be **one inline script**, the
+     browser puts that removal in front of it, and the policy allows **only that combined script, by its SHA-256**. No other script, new
+     script element, event-handler attribute, `eval` or `javascript:` link runs, and a frame the app makes inside the box can only run the
+     same script, which takes WebRTC away there too;
+   - the browser's page forbids its frames to navigate (`frame-src 'none'`), so an app cannot leave carrying data in a URL.
+
+   `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
+   through WebRTC, a nested frame, a new script and a navigation.
 4. **The runtime.** The browser reads the app's lane through a lane feed (or a node), and every 10 s checks the lane tip it rebuilt against a
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). `src/lane/replay.js` keeps every order in the lane with the tick
    it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
@@ -78,6 +87,8 @@ reorganisation the app gets a new `reset`.
 ## Making an app
 
 1. Write the rules with no imports (see `src/apps/canvas/core.js`), a page (`app.html` with `<script>/*APP*/</script>`) and `app.js`.
+   The page may have **one** inline script (the bundle) and no event-handler attributes (`onclick="..."`): use `addEventListener` or
+   `element.onclick = ...` in the script. The browser refuses anything else.
 2. `npm run build-app -- NAME` bundles it into one HTML file (`dist-apps/NAME.html`) and prints its SHA-256.
 3. Give it a lane: a fresh subnetwork id and a start block (`src/apps/canvas/lane.json` shows the fields), and a lane feed that serves it.
 4. `AR_KEY=<arweave key file> node tools/publish-app.mjs NAME` uploads it to Arweave (ar.io's free testnet), reads it back, checks the hash,
@@ -114,6 +125,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - An app replays its lane from its start: fine for small apps; busy apps will need snapshots.
 - The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).
 - Items on Arweave's testnet may not be kept for ever.
+
+- The box is tested in Chrome (the browser pane of the Claude desktop app and Chrome itself, 29 Nov 2026). Run `test/leaks.html` in other
+  browsers before trusting them (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then `/test/leaks.html` and `/test/leaks.html?control`).
 
 ## Notes
 
