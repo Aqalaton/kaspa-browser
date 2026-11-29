@@ -9,7 +9,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin } from './login.js';
-import { connectNode, hostLane } from './host.js';
+import { connectNode, connectWitness, hostLane } from './host.js';
 import { KB, orderRefusal } from './protocol.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
@@ -22,14 +22,14 @@ function bar() {
   const parts = [S.phase];
   if (S.verify) parts.push(S.verify);
   if (S.lane) parts.push(S.lane);
-  if (S.node) parts.push('node ' + S.node);
+  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : ''));
   $('status').innerHTML = parts.join(' &middot; ');
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
   const rec = current && names[current];
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
 }
 
-let names = {}, blocklist = null, kaspa = null, rpc = null, frame = null, host = null, current = null, sender = null, kasiaHost = null;
+let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
 const allowed = new Set();            // `${name}:${kind}`: order kinds the person said not to ask about again, until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes
 const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (frame) { frame.remove(); frame = null; } };
@@ -88,10 +88,15 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + rec.network + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
-      host = await hostLane({ kaspa, rpc, rec, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), onStatus: s => {
+      // a second, independent node for the lane check, found in the background (opening the app never waits for it)
+      if (!witnessAsked) { witnessAsked = true; connectWitness(kaspa, rec.network, rpc.url).then(w => { witness = w; S.witness = w ? new URL(w.url).host : null; bar(); }).catch(() => {}); }
+      host = await hostLane({ kaspa, rpc, rec, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, onStatus: s => {
         if (current !== name) return;
         S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : s.phase;
-        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + s.lie + '</span>' : s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source;
+        const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
+        const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span>'
+          : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks)</span>' : '');
+        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + s.lie + '</span>' : (s.laneCheck && s.laneCheck.checked ? '<span class="ok">lane proofs ok (' + s.laneCheck.checked + ')</span> via ' + s.source : 'lane via ' + s.source) + hist;
         bar();
       } });
     } catch (err) { S.phase = '<span class="bad">' + (err.message || err) + '</span>'; bar(); }

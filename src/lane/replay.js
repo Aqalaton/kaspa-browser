@@ -10,7 +10,7 @@
 //   3. the lane tip moves by the block's lane context;
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
 import { decodeOrder } from '../chain/sender.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -26,12 +26,15 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *   catchUp(onProgress)    poll until level with the chain
  *   world                  { tick, lane, ev: [{ t, a, o }] }
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
+ *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, lane } }]. After a quiet spell longer than
+ *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
+ *                          (createLaneCheck.checkStretches proves each one)
  */
 export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
-  let world, history, prevHdr, lastHash, lastDaa;
+  let world, history, prevHdr, lastHash, lastDaa, stretches;
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
-  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); };
+  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); };
   reset();
 
   function processBlock(cb) {
@@ -49,10 +52,16 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
       if (!a) continue;
       list.push({ o, a });
     }
-    history.push({ hash, daa, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr } });
+    const st = stretches.length ? { ...stretches[stretches.length - 1], last: { ...stretches[stretches.length - 1].last } } : null;
+    history.push({ hash, daa, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st } });
     if (history.length > HISTORY_KEEP) history.shift();
     world.tick = Math.max(world.tick, tickOfDaa(daa));
-    if (laneCtx) world.lane = laneNext(lane.kaspa, laneKey, world.lane, laneCtx);
+    if (laneCtx) {
+      const fresh = !world.lane || laneExpired(world.lane.blue, laneCtx.blueScore);   // a new stretch: the tip restarts (as laneNext does)
+      world.lane = laneNext(lane.kaspa, laneKey, world.lane, laneCtx);
+      if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, lane: world.lane } });
+      else stretches[stretches.length - 1].last = { hash, lane: world.lane };
+    }
     for (const { o, a } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o }); stats.orders++; }
     history[history.length - 1].laneAfter = world.lane;
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
@@ -64,6 +73,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
     if (i < 0) { log('deep reorganisation: replaying from the start block'); reset(); return; }
     const b = history[i].before;
     world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr;
+    stretches.length = b.sn; if (b.st) stretches[b.sn - 1] = b.st;
     lastHash = i > 0 ? history[i - 1].hash : startHash; lastDaa = i > 0 ? history[i - 1].daa : Number(startDaa);
     history.length = i;
   }
@@ -82,6 +92,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, log = () => {
     async catchUp(onProgress) { for (;;) { const r = await poll(); if (onProgress) onProgress(stats.blocks); if (!r.blocks) return; } },
     laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, lane: h.laneAfter } : null; },
     get world() { return world; },
+    get stretches() { return stretches; },
     get lastDaa() { return lastDaa; },
     stats,
   };

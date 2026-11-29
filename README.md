@@ -52,7 +52,10 @@ What this protects, and what it does not:
    `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
    through WebRTC, a nested frame, a new script and a navigation.
 4. **The runtime.** The browser reads the app's lane through a lane feed (or a node), and every 10 s checks the lane tip it rebuilt against a
-   Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). `src/lane/replay.js` keeps every order in the lane with the tick
+   Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). It also checks the chain's current tip (a feed that stops sending
+   new orders is reported within about 30 s), proves each stretch of the lane's history at its last block (after a quiet spell longer than the
+   finality depth, about 12 hours, Kaspa restarts a lane's tip, so one proof covers one stretch; the bar says if older stretches are too old to
+   prove), and asks a second node, picked separately, to confirm the first node's chain and that it is not lagging. `src/lane/replay.js` keeps every order in the lane with the tick
    it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
@@ -153,8 +156,12 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).
 - Items on Arweave's testnet may not be kept for ever.
 
-- The box is tested in Chrome (the browser pane of the Claude desktop app and Chrome itself, 29 Nov 2026). Run `test/leaks.html` in other
-  browsers before trusting them (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then `/test/leaks.html` and `/test/leaks.html?control`).
+- The box is tested automatically in Chromium, Firefox and WebKit on every change and every week (`tools/leak-ci.mjs`,
+  `.github/workflows/leaks.yml`), and was tested by hand in Chrome, Firefox 161 and WebKit (29 Nov 2026). Not in Safari itself: run
+  `test/leaks.html` there before trusting it (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then
+  `/test/leaks.html` and `/test/leaks.html?control`).
+- Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
+  checked as a full light client would (difficulty and total work).
 
 ## Notes
 

@@ -118,10 +118,17 @@ export function checkFeed(kaspa, { laneKey, start, blocks, finalityDepth, endPro
   return sameLane(end, rebuilt && { tip: rebuilt.tip, blue: String(rebuilt.blueScore) }, blocks.length > 0);
 }
 
-/** Does a checked proof (`end`) agree with a lane state the page rebuilt (`lane`: { tip, blue } or null)? True or throws with the reason. */
-function sameLane(end, lane, sawActivity = !!lane) {
+/** Has a lane entry last moved at blue score `laneBlue` expired by blue score `atBlue` (quiet for longer than the finality depth)? */
+export const laneExpired = (laneBlue, atBlue, finalityDepth = LANE_FINALITY_DEPTH) => BigInt(laneBlue) + BigInt(finalityDepth) < BigInt(atBlue);
+
+/**
+ * Does a checked proof (`end`) agree with a lane state the page rebuilt (`lane`: { tip, blue } or null)? True or throws with the reason.
+ * `atBlue`: the blue score of the block the proof is for. A lane quiet for longer than the finality depth drops out of Kaspa's active set, so a proof
+ * there shows no entry: that is the right answer, not a lie (and if the node still shows the entry, it must be the same one).
+ */
+export function sameLane(end, lane, sawActivity = !!lane, atBlue = null) {
   if (!end.active) {
-    if (sawActivity) throw new Error('the feed shows activity, but the lane has no entry at the end block');
+    if (sawActivity && !(lane && atBlue !== null && laneExpired(lane.blue, atBlue))) throw new Error('the feed shows activity, but the lane has no entry at the end block');
     return true;
   }
   if (!lane) throw new Error('the lane moved, but the feed shows nothing');
@@ -131,39 +138,132 @@ function sameLane(end, lane, sawActivity = !!lane) {
 }
 
 /**
- * The page's watch on its lane: every `every` ms it takes a chain block it has played (`current()` -> { hash, lane }: the block and the lane state right
- * after it), asks its NODE for that block's header, its selected parent's header and a lane proof, verifies both headers (hash and proof of work) and the
- * proof against them, and compares. A feed or a node that dropped, added or changed a lane transaction is caught here (onLie). A block that went away in
- * a reorganisation, or a node that does not answer, says nothing (stats.skipped).
+ * The page's watch on its lane. Every `every` ms:
+ *   1. it takes a block it has played (`current()` -> { hash, lane }: the block and the lane state right after it), asks its NODE for that block's header,
+ *      its selected parent's header and a lane proof, verifies both headers (hash and proof of work) and the proof against them, and compares. A feed that
+ *      dropped, added or changed a lane transaction is caught here (onLie);
+ *   2. it asks for a proof at the chain's tip (the node's sink), checked the same way. If the lane moved there later than anything the page has played
+ *      (`latest()` -> { blue }), the feed is behind or hiding orders: said after `HIDE_CHECKS` checks in a row (so a feed a few seconds behind is not
+ *      called a liar). Without this, a feed that simply stopped sending would never be caught: step 1 only checks blocks the feed itself sent.
+ * A block that went away in a reorganisation, or a node that does not answer, says nothing (stats.skipped).
+ * checkStretches(list): proves each stretch of the lane's history (src/lane/replay.js `stretches`) at its last block, once (see there).
  */
-export function createLaneCheck({ kaspa, rpc, laneKey, current, onLie = () => {}, every = 10000 }) {
-  const stats = { checked: 0, skipped: 0, bad: 0, last: null };
-  let timer = null, busy = false;
+const HIDE_CHECKS = 3;
+/** How far (in blue score, about blocks) the node's tip may trail a second node's before it counts as behind: about a minute. */
+export const NODE_LAG_MAX = 600n;
+/**
+ * `witness` (optional): a second node, found separately (or a function giving it, or null while it is being found). Each check it must (a) see the block just checked as a chain block, so a node showing the page
+ * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
+ * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
+ */
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, witness = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
+  const stats = { checked: 0, skipped: 0, bad: 0, last: null, tip: null, history: null, witness: { checked: 0, skipped: 0, lag: null } };
+  const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
+  let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, prevSink = null;
+  /** A verified proof at `hash`: { block blue score, the proof checked against the block's header } or { gone } or { bad: why }. */
+  async function provenAt(hash) {
+    let b, p, proof;
+    try {
+      b = (await rpc.getBlock({ hash, includeTransactions: false })).block;
+      p = (await rpc.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
+      proof = await rpc.getSeqCommitLaneProof({ blockHash: hash, laneKey });
+    } catch (e) { return { gone: String(e && e.message || e) }; }
+    const hv = verifyHeader(kaspa, b.header, hash), pv = verifyHeader(kaspa, p.header, b.verboseData.selectedParentHash);
+    if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
+    if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
+    try { return { blue: BigInt(b.header.blueScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+    catch (e) { return { bad: String(e.message || e) }; }
+  }
   async function check() {
     if (busy) return null; busy = true;
     try {
-      const at = current();
-      if (!at || !at.hash) return null;
-      let b, p, proof;
-      try {
-        b = (await rpc.getBlock({ hash: at.hash, includeTransactions: false })).block;
-        p = (await rpc.getBlock({ hash: b.verboseData.selectedParentHash, includeTransactions: false })).block;
-        proof = await rpc.getSeqCommitLaneProof({ blockHash: at.hash, laneKey });
-      } catch { stats.skipped++; return null; }
       let why = null;
-      const hv = verifyHeader(kaspa, b.header, at.hash), pv = verifyHeader(kaspa, p.header, b.verboseData.selectedParentHash);
-      if (!hv.ok) why = 'its header failed: ' + hv.why; else if (!pv.ok) why = 'its parent\'s header failed: ' + pv.why;
-      if (!why) {
-        try { sameLane(checkProof(kaspa, { proof, laneKey, blockHash: at.hash, header: b.header, parentHeader: p.header }), at.lane); }
-        catch (e) { why = String(e.message || e); }
+      const at = current();
+      if (at && at.hash) {
+        const r = await provenAt(at.hash);
+        if (r.gone) stats.skipped++;
+        else {
+          if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
+          stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
+          if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why); return false; }
+          // the second node: if it knows the block, it must be on its chain too (an old block it has pruned says nothing)
+          if (wit()) {
+            let w = null; try { w = (await wit().getBlock({ hash: at.hash, includeTransactions: false })).block; } catch { /* pruned, or never seen */ }
+            offAt = w && w.verboseData && w.verboseData.isChainBlock === false ? offAt + 1 : 0;
+            if (offAt >= HIDE_CHECKS) { stats.bad++; onLie('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own'); return false; }
+          }
+        }
       }
-      stats.checked++;
-      stats.last = { hash: at.hash, ok: !why, why };
-      if (why) { stats.bad++; onLie('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why); }
-      return !why;
+      // the second node's tip against the node's: a node far behind is stalled or holding back blocks
+      if (wit()) {
+        try {
+          const [a, b] = await Promise.all([rpc.getBlockDagInfo(), wit().getBlockDagInfo()]);
+          const lag = BigInt(b.virtualDaaScore) - BigInt(a.virtualDaaScore);
+          lagging = lag > NODE_LAG_MAX ? lagging + 1 : 0;
+          stats.witness.lag = String(lag);
+          if (lagging >= HIDE_CHECKS) { stats.bad++; onLie('the node is ' + lag + ' blocks behind a second node: stalled, or holding back blocks'); return false; }
+        } catch { /* one of them did not answer */ }
+      }
+      // the chain's tip: has the lane moved past what the page has played?
+      let sink = null; try { sink = (await rpc.getSink()).sink; } catch { /* no answer */ }
+      if (sink) {
+        const r = await provenAt(sink), mine = latest();
+        if (r.bad) { stats.bad++; onLie('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad); return false; }
+        if (!r.gone) {
+          const e = r.end;
+          // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
+          // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
+          // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
+          let odd = null;
+          if (e.active && mine && e.blueScore === BigInt(mine.blue)) {
+            if (e.tip !== mine.tip) { stats.bad++; onLie('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to'); return false; }
+          } else if (e.active && (!mine || e.blueScore > BigInt(mine.blue))) odd = 'the lane moved at blue score ' + e.blueScore + ', but the feed has not sent it (behind or hiding orders)';
+          else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show';
+          behind = odd ? behind + 1 : 0;
+          stats.tip = { hash: sink, active: e.active, behind };
+          if (behind >= HIDE_CHECKS) { stats.bad++; onLie(odd); return false; }
+        }
+        // the second node must have the node's tip of the previous check (about ten seconds, a hundred blocks, deep: settled) on its own chain. A node
+        // showing a branch of its own, mined with real proof of work that the header check cannot tell from the real chain, is caught here. (The newest
+        // tip is not asked about: at ten blocks a second it is often a parallel block on another node, and settles a moment later.)
+        if (wit() && prevSink) {
+          let ours = null, w = null;
+          try { ours = (await rpc.getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* gone in a reorganisation */ }
+          try { w = (await wit().getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* never seen */ }
+          if (ours && ours.verboseData && ours.verboseData.isChainBlock) {
+            const agrees = !!(w && w.verboseData && w.verboseData.isChainBlock);
+            if (agrees) stats.witness.checked++; else stats.witness.skipped++;
+            offChain = agrees ? 0 : offChain + 1;
+            if (offChain >= HIDE_CHECKS) { stats.bad++; onLie('a second node does not have the node\'s chain on its own chain, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own'); return false; }
+          }
+        }
+        prevSink = sink;
+      }
+      return true;
     } finally { busy = false; }
   }
-  return { stats, check, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
+  /**
+   * The lane's history, stretch by stretch: a proof at a stretch's last block commits to every block of that stretch (each tip includes the one before),
+   * but not to the stretches before it (after a quiet spell longer than the finality depth, Kaspa restarts the lane's tip from the chain's commitment).
+   * So each stretch is proven at its own last block, while nodes still keep it. Result: { stretches, proven, gone, bad, provenFrom } (provenFrom: the
+   * tick from which every later stretch is proven, or null if the newest is not).
+   */
+  async function checkStretches(list) {
+    const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null };
+    let unbroken = true;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = list[i], r = await provenAt(s.last.hash);
+      if (r.gone) { h.gone++; unbroken = false; continue; }
+      let why = r.bad || null;
+      if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
+      if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why); continue; }
+      h.proven++;
+      if (unbroken) h.provenFrom = s.firstTick;
+    }
+    stats.history = h; onHistory(h);
+    return h;
+  }
+  return { stats, check, checkStretches, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
 }
 
 // ---- the lane-only feed, read by a page ------------------------------------------------------------------------------------------------------------

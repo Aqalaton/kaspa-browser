@@ -1,0 +1,24 @@
+name: Box leak tests
+# The app box (src/browser/fetch.js sealApp) against hostile probe apps, in Chromium, Firefox and WebKit, on every change and every Monday (a new
+# browser version can open a new way out). tools/leak-ci.mjs: the old box must leak (the probes work), the box must hold all of them.
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  leaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: npm i --no-save playwright@1.65.1
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: node tools/leak-ci.mjs
