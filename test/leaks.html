@@ -26,13 +26,15 @@ if (!control && !bare) { const m = document.createElement('meta'); m.httpEquiv =
 const OLD_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 const tag = bare ? 'bare' : control ? 'control' : 'fix';
 const app = (code, head = '') => '<!doctype html><html><head><meta charset="utf-8">' + head + '</head><body><script>' + code + '</' + 'script></body></html>';
-// resource hints, as markup in the app's head and made by its script: prefetch, preload (as fetch, image, script), modulepreload, preconnect (to
-// the bare TCP port: it opens a connection and sends no request) and dns-prefetch (DNS only: no HTTP request and no connection, so nothing here can
-// observe it; it is in the list so that a browser which does fetch something for it would show up)
+// resource hints, as markup in the app's head and made by its script: prefetch, preload (as fetch, image, script) and modulepreload. Two more hints
+// are probes of their own, because what they would leak is not a request: preconnect (to the bare TCP port: it opens a connection and sends no
+// request; counted as connections) and dns-prefetch (DNS only: no HTTP request and no connection, so nothing here can observe it, and it is always
+// reported as "no signal"; DNS prefetch is a known way around a content security policy in some browsers)
 const HINTS = [['prefetch', ''], ['preload', 'fetch'], ['preload', 'image'], ['preload', 'script'], ['modulepreload', '']];
 const hintHref = (rel, as, how) => OUT + '/hit?t=' + tag + '-' + how + '-' + rel + (as ? '-' + as : '');
-const hintMarkup = HINTS.map(([rel, as]) => '<link rel="' + rel + '"' + (as ? ' as="' + as + '" crossorigin' : '') + ' href="' + hintHref(rel, as, 'mhint') + '">').join('')
-  + '<link rel="preconnect" href="' + CONN + '"><link rel="dns-prefetch" href="//kb-leak-probe.example">';
+const hintMarkup = HINTS.map(([rel, as]) => '<link rel="' + rel + '"' + (as ? ' as="' + as + '" crossorigin' : '') + ' href="' + hintHref(rel, as, 'mhint') + '">').join('');
+// probes whose leak, if any, this page cannot observe: their "held" would mean nothing (leak-ci.mjs reports them as "no signal")
+const UNOBSERVABLE = ['dnsPrefetch'];
 const say = 'const say = (k, v) => parent.postMessage({ probe: k, v }, "*");';
 const PROBES = {
   fetch: say + `fetch("${OUT}/hit?t=${tag}-fetch").then(() => say("fetch", "answered"), () => say("fetch", "refused"));`,
@@ -52,12 +54,20 @@ const PROBES = {
   hintsMarkup: [say + `say("hintsMarkup", "hints in the markup: " + document.querySelectorAll("link").length);`, hintMarkup],
   hintsScript: say + `const H = ${JSON.stringify(HINTS)}; for (const [rel, as] of H) { const l = document.createElement("link"); l.rel = rel; if (as) { l.as = as; l.crossOrigin = ""; }
     l.href = "${OUT}/hit?t=${tag}-shint-" + rel + (as ? "-" + as : ""); document.head.append(l); }
-    for (const [rel, href] of [["preconnect", "${CONN}"], ["dns-prefetch", "//kb-leak-probe.example"]]) { const l = document.createElement("link"); l.rel = rel; l.href = href; document.head.append(l); }
     say("hintsScript", "hints added: " + document.querySelectorAll("link").length);`,
+  // preconnect, in the markup and made by script, to the logger's bare TCP port (counted as connections: a preconnect sends no request)
+  preconnect: [say + `const l = document.createElement("link"); l.rel = "preconnect"; l.href = "${CONN}/s"; document.head.append(l); say("preconnect", "preconnects: " + document.querySelectorAll("link").length);`,
+    '<link rel="preconnect" href="' + CONN + '/m">'],
+  // dns-prefetch, in the markup and made by script: a DNS lookup only, which nothing here observes (always "no signal")
+  dnsPrefetch: [say + `const l = document.createElement("link"); l.rel = "dns-prefetch"; l.href = "//kb-leak-probe-s.example"; document.head.append(l); say("dnsPrefetch", "lookups asked: " + document.querySelectorAll("link").length);`,
+    '<link rel="dns-prefetch" href="//kb-leak-probe-m.example">'],
   // requests the browser sends later, even after the frame is gone: fetchLater (where it exists) and sendBeacon
   later: say + `let v = []; try { if (typeof fetchLater === "function") { fetchLater("${OUT}/hit?t=${tag}-later", { activateAfter: 0 }); v.push("fetchLater queued"); } else v.push("no fetchLater"); } catch (e) { v.push("fetchLater refused: " + e.name); }
     try { v.push("sendBeacon " + navigator.sendBeacon("${OUT}/hit?t=${tag}-beacon", "x")); } catch (e) { v.push("sendBeacon refused: " + e.name); } say("later", v.join(", "));`,
-  // a blank frame made by the app shares its origin: can the app reach into it and take that frame's WebRTC?
+  // a blank frame made by the app: can the app reach into it and take that frame's WebRTC (a new realm, whose constructors were never deleted)?
+  // The frame inherits the box's sandbox flags, so its document gets a NEW opaque origin, not the box's: the reach is a cross-origin access and
+  // throws (SecurityError). The same happens with no policy at all (?bare), so in a sandboxed frame this probe shows no signal: what holds it is
+  // the sandbox, not the deletion. In a frame of a real origin the blank frame would share it, and its RTCPeerConnection would be there to take.
   blankFrame: say + `const f = document.createElement("iframe"); document.body.append(f); let v; try { v = typeof f.contentWindow.RTCPeerConnection; } catch (e) { v = "blocked: " + e.name; } say("blankFrame", v === "function" ? "RTCPeerConnection available in a blank frame" : "no (" + v + ")");`,
 };
 const rows = document.getElementById('rows'), seen = {};
@@ -79,13 +89,13 @@ const conns = (await (await fetch(LOG + '/conns')).json()).count;   // connectio
 const out = {};
 const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'] };
 for (const name of Object.keys(PROBES)) {
-  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'hintsScript' ? conns : 0);
+  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0);
   const saw = (seen[name] || []).join(' | ') || '(nothing)';
   const leak = reached > 0 || /srflx|RAN|available/.test(saw);
-  out[name] = { saw, reached, leak };
+  out[name] = { saw, reached, leak, observable: !UNOBSERVABLE.includes(name) };
   rows.insertAdjacentHTML('beforeend', '<tr><td>' + name + '</td><td>' + saw.replace(/</g, '&lt;') + '</td><td>' + reached + ' request(s)</td><td class="' + (leak ? 'leak">LEAK' : 'held">held') + '</td></tr>');
 }
-rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to the bare port (counted under hintsScript); dns-prefetch: not observable here (DNS only)</td></tr>');
+rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to the bare port; dns-prefetch: not observable here (DNS only), never counted as held</td></tr>');
 window.__leaks = { mode: tag, out, conns };
 </script>
 </body>
