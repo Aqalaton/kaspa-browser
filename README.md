@@ -50,7 +50,11 @@ What this protects, and what it does not:
    - the browser's page forbids its frames to navigate (`frame-src 'none'`), so an app cannot leave carrying data in a URL.
 
    `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
-   through WebRTC, a nested frame, a new script and a navigation.
+   through WebRTC, a nested frame, a new script and a navigation. Resource hints (prefetch, preload, modulepreload, preconnect, dns-prefetch, in
+   markup and from script) and deferred requests (fetchLater, sendBeacon) are probed too; a third run with no policy at all shows which of them
+   reach the logger when nothing stops them. A preconnect sends no request and a dns-prefetch only a DNS lookup: the logger counts connections
+   on a bare port for the first, and nothing here can observe the second. Removing WebRTC is a denylist of constructors: a new network API in
+   a browser would need adding to it.
 4. **The runtime.** The browser reads the app's lane through a lane feed (or a node), and every 10 s checks the lane tip it rebuilt against a
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). It also checks the chain's current tip (a feed that stops sending
    new orders is reported within about 30 s), proves each stretch of the lane's history at its last block (after a quiet spell longer than the

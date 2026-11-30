@@ -33,11 +33,12 @@ try {
     const browser = await pw[name].launch();
     const page = await (await browser.newContext()).newPage();
     const result = {};
-    for (const mode of ['control', 'fix']) {
-      await page.goto(DEV + '/test/leaks.html' + (mode === 'control' ? '?control' : ''));
+    for (const mode of ['bare', 'control', 'fix']) {
+      await page.goto(DEV + '/test/leaks.html' + (mode === 'fix' ? '' : '?' + mode));
       await page.waitForFunction(() => window.__leaks, null, { timeout: 60000 });
       const r = await page.evaluate(() => window.__leaks);
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); if (mode === 'fix') result.fixAll = r.out;
+      result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'later'].map(k => k + ' ' + r.out[k].reached + ' request(s) [' + r.out[k].saw + ']').join('; ') + '; preconnect connections ' + r.conns;
     }
     // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
     // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)
@@ -53,6 +54,10 @@ try {
     if (!pageOk) failed++;
     console.log((pageOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'the page: Trusted Types ' + (pg.tt ? 'on' : 'MISSING') + ', injected markup ' + (pg.refused ? 'refused' : 'written')
       + ', srcdoc frame ' + (pg.srcdoc ? 'RAN SCRIPT' : 'ran nothing') + ', inline handler ' + (pg.handler ? 'RAN' : 'blocked'));
+    // the bare frame (no policy) shows which probes can reach the outside in this browser at all; for the resource hints and deferred requests that
+    // is the only evidence the probes would see a leak (the control's policy stops them too). Reported, not judged.
+    console.log('     ' + name.padEnd(9) + 'with no policy, these reached the outside: ' + (result.bare.join(', ') || 'none'));
+    for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' hints: ' + result[m + 'Hints']);
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;
     if (!controlOk || !fixOk) failed++;
     console.log((controlOk && fixOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'control leaked ' + result.control.length + ' (' + (result.control.join(', ') || 'none: the probes saw nothing, so this browser proves nothing') + '); '
