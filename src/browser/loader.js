@@ -316,6 +316,9 @@ function confirmOrder(name, rec, order, secret = null) {
     $('c-again').checked = false;
     $('c-secret').textContent = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : '';
     $('c-secret').hidden = !secret;
+    // the person decides looking at this dialog, not the bar: say here when the lane rests on one node's word (no second node, or none yet)
+    $('c-xcheck').textContent = witness ? '' : "Not cross-checked: this app's lane is checked against one node only (" + (witness === false ? 'no second node was found' : 'the second node is still being looked for') + '). A node showing a chain of its own could show you a false state of the app.';
+    $('c-xcheck').hidden = !!witness;
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
     const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allowed.add(name + ':' + order.t); resolve(ok); };

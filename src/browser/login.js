@@ -97,8 +97,9 @@ const CSS = `
 #kblogin .msg.good { color: #7ee2b0; }
 #kblogin .row { display: flex; gap: 8px; align-items: center; }
 #kblogin .row > input { flex: 1; min-width: 0; }
-#kblogin button.main { width: 100%; margin-top: 12px; background: #49c5b6; color: #062220; border: 0; border-radius: 9px; padding: 11px; font: inherit; font-weight: 650; cursor: pointer; }
-#kblogin button.main:hover { background: #5dd6c7; }
+#kblogin a.main { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+#kblogin button.main, #kblogin a.main { width: 100%; margin-top: 12px; background: #49c5b6; color: #062220; border: 0; border-radius: 9px; padding: 11px; font: inherit; font-weight: 650; cursor: pointer; }
+#kblogin button.main:hover, #kblogin a.main:hover { background: #5dd6c7; }
 #kblogin button.main[aria-busy=true] { opacity: .6; cursor: progress; }
 #kblogin button.small { background: #2a2a35; color: #ecebe6; border: 1px solid #33333e; border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
 #kblogin button.small:hover { border-color: #49c5b6; }
@@ -350,13 +351,6 @@ export function showLogin(network = 'testnet-10') {
 
     // step 2 (both ways): remember this wallet on this device with a password, or not
     function passwordView(hex, address, back, step, phrase = null) {
-      if (SHARED_ORIGIN) {                     // a page here shares its storage with every other page of the same account: nothing is saved
-        show(head('Log in for this tab', 'This copy of the browser is served from ' + location.hostname + ', where pages other people publish share its storage and could read what is saved. So it does not save wallets: you will type your words again next time. A copy opened through its own subdomain or an Arweave name can save it.', step),
-          h('div', { class: 'mono addr', title: address }, short(address)),
-          h('button', { class: 'main', onclick: () => { made = null; finish({ privateKeyHex: hex, address }); } }, 'Log in without saving'),
-          h('div', { class: 'links' }, h('button', { class: 'link', onclick: back }, 'Back')));
-        return;
-      }
       const pw1 = field('New password', h('input', { type: 'password', autocomplete: 'new-password' }), 'At least ' + PW_MIN + ' characters.');
       const pw2 = field('Confirm password', h('input', { type: 'password', autocomplete: 'new-password' }));
       const banner = h('div', { class: 'banner', role: 'alert' }), btn = h('button', { class: 'main' }, 'Save and log in');
@@ -389,6 +383,14 @@ export function showLogin(network = 'testnet-10') {
     }
 
     d.showModal();
+    // A copy whose origin other people's pages share (GitHub Pages) takes no wallet at all: words typed here could be read by any page of that origin
+    // that opened or framed this tab. (A copy opened by path at a gateway has already moved to its own subdomain: loader.js.)
+    if (SHARED_ORIGIN) {
+      show(head('This copy cannot log in', 'It is served from ' + location.hostname + ', a web address that other pages share. Any of them could open or frame this tab and read what you type, so this copy never asks for your words or key. Apps here can be looked at, not used. To log in, open the copy on Arweave.'),
+        h('a', { class: 'main btn', href: 'https://github.com/Aqalaton/kaspa-browser#readme', target: '_blank', rel: 'noopener noreferrer' }, 'Where to open it'),
+        h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => finish(null) }, 'Close')));
+      return;
+    }
     const v = readVault();
     if (v) unlockView(v); else chooseView();
   });

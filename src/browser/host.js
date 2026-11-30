@@ -5,30 +5,41 @@ import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { diffEvents, KB } from './protocol.js';
 
-/** A synced testnet node through Kaspa's public resolver (a few tries). */
-export async function connectNode(kaspa, networkId) {
+/**
+ * A synced testnet node through Kaspa's public resolver. About one lookup in four through the resolver waits some 20 s before it answers, even for a
+ * node that answers the next lookup in half a second (measured on testnet, 30 Nov 2026). So attempts RACE: three start at once, and one more starts every
+ * second and whenever one fails, up to `attempts`. The first that is connected and synced (and not at `avoidUrl`) wins; every other is closed, including
+ * any that connect later. A slow lookup then costs nothing while another answers.
+ */
+export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts = 8, every = 1000 } = {}) {
   const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
-  for (let i = 0; i < 6; i++) {
-    const r = new kaspa.RpcClient({ resolver: new kaspa.Resolver(), encoding: kaspa.Encoding.Borsh, networkId });
-    try {
-      await within(r.connect(), 30000);
-      const info = await within(r.getServerInfo(), 6000);
-      if (!info.isSynced) throw new Error('not synced');
+  const close = r => { try { r.disconnect().catch(() => {}); } catch { /* gone */ } };
+  return new Promise((resolve, reject) => {
+    let won = false, started = 0, failed = 0, timer = null;
+    const one = async () => {
+      const r = new kaspa.RpcClient({ resolver: new kaspa.Resolver(), encoding: kaspa.Encoding.Borsh, networkId });
+      try {
+        await within(r.connect(), 30000);
+        const info = await within(r.getServerInfo(), 6000);
+        if (!info.isSynced) throw new Error('not synced');
+        if (avoidUrl && r.url === avoidUrl) throw new Error('the node to avoid');
+      } catch (e) { close(r); throw e; }
       return r;
-    } catch { try { r.disconnect().catch(() => {}); } catch { /* gone */ } }
-  }
-  throw new Error('no ' + networkId + ' node answered');
+    };
+    const launch = () => {
+      if (won || started >= attempts) return;
+      started++;
+      one().then(r => { if (won) { close(r); return; } won = true; clearInterval(timer); resolve(r); },
+        () => { failed++; if (failed >= attempts && !won) { clearInterval(timer); reject(new Error('no ' + networkId + ' node answered')); } else launch(); });
+    };
+    launch(); launch(); launch();
+    timer = setInterval(launch, every);
+  });
 }
 
-/** A second synced node, not at `avoidUrl` (the resolver picks at random): the lane check's witness (src/chain/lanefeed.js). Null if none is found. */
+/** A second synced node, not at `avoidUrl`: the lane check's witness (src/chain/lanefeed.js). Null if none is found. */
 export async function connectWitness(kaspa, networkId, avoidUrl) {
-  for (let i = 0; i < 4; i++) {
-    let r = null;
-    try { r = await connectNode(kaspa, networkId); } catch { return null; }
-    if (r.url && r.url !== avoidUrl) return r;
-    try { r.disconnect().catch(() => {}); } catch { /* gone */ }
-  }
-  return null;
+  try { return await connectNode(kaspa, networkId, { avoidUrl, attempts: 16 }); } catch { return null; }
 }
 
 export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
