@@ -13,7 +13,7 @@ import { connectNode, connectWitness, hostLane, createCrossCheck } from './host.
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
 import { loadReference } from '../chain/reference.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
-import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
+import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
 
@@ -158,7 +158,7 @@ window.addEventListener('message', async e => {
       if (!live()) return;
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, reference, onStatus: s => {
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';

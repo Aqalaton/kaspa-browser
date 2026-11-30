@@ -146,7 +146,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });
-      stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length; stats.laneCheck = lc.stats;
+      stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length + ev.filter(e => e.h).length; stats.laneCheck = lc.stats;
       stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));

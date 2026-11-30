@@ -34,6 +34,19 @@ export const senderBlock = (bl, address) => (bl && bl.senders.get(String(address
 /** An app's events with blocked senders' orders left out: what the app is shown. */
 export const visibleEvents = (bl, ev) => (bl && bl.senders.size ? ev.filter(e => !bl.senders.has(String(e.a).toLowerCase())) : ev);
 
+/**
+ * What an app is handed. Leaving a sender's orders out changes what the app REPLAYS, so two copies of the browser with different blocklists would
+ * compute different states from the same lane. For a drawing like the canvas that is the point (the blocked drawing is not shown). For an app whose
+ * state others must agree on (the name registry, a shared world), it is not: its record says `"replay": "all"`, and it is handed every order, a
+ * blocked sender's marked `h: 1` (hide it when displaying), so every copy computes the same state and only the display differs. The name registry,
+ * when built, is replayed by the browser itself the same way: every order counts, and the blocklist acts only on what is opened and shown.
+ */
+export function appEvents(bl, ev, rec = {}) {
+  if (!rec || rec.replay !== 'all') return visibleEvents(bl, ev);
+  if (!bl || !bl.senders.size) return ev;
+  return ev.map(e => (bl.senders.has(String(e.a).toLowerCase()) ? { ...e, h: 1 } : e));
+}
+
 /** Where to report an app: a new issue on the browser's repository, filled in with what is being reported (nothing about the reporter). */
 export const REPORT_REPO = 'https://github.com/Aqalaton/kaspa-browser';
 export function reportUrl({ name = '', sha256 = '', arweave = '' } = {}) {

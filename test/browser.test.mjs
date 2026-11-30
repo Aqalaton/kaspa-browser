@@ -101,6 +101,13 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const shown = visibleEvents(bl, ev);
   ok(shown.length === 1 && shown[0].a === GOOD && senderBlock(bl, BAD), 'a blocked sender\'s orders are hidden from the app; everyone else\'s are shown');
   ok(visibleEvents(shipped, ev) === ev, 'control: with nothing blocked, the app is shown every order');
+  const { appEvents } = await import('../src/browser/blocklist.js');
+  const all = appEvents(bl, ev, { replay: 'all' });
+  ok(appEvents(bl, ev, {}).length === 1 && all.length === 3 && all[0].h === 1 && all[2].h === 1 && !all[1].h && all[1] === ev[1],
+    'an app whose state others must agree on ("replay": "all") is handed every order, a blocked sender\'s marked to hide when displaying; others get them left out');
+  const rep = (list) => list.reduce((s, e) => s + (e.a === GOOD ? 1 : 2), 0);
+  ok(rep(appEvents(bl, ev, { replay: 'all' })) === rep(appEvents(shipped, ev, { replay: 'all' })) && rep(appEvents(bl, ev, {})) !== rep(appEvents(shipped, ev, {})),
+    '...so two copies with different blocklists replay it to the same state (they do not when orders are left out)');
   for (const [what, j] of [['no version', {}], ['a list that is not a list', { version: 1, names: 'evil' }], ['a bad hash', { version: 1, hashes: [{ sha256: 'xyz' }] }], ['a bad address', { version: 1, senders: [{ address: 'bob' }] }]]) {
     let threw = false; try { parseBlocklist(j); } catch { threw = true; }
     ok(threw, '  a blocklist with ' + what + ' is refused (the browser then opens nothing)');

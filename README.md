@@ -170,6 +170,10 @@ Nothing on Kaspa or Arweave can be deleted, so this browser moderates **what it 
 - **`public/blocklist.json`** is the default blocklist. A blocked **name** is not opened; code with a blocked **SHA-256** is not run under any
   name; the orders of a blocked **sender** are hidden from apps (they stay on the chain, unshown). Every entry carries its reason and date,
   and the file's history is public. If the list cannot be read, the browser opens nothing.
+- Hiding a sender's orders changes what an app replays, so copies with different lists compute different states. An app whose state others
+  must agree on (the name registry, a shared world) says `"replay": "all"` in its record: it is handed every order, a blocked sender's
+  marked `h: 1` to hide when displaying, and every copy computes the same state. The name registry, when built, is replayed that way: the
+  blocklist never decides who owns a name (`docs/names-registry.md`).
 - **The name list** (`public/names.json`) is curated: an app can be unlisted.
 - **What this site hosts** (copies of apps under `public/apps/`, the page itself) is removed on a valid report.
 - **To report** an app or something in it, use the **Report** button in the browser's bar, or open an issue here. Never post illegal material

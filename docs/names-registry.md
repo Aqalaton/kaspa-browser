@@ -122,6 +122,11 @@ apps can then charge fees the same way.
 
 - **Impersonation, scams, illegal content:** the browser's blocklist (`public/blocklist.json`) applies to names, code hashes and senders.
   The registry entry stays on the chain; this browser does not open it, and says why.
+- **The blocklist never changes who owns a name.** The registry is replayed with every order in its lane, a blocked sender's included;
+  the blocklist acts only on what the browser opens and shows. Otherwise two copies of the browser with different blocklists would compute
+  different owners for the same name (a blocked sender's registration left out lets a later one win), and a name would mean different
+  things in different places. The same holds for any app whose state others must agree on: its record says `"replay": "all"`, and the
+  browser hands it every order, a blocked sender's marked to hide when displaying (`src/browser/blocklist.js` appEvents).
 - **Stolen keys:** whoever holds the owner key can transfer the name. That cannot be undone: it is the price of having no central owner.
 - **Lost keys:** the name expires when it is not renewed, and is free again after the grace period.
 - **Disputes between two claimants:** no judge. First come, first served, except reserved project names (section 4) and clear impersonation
