@@ -38,28 +38,40 @@ function orderTx(o, who, prev = { transactionId: '11'.repeat(32), index: 0 }) {
 const resign = (t, who) => { const u = { ...t, inputs: [{ ...t.inputs[0] }] };   // the same transaction (same id), signed again by `who` for `who`'s coin
   u.inputs[0].signatureScript = '41' + hex(schnorr.sign(sighashAll({ ...u, inputs: [{ ...u.inputs[0], verboseData: { utxoEntry: who.entry } }] }, 0), who.priv)) + '01'; return u; };
 // a block that mined `txs`: a real header (it hashes to its block and meets its own, easiest, target) whose merkle root covers their full hashes
-function mine(txs, bits = 0x207fffff) {
+function mine(txs, bits = 0x207fffff, { parents = [ZERO], daa = 5000n, blue = 5000n } = {}) {
   const hashMerkleRoot = merkleRoot(txs.map(txHash));
   for (let nonce = 0n; nonce < 5000n; nonce++) {
-    const f = { version: 1, parentsByLevel: [[ZERO]], hashMerkleRoot, acceptedIdMerkleRoot: ZERO, utxoCommitment: ZERO, timestamp: 1700000000000n, bits, nonce, daaScore: 5000n, blueWork: '00', blueScore: 5000n, pruningPoint: ZERO };
+    const f = { version: 1, parentsByLevel: [parents], hashMerkleRoot, acceptedIdMerkleRoot: ZERO, utxoCommitment: ZERO, timestamp: 1700000000000n, bits, nonce, daaScore: BigInt(daa), blueWork: '00', blueScore: BigInt(blue), pruningPoint: ZERO };
     const H = new k.Header(f), [work] = new k.PoW(H).checkWork(nonce);
-    if (work) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: '5000', blueScore: '5000' }, transactions: txs };
+    if (work) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(blue) }, transactions: txs };
   }
   throw new Error('could not mine a test block');
+}
+// the chain block that ACCEPTED transactions mined in `minedHashes`: a real header naming them as parents, at the lane block's DAA and blue scores
+const acceptOver = (minedHashes, { daa = 5005n, blue = 5000n } = {}) => mine([], 0x207fffff, { parents: [...new Set(minedHashes)], daa, blue });
+const linkOf = a => [{ hash: a.hash, header: a.header }];
+// a feed block: its hash is that of a real chain block over the blocks that mined its entries, and each mining proof carries the parent path from it
+// (one hop), unless the entry says `noLinks` or brings its own `links`
+function feedBlock(entries) {
+  const wants = e => e.mined && e.mined.block && e.mined.links === undefined && !e.noLinks;
+  const acc = entries.some(wants) ? acceptOver(entries.filter(wants).map(e => e.mined.block)) : null;
+  const txs = entries.map(e => { const { noLinks: _n, ...rest } = e; return wants(e) ? { ...rest, mined: { ...rest.mined, links: linkOf(acc) } } : rest; });
+  const own = entries.find(e => e.mined && Array.isArray(e.mined.links) && e.mined.links[0]);   // a path the entry brings: the block is its first header
+  return { hash: acc ? acc.hash : own ? own.mined.links[0].hash : 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32), txs };
 }
 const proofOf = (m, i) => ({ block: m.hash, header: m.header, index: i, path: merklePath(m.transactions.map(txHash), i) });
 const tx = orderTx({ t: 'paint', x: 1, y: 1, c: 3 }, victim), TXID = txIdOf(k, tx);
 const minedBlock = mine([orderTx({ t: 'other', n: 1 }, attacker), tx, orderTx({ t: 'other', n: 2 }, attacker)]);   // tx is the second of three
 
 // ---- a feed
-async function viaFeed(entries, targetOk = anyTarget) {
-  const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32), txs: entries }] });
-  const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+async function viaFeed(entries, targetOk = anyTarget, opts = {}) {
+  const body = JSON.stringify({ blocks: [feedBlock(entries)] });
+  const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk, fetchImpl: async () => ({ ok: true, text: async () => body }), ...opts });
   let first = true;
   const src = { getVirtualChainFromBlockV2: async a => (first ? (first = false, feed.getVirtualChainFromBlockV2(a)) : empty) };
   const notes = [];
   const idx = createLaneReplay({ rpc: src, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, onMined: (h, d, w) => notes.push([h, d, w]) });
-  try { await idx.catchUp(); return { senders: idx.world.ev.map(e => e.a), notes }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
+  try { await idx.catchUp(); return { senders: idx.world.ev.map(e => e.a), proofs: idx.world.ev.map(e => e.p), notes, stats: feed.stats }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
 }
 const entry = (t, extra = {}) => ({ transactionId: TXID, mergeIndex: 1, tx: t, entry0: victim.entry, mined: proofOf(minedBlock, 1), ...extra });
 const honest = await viaFeed([entry(tx)]);
@@ -124,7 +136,7 @@ ok(badPath.lie && /not the ones that block mined/.test(badPath.why), 'a merkle p
   const sign1 = (t, who) => { const u = { ...t, inputs: [t.inputs[0], { ...t.inputs[1] }] };
     u.inputs[1].signatureScript = '41' + hex(schnorr.sign(sighashAll({ ...u, inputs: [u.inputs[0], { ...u.inputs[1], verboseData: { utxoEntry: who.entry } }] }, 1), who.priv)) + '01'; return u; };
   const feedTxs = async entries => {
-    const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32), txs: entries }] });
+    const body = JSON.stringify({ blocks: [feedBlock(entries)] });
     const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
     try { return { txs: (await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) })).chainBlockAcceptedTransactions[0].acceptedTransactions }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
   };
@@ -172,17 +184,18 @@ ok(badPath.lie && /not the ones that block mined/.test(badPath.why), 'a merkle p
 }
 
 // ---- a node: it says which block mined each lane transaction; the browser fetches that block and checks it
-async function viaNode(t, { blk = minedBlock, label = null, coin = victim.entry } = {}) {
-  const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
+async function viaNode(t, { blk = minedBlock, label = null, coin = victim.entry, acc = acceptOver([blk.hash]) } = {}) {
+  const block = { chainBlockHeader: { ...acc.header, hash: acc.hash },
     acceptedTransactions: [{ ...t, inputs: [{ ...t.inputs[0], ...(coin ? { verboseData: { utxoEntry: { ...coin, verboseData: label ? { scriptPublicKeyAddress: label } : {} } } } : {}) }],
       verboseData: { transactionId: txIdOf(k, t), blockHash: blk.hash } }] };
   let once = true;
   const node = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [block], removedChainBlockHashes: [] }) : empty),
-    getBlock: async ({ hash }) => (hash === blk.hash ? { block: { header: blk.header, transactions: blk.transactions } } : { block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
+    getBlock: async ({ hash }) => (hash === blk.hash ? { block: { header: blk.header, transactions: blk.transactions } } : hash === acc.hash ? { block: { header: acc.header, verboseData: { mergeSetBluesHashes: [blk.hash] } } }
+      : { block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
   const lies = [];
   const idx = createLaneReplay({ rpc: node, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => lies.push(w) });
   await idx.catchUp();
-  return { senders: idx.world.ev.map(e => e.a), lies };
+  return { senders: idx.world.ev.map(e => e.a), proofs: idx.world.ev.map(e => e.p), lies };
 }
 const nodeHonest = await viaNode(tx, { label: 'kaspatest:qzlabelthenodemadeupxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' });
 ok(nodeHonest.senders.length === 1 && nodeHonest.senders[0] === victim.addr && nodeHonest.lies.length === 0, 'a node\'s order whose mined signatures check counts for the address of its coin\'s script, not for the label the node put on it');
@@ -308,6 +321,84 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const toMe = outs.length === 1 && String(out.scriptPublicKey.script) === String(spk.script);
   ok(toMe && IN - BigInt(out.value) === r.fee && r.fee > 0n && r.fee <= FEE_MAX && tx.subnetworkId === SUB,
     'a signed order has one output, the change to the wallet itself: it costs only its fee (' + Number(r.fee) / 1e8 + ' KAS, at most ' + Number(FEE_MAX) / 1e8 + '), in the app\'s lane');
+}
+
+// ---- THE ATTACK of the sixth review: an order older than the published-block check (a day) rested on the mining header's own work. A source re-signs
+// a victim's old order, names its own coin, and mines ONE private header (at a quarter of the reference difficulty in real life) carrying the copy.
+// Nothing tied that header to the chain. Now the mining block must be in the past of the chain block that accepted the order: a path of verified
+// headers through parents, from the lane block the source named down to it (lanefeed.js parentPathProblem), sent by the source or asked of a node.
+{
+  const { fetchParentPath, parentPathProblem, MAX_LINK_HOPS } = await import('../src/chain/lanefeed.js');
+  const rs = resign(tx, attacker), privateM = mine([rs]);                 // the attacker's private header carrying the re-signed copy
+  const atk = { transactionId: TXID, mergeIndex: 1, tx: rs, entry0: attacker.entry, mined: proofOf(privateM, 0) };
+  const bare = await viaFeed([{ ...atk, noLinks: true }]);
+  ok(!bare.senders && !bare.lie && /no parent path/.test(bare.why || ''),
+    'THE ATTACK: a re-signed old order in a private mining header, sent with no parent path (and no node keeps the blocks to give one), is not believed from the feed');
+  const canvas = await viaFeed([{ ...atk, noLinks: true }], anyTarget, { workSenders: true });
+  ok(canvas.senders && canvas.senders[0] === attacker.addr && canvas.proofs[0] === 'mined',
+    '...an app whose record accepts senders proven by work alone (lane.senders "work", the canvas) still takes it, marked p: "mined" (the old behaviour, now labelled)');
+  // the real accepting chain block names the real mining block, not the private one: the path cannot be made from it
+  const realAcc = acceptOver([minedBlock.hash]);
+  const wrong = await viaFeed([{ ...atk, mined: { ...atk.mined, links: linkOf(realAcc) } }]);
+  ok(wrong.lie && /not proven in the past/.test(wrong.why), '...and a path from a real chain block that does not lead to the private block is a lie');
+  // to pass, the attacker must forge the accepting block too: one more header within the reference, with the lane block's own DAA and blue scores
+  const forgedAcc = acceptOver([privateM.hash]);
+  const forged = await viaFeed([{ ...atk, mined: { ...atk.mined, links: linkOf(forgedAcc) } }]);
+  ok(forged.senders && forged.senders[0] === attacker.addr && forged.proofs[0] === 'linked',
+    'the attack\'s price: with a forged accepting header (a second header within the reference, its hash the lane block\'s) the old order passes; one such header per lane block it re-signs');
+  const offScores = acceptOver([privateM.hash], { daa: 7777n });
+  const body = JSON.stringify({ blocks: [{ hash: forgedAcc.hash, blueScore: '5000', daaScore: '5005', parentTimestamp: '1', parentSeqCommit: 'dd'.repeat(32), txs: [{ ...atk, mined: { ...atk.mined, links: linkOf(offScores) } }] }] });
+  const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+  let why = null; try { await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch (e) { why = e; }
+  ok(why && why.lie && /does not start at the chain block|DAA or blue score/.test(why.message), 'a path whose first header is not the lane block the feed named is a lie');
+  const hardM = mine([rs], 0x2000ffff), easyAcc = acceptOver([hardM.hash]);   // the mining header harder (target about 2^248), the accepting one the easiest
+  const judge = t => (t === 0n ? true : t <= 2n ** 249n);
+  const hardOnly = await viaFeed([{ ...atk, mined: { ...proofOf(hardM, 0), links: linkOf(easyAcc) } }], judge);
+  ok(hardOnly.lie && /on the parent path has a target far easier/.test(hardOnly.why), 'a header on the path far easier than the chain is refused, though the mining header itself passes');
+  // honest, with no path sent: the page asks a node for it while the node keeps the blocks
+  const acc = acceptOver([minedBlock.hash]);
+  const node = { getBlock: async ({ hash }) => { if (hash === acc.hash) return { block: { header: acc.header, verboseData: { mergeSetBluesHashes: [minedBlock.hash] } } }; throw new Error('cannot find header ' + hash); } };
+  const asked = await (async () => {
+    const b2 = JSON.stringify({ blocks: [{ hash: acc.hash, blueScore: '5000', daaScore: '5005', parentTimestamp: '1', parentSeqCommit: 'dd'.repeat(32), txs: [entry(tx)] }] });
+    const f2 = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, linkOf: (a, m) => fetchParentPath(node, a, m), fetchImpl: async () => ({ ok: true, text: async () => b2 }) });
+    const r = await f2.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) });
+    return { proof: r.chainBlockAcceptedTransactions[0].acceptedTransactions[0].senderProof, stats: f2.stats };
+  })();
+  ok(asked.proof === 'linked' && asked.stats.linkedByNode === 1, 'an honest feed that sends no path, for an order whose blocks a node still keeps: the node gives the path, and the sender is "linked"');
+  // a path of several hops, found breadth first through the mergeset
+  const mid1 = mine([], 0x207fffff, { parents: [minedBlock.hash], daa: 5003n }), mid2 = mine([], 0x207fffff, { parents: [ZERO, mid1.hash], daa: 5004n });
+  const top = acceptOver([mid2.hash, ZERO]);
+  const all = new Map([[top.hash, top], [mid1.hash, mid1], [mid2.hash, mid2]]);
+  const node3 = { getBlock: async ({ hash }) => { const b = all.get(hash); if (!b) throw new Error('cannot find header'); return { block: { header: b.header, verboseData: hash === top.hash ? { mergeSetBluesHashes: [mid1.hash, mid2.hash, minedBlock.hash] } : {} } }; } };
+  const path3 = await fetchParentPath(node3, top.hash, minedBlock.hash);
+  ok(path3 && path3.map(l => l.hash).join() === [top.hash, mid2.hash, mid1.hash].join() && path3.every(l => l.header),
+    'fetchParentPath walks parents breadth first, inside the accepting block\'s mergeset (here three hops down to the mining block)');
+  const path3b = await fetchParentPath(node3, top.hash, mid1.hash);
+  ok(path3b && parentPathProblem(k, { accepting: { hash: top.hash, daaScore: '5005', blueScore: '5000' }, minedHash: mid1.hash, links: path3b, targetOk: anyTarget }) === null, '...and the path it finds checks');
+  ok(await fetchParentPath(node3, top.hash, 'ab'.repeat(32)) === null && MAX_LINK_HOPS >= 4, 'no path to a block outside the accepting block\'s past');
+  // a node: the mining block must be in the past of the node's own chain block that accepted the order
+  const nodeOff = await viaNode(tx, { acc: acceptOver([ZERO]) });
+  ok(nodeOff.senders.length === 0 && nodeOff.lies.length === 1 && /not proven in the past|no path of parents/.test(nodeOff.lies[0]),
+    'a node whose mining block is not in the past of the chain block that accepted the order is not believed, and the order counts for nobody');
+}
+
+// ---- proof levels: each event says how its sender was proven (README "proof levels"), so an app that grants rights can refuse the weaker ones
+{
+  const lv = await viaFeed([entry(tx)]);
+  ok(lv.proofs && lv.proofs[0] === 'linked', 'a named coin whose signatures were mined in a block in the accepting block\'s past: p "linked"');
+  const prevT = { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs: [{ value: '500000', scriptPublicKey: victim.spk }],
+    inputs: [{ previousOutpoint: { transactionId: '77'.repeat(32), index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }] };
+  const o1 = orderTx({ t: 'paint', x: 3, y: 3, c: 3 }, victim, { transactionId: txIdOf(k, prevT), index: 0 }), id1 = txIdOf(k, o1);
+  const o2 = orderTx({ t: 'paint', x: 4, y: 4, c: 4 }, { ...victim, entry: { amount: '100000', scriptPublicKey: victim.spk } }, { transactionId: id1, index: 0 });   // o1's change
+  const chain = await viaFeed([{ transactionId: id1, mergeIndex: 1, tx: o1, prev0: prevT }, { transactionId: txIdOf(k, o2), mergeIndex: 2, tx: o2 }]);
+  ok(chain.proofs && chain.proofs.join() === 'prev,chained', 'a coin proven by the transaction that made it: "prev"; a coin an earlier lane transaction made: "chained"');
+  const nd = await viaNode(tx);
+  ok(nd.proofs.join() === 'node' && nd.lies.length === 0, 'an order read from a node: "node"');
+  const { markUnproven } = await import('../src/browser/host.js');
+  const ev = [{ t: 5, a: 'x', o: {}, p: 'prev' }, { t: 9, a: 'y', o: {}, p: 'chained' }, { t: 200, a: 'z', o: {}, p: 'linked' }];
+  const m = markUnproven(ev, [{ firstTick: 1 }, { firstTick: 100 }], ['gone', 'proven']);
+  ok(m.map(e => e.p).join() === 'unproven,unproven,linked' && markUnproven(ev, [{ firstTick: 1 }], ['proven']) === ev,
+    'orders in a stretch no node could prove are marked "unproven", whatever their sender\'s proof (such a stretch could be made up whole)');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');

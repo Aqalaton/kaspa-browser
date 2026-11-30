@@ -103,5 +103,15 @@ const refusal = async (bytes, opts = {}) => { try { await openArchiveItem(bytes,
   ok(src.stats.using === 'node' && src.stats.fails === 1 && src.stats.lies === 0 && nodeCalls.length === 1, 'createLaneSource takes an archive as { url, fetchImpl }; one without the blocks hands over to the node, not called a liar');
 }
 
+// ---- an item's mining proofs: headers stored once (mh), parent paths by hash, previous transactions passed through as from a feed
+{
+  const { itemBlocks } = await import('../src/chain/lanearchive.js');
+  const M = hex(0xaa), A = hex(0xbb), prev = { version: 1, inputs: [], outputs: [] };
+  const c = { mh: { [M]: { daaScore: '1' }, [A]: { daaScore: '2' } }, blocks: [{ hash: A, txs: [{ transactionId: hex(3), mined: { block: M, index: 0, path: [], links: [A] }, prev0: prev }, { transactionId: hex(4) }] }] };
+  const b = itemBlocks(c)[0];
+  ok(b.txs[0].mined.header.daaScore === '1' && b.txs[0].mined.links[0].hash === A && b.txs[0].mined.links[0].header.daaScore === '2' && b.txs[0].prev0 === prev && !b.txs[1].mined,
+    "an archive item's mining proofs get their headers and parent paths from the item's header store; previous transactions pass through as from a feed");
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane archive checks passed');
 process.exit(fails ? 1 : 0);

@@ -149,7 +149,7 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | app | `ready` | (the browser answers with `reset`) |
 | app | `send` | `id`, `order` |
 | app | `login` | |
-| browser | `reset` | `events: [{t, a, o}]` (tick, sender, order), `startTick`, `tick` |
+| browser | `reset` | `events: [{t, a, o, p}]` (tick, sender, order, proof level), `startTick`, `tick` |
 | browser | `events` | `from`, `events`, `tick` (new orders, appended) |
 | browser | `tick` | `tick` |
 | browser | `me` | `address` |
@@ -161,6 +161,22 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 
 Replaying the events (advance your state to `e.t`, then apply `e.o` as sent by `e.a`) gives the same state on every machine. After a
 reorganisation the app gets a new `reset`.
+
+**Proof levels.** `e.p` says how the browser proved who sent an order, strongest first:
+
+| `p` | The sender's coin was proven by |
+|---|---|
+| `chained` | being made by an earlier lane transaction (its id, and so its outputs, are covered by the lane proofs) |
+| `prev` | the transaction that made it, which hashes to the id the order's input names (`src/chain/lanefeed.js` coinFromPrev) |
+| `linked` | the feed naming it, with the order's signatures proven mined in a block that is in the past of the chain block that accepted the order: a path of verified headers through parents (`parentPathProblem`) |
+| `node` | the node naming it, the signatures proven mined and linked the same way (read from a node, not a feed) |
+| `mined` | the feed naming it, the signatures proven mined by the mining header's own work only. Only an app whose record says `"senders": "work"` gets these; for any other the feed is not believed for that block |
+| `unproven` | nothing: the order is in a stretch of the lane's history that no node could prove (older than nodes keep, before a quiet spell longer than the finality window), so its source could have made the whole stretch up |
+
+A re-signed copy of an order (someone else's signature for a coin they claim, under the same transaction id) is refused at `chained` and `prev`;
+at `linked` it needs a block the network accepted, or a private chain block forged for each lane block it touches; at `node` the node's word (and
+the second node's check); at `mined` one private header; at `unproven` nothing. An app that grants anything by sender (a name, an item, a vote)
+should take only `chained` and `prev` for that, as the name registry's draft does (`docs/names-registry.md`); a drawing can ignore `p`.
 
 ## Making an app
 
@@ -225,6 +241,7 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
   checked against a list served with it. On GitHub Pages the page, and its saved wallet, share an origin with every other Pages site of the account.
 - Kasia messages are read from one node's data, without a lane proof or a signature check: a dishonest node could hide one or forge its sender.
+  An app granted `kasia` gets the text of EVERY message opened for you, from anyone, not only its own conversations; the prompt says so.
 - **Who sent an order paid from a coin outside the lane**: Kaspa's transaction ids do not cover signatures, so a re-signed copy (someone else's
   signature, for a coin they claim) has the same id. The feed sends the **previous transaction**, the one that made the coin: its id covers its
   outputs, and the order names that id, so the browser reads the coin's real script and amount from it and checks the signature against that coin
@@ -234,8 +251,22 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   difficulty. There a miner who mines a real block holding a re-signed copy (never accepted) could still mislead. Every other signature the
   browser did not check itself (an input it cannot resolve, a garbled signature script) also needs that mining proof; a feed that sends none
   is not believed for that block, and the page reads its node.
-- Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
-  checked as a full light client would (difficulty and total work).
+  The mining block must also be in the past of the chain block that accepted the order (a short path of headers through parents, 1 to 4 hops
+  on testnet-10): the feed or archive sends it, or the page asks a node while nodes keep those blocks. Without one only an app whose record says
+  `"lane": { "senders": "work" }` (the canvas, which grants nothing by sender) takes the order, marked `p: "mined"`. Each order carries how its
+  sender was proven (`p`, above).
+- Lane history older than the nodes keep cannot be proven (the bar says so): such a stretch is still replayed and shown, its orders marked
+  `p: "unproven"`; a source could have made it up. An archive item's end header is checked only for its own work against the reference. A proof
+  at a later block covers older history only when no quiet spell longer than the finality window comes between: then it is one stretch, proven.
+- **The two nodes come from one resolver.** Kaspa's public resolver (one service, whose hosts are under kaspa.blue, kaspa.green, kaspa.red and
+  kaspa.stream) names both nodes, over https, and the page connects to them over wss (TLS; a page served over https cannot open an unencrypted
+  socket). So a network attacker without a valid certificate for those names cannot hand out nodes, but whoever runs the resolver, or holds such
+  a certificate, can hand out two nodes of one attacker: then only the shipped difficulty floor stands. A record may pin its own nodes
+  (`"nodes": ["wss://..."]`), and so may you, in browser storage: `localStorage.setItem('kb.nodes.testnet-10', JSON.stringify(['wss://...']))`.
+  With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
+  your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
+- **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box
+  in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer.
 
 ## Notes
 

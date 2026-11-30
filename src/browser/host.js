@@ -13,13 +13,18 @@ import { diffEvents, KB } from './protocol.js';
  * second and whenever one fails, up to `attempts`. The first that is connected and synced (and not at `avoidUrl`) wins; every other is closed, including
  * any that connect later. A slow lookup then costs nothing while another answers.
  */
-export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts = 8, every = 1000 } = {}) {
+// `urls`: node addresses pinned by the app's record or the person (pinnedNodes): tried instead of the resolver, in the same race.
+export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts = 8, every = 1000, urls = null } = {}) {
+  const pinned = Array.isArray(urls) ? urls.filter(u => u !== avoidUrl) : null;
+  if (pinned && !pinned.length) throw new Error('no pinned ' + networkId + ' node left to try');
+  if (pinned) attempts = Math.min(attempts, pinned.length);
   const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
   const close = r => { try { r.disconnect().catch(() => {}); } catch { /* gone */ } };
   return new Promise((resolve, reject) => {
     let won = false, started = 0, failed = 0, timer = null;
     const one = async () => {
-      const r = new kaspa.RpcClient({ resolver: new kaspa.Resolver(), encoding: kaspa.Encoding.Borsh, networkId });
+      const r = pinned ? new kaspa.RpcClient({ url: pinned[(started - 1) % pinned.length], encoding: kaspa.Encoding.Borsh, networkId })
+        : new kaspa.RpcClient({ resolver: new kaspa.Resolver(), encoding: kaspa.Encoding.Borsh, networkId });
       try {
         await within(r.connect(), 30000);
         const info = await within(r.getServerInfo(), 6000);
@@ -39,9 +44,26 @@ export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts 
   });
 }
 
-/** A second synced node, not at `avoidUrl`: the lane check's witness (src/chain/lanefeed.js). Null if none is found. */
-export async function connectWitness(kaspa, networkId, avoidUrl) {
-  try { return await connectNode(kaspa, networkId, { avoidUrl, attempts: 16 }); } catch { return null; }
+/** A second synced node, not at `avoidUrl`: the lane check's witness (src/chain/lanefeed.js). Null if none is found. With two or more pinned
+ *  nodes (`urls`), the second comes from them; with one, from the resolver, so the two do not share one source. */
+export async function connectWitness(kaspa, networkId, avoidUrl, urls = null) {
+  const own = Array.isArray(urls) && urls.length >= 2 ? urls : null;
+  try { return await connectNode(kaspa, networkId, { avoidUrl, attempts: 16, urls: own }); } catch { return null; }
+}
+
+/**
+ * Node addresses to use instead of Kaspa's public resolver: the app's record (`nodes`) first, then the person's own (browser storage
+ * `kb.nodes.<network>`, a JSON list). Only `wss://` addresses count (a page served over https cannot open an unencrypted socket anyway, except to
+ * the person's own machine, `ws://localhost` or `ws://127.0.0.1`). At most eight. An empty list: use the resolver.
+ * The resolver hands out both nodes, so whoever runs it (or a stolen certificate for its domains) could hand out two nodes of one attacker; pinning
+ * nodes the person runs or trusts takes it out (A2 in the paper).
+ */
+export const NODES_KEY = network => 'kb.nodes.' + network;
+const NODE_URL = /^(wss:\/\/[a-z0-9.-]+(:\d{1,5})?|ws:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?)(\/[^\s]*)?$/i;
+export function pinnedNodes(rec, storage = null) {
+  const own = (() => { try { const v = storage ? JSON.parse(storage.getItem(NODES_KEY(rec.network)) || '[]') : []; return Array.isArray(v) ? v : []; } catch { return []; } })();
+  const all = [...(Array.isArray(rec && rec.nodes) ? rec.nodes : []), ...own].filter(u => typeof u === 'string' && NODE_URL.test(u));
+  return [...new Set(all)].slice(0, 8);
 }
 
 export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
@@ -65,6 +87,16 @@ export function createCrossCheck({ rpc, witness, every = 10000, misses = 3 }) {
     try { prev = (await rpc.getSink()).sink; } catch { /* no answer */ }
   }
   return { stats, check, get ok() { return !!wit() && stats.ok; }, start() { if (!timer) { check(); timer = setInterval(check, every); } }, stop() { clearInterval(timer); timer = null; } };
+}
+
+/**
+ * Events in a stretch of history no node could prove (`states[i] === 'gone'`, lanefeed.js checkStretches) get p: 'unproven', whatever their sender's
+ * proof: nothing ties such a stretch to the chain, so its source could have made it up whole. `stretches`: [{ firstTick }] (src/lane/replay.js).
+ */
+export function markUnproven(ev, stretches, states) {
+  if (!states || !states.includes('gone')) return ev;
+  const until = stretches.map((x, i) => (i + 1 < stretches.length ? stretches[i + 1].firstTick : Infinity));
+  return ev.map(e => { const i = stretches.findIndex((x, j) => e.t >= x.firstTick && e.t < until[j]); return i >= 0 && states[i] === 'gone' ? { ...e, p: 'unproven' } : e; });
 }
 
 /**
@@ -101,7 +133,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // the feeds and the nodes remember. Then the node.
   const archives = archivesOf(rec).map(a => createArchiveReader({ kaspa, gateway: a.gateway, game: a.game, app: a.app, sub, trusted: a.trusted, kaspaVerify: kaspaVerifier(kaspa), targetOk, log }));
   const sources = [...feeds, ...archives.map(r => ({ url: r.url, fetchImpl: r.fetchImpl }))];
-  const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, log }) : rpc;
+  // an app whose record says `lane.senders: "work"` grants nothing by sender (the canvas): it takes senders proven by a mining header's work alone
+  // where no parent path can be had (lanefeed.js parentPathProblem); every other app is not shown such an order from a feed
+  const workSenders = rec.lane.senders === 'work';
+  const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, log }) : rpc;
   // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
   const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
   const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
@@ -123,6 +158,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
   // (a reload) is the way on; the loader then skips the feed that failed.
   let sent = [], stopped = false, minedTimer = null, shown = null;   // shown: the lane entry the app's state reflects (what it was last sent)
+  // Orders in a stretch of history no node could prove (older than nodes keep, before a quiet spell longer than the finality window: lanefeed.js
+  // checkStretches 'gone') rest on their source alone, whatever their sender's proof: such a stretch could have been made up whole. They are still
+  // replayed and shown, marked p: 'unproven', so an app that grants rights can refuse them.
+  const marked = ev => markUnproven(ev, idx.stretches, stats.history && stats.history.states);
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
     stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer);
@@ -144,14 +183,14 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();
   minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
-  const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const sendAll = () => { if (stats.lie) return; const ev = show(marked(idx.world.ev)); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
       if (stopped) break;
       proveHistory();                                                  // a new stretch began (the lane woke after a long quiet spell)
-      const ev = show(idx.world.ev), d = diffEvents(sent, ev), tick = idx.world.tick;
+      const ev = show(marked(idx.world.ev)), d = diffEvents(sent, ev), tick = idx.world.tick;
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });

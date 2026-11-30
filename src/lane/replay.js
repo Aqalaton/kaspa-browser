@@ -13,7 +13,7 @@ import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -27,7 +27,8 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  * createLaneReplay({ rpc, startHash, startDaa, lane: { subnetworkId, start, kaspa } })
  *   poll() -> { blocks }   read and play whatever new chain blocks exist (a reorganisation is undone first)
  *   catchUp(onProgress)    poll until level with the chain
- *   world                  { tick, lane, ev: [{ t, a, o }] }
+ *   world                  { tick, lane, ev: [{ t, a, o, p }] } (p: how the sender was proven, README "proof levels": 'chained', 'prev',
+ *                          'linked' or 'mined' from a feed or archive, 'node' from a node)
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
  *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, daa, lane } }]. After a quiet spell longer than
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
@@ -68,20 +69,20 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       // the sender. A feed's transactions were checked as they came (lanefeed.js checkTx). A node's are checked here: the signature of the first input
       // must match the coin the node says it spends (Kaspa's signature hash commits to that coin), and the address is worked out from that coin's
       // script, never taken from the node's label. A node that fails this lied (onLie); an order from a coin that is not a plain one counts for nobody.
-      let a = null;
-      if (t.fromFeed) a = laneSenderOf(t);
+      let a = null, p = null;
+      if (t.fromFeed) { a = laneSenderOf(t); p = t.senderProof || null; }
       else {
         const r = checkInput(t, 0), txid = String(t.verboseData && t.verboseData.transactionId || '').slice(0, 12);
         if (t.minedOk !== true) onLie('the node gave an order whose signatures are not the ones a real block mined (' + txid + '): ' + (t.minedWhy || 'no proof'));
         else if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + txid + ')');
-        else if (r === 'ok') a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network);
+        else if (r === 'ok') { a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network); p = 'node'; }
         // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
         else if (signedLikePlain(t.inputs[0] && t.inputs[0].signatureScript)) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
       }
       if (a && t.minedBy) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
       a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;
-      list.push({ o, a });
+      list.push({ o, a, p });
     }
     // chain blocks come in order: each one's DAA score is above the one before (the start's, for the first), and a lane block's blue score above the
     // lane's last. A source that sends one out of order (to slip in a block dated before the real ones, or a stretch of its own) lied: the block is not played.
@@ -100,7 +101,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, daa: String(daa), lane: world.lane } });
       else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
-    for (const { o, a } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o }); stats.orders++; }
+    for (const { o, a, p } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o, p }); stats.orders++; }
     history[history.length - 1].laneAfter = world.lane;
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
   }
@@ -145,12 +146,27 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     mined.set(hash, m); if (mined.size > 2000) mined.delete(mined.keys().next().value);
     return m;
   }
+  // ... and that block must be in the past of the chain block that accepted the transaction: a path of verified headers through parents from one to
+  // the other (lanefeed.js parentPathProblem), asked of the node, once per pair. A node that cannot give it is not believed on that order.
+  const linked = new Map();
+  async function linkedTo(cb, bh) {
+    const hd = cb.chainBlockHeader, A = String(hd.hash).toLowerCase(), key = A + bh;
+    if (!linked.has(key)) {
+      const links = await fetchParentPath(rpc, A, bh);
+      const why = !links ? 'the node gave no path of parents from the chain block that accepted it to that block'
+        : parentPathProblem(lane.kaspa, { accepting: { hash: A, daaScore: String(hd.daaScore), blueScore: String(hd.blueScore) }, minedHash: bh, links, targetOk });
+      linked.set(key, why); if (linked.size > 2000) linked.delete(linked.keys().next().value);
+    }
+    return linked.get(key);
+  }
   async function proveMined(blocks) {
     for (const cb of blocks) for (const t of cb.acceptedTransactions || []) {
       if (!isLaneTx(t, sub) || t.fromFeed) continue;
       const bh = t.verboseData && t.verboseData.blockHash;
       const m = bh ? await minedBlock(String(bh).toLowerCase()) : { why: 'the node did not say which block mined it' };
-      if (m.hashes && m.hashes.has(txHash(t))) { t.minedOk = true; t.minedBy = String(bh).toLowerCase(); } else { t.minedOk = false; t.minedWhy = m.why || 'that block did not mine these signatures'; }
+      const path = m.hashes && m.hashes.has(txHash(t)) ? await linkedTo(cb, String(bh).toLowerCase()) : undefined;
+      if (path === null) { t.minedOk = true; t.minedBy = String(bh).toLowerCase(); }
+      else { t.minedOk = false; t.minedWhy = path ? 'that block is not proven in the past of the chain block that accepted it: ' + path : m.why || 'that block did not mine these signatures'; }
     }
   }
 

@@ -85,17 +85,18 @@ which anyone may do in the open. What remains:
 
 The browser proves an order's sender by the coin its first input spends. When that coin is not an output of an earlier order in the lane, the
 browser needs the transaction that made it; when a feed or node does not send that transaction, the sender rests on a weaker test (paper,
-section 6.2), and a miner of one block can make browsers reading its own feed credit the order to another key. The one feed that exists does
-not send those transactions yet, so today this weaker test is the live path. A wallet's first order in a lane is the usual case, and in the
+section 6.2), and a miner of one block can make browsers reading its own feed credit the order to another key. The game's feed sends those
+transactions only for coins made within about two hours, and the canvas's feed sent none for its older orders, so the weaker test is still a live
+path. A wallet's first order in a lane is the usual case, and in the
 registry that is usually a commit. The rules are drafted so that a misattributed order cannot take a name:
 
 - **Commit:** its sender is ignored (only the hash and the payment count, and the payment is in the transaction's outputs, which its id
   covers). A commit credited to the wrong key changes nothing.
 - **Reveal:** its sender is the owner inside the hash. The browser pays each reveal from the change of its own commit, a coin made by an
-  order in the lane, so its sender is proven the strong way. A reveal paid from a coin outside the lane counts only if the browser proved its
-  sender from the coin's own transaction; the runtime must therefore tell the rules how each sender was proven (not built).
-- **Owner-only orders** (`publish`, `withdraw`, `transfer`, `renew` by the owner): credited to another key, they fail, since that key owns
-  nothing. As seen through the attacker's feed, the owner's order is lost, not taken.
+  order in the lane, so its sender is proven the strong way. A reveal counts only if its event's proof level is `chained` or `prev` (README,
+  "proof levels": each event carries `p`, how its sender was proven); `linked`, `node`, `mined` and `unproven` do not count for a reveal.
+- **Owner-only orders** (`publish`, `withdraw`, `transfer`, `renew` by the owner), at any level: credited to another key, they fail, since that
+  key owns nothing. As seen through the attacker's feed, the owner's order is lost, not taken.
 
 Under the first draft (a reveal had to come from the commit's sender), a misattributed commit was a stolen name as seen through that feed: the
 owner's own reveal matched no commit of theirs, and the attacker could then register the name itself.

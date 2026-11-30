@@ -337,5 +337,16 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(/same process as your key/.test(w) && /hardware timing attacks/.test(w) && /desktop Chromium browser/.test(w) && /Testnet only/.test(w), 'the warning says: same process as your key, timing attacks, a desktop Chromium browser for anything valuable, testnet only');
 }
 
+// ---- node addresses pinned instead of the public resolver (host.js pinnedNodes): the record's first, then the person's; only encrypted sockets
+{
+  const { pinnedNodes, NODES_KEY } = await import('../src/browser/host.js');
+  const store = v => ({ getItem: k => (k === NODES_KEY('testnet-10') ? v : null) });
+  const rec = { network: 'testnet-10', nodes: ['wss://node.example.org/kaspa/testnet-10/wrpc/borsh', 'ws://node.example.org', 'https://x.org', 'wss://a b'] };
+  const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])));
+  ok(l.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443,ws://localhost:17210',
+    "pinned nodes: the record's, then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
+  ok(pinnedNodes({ network: 'testnet-10' }, store('not json')).length === 0 && pinnedNodes({ network: 'testnet-10' }, null).length === 0, 'none pinned, or unreadable: the resolver');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

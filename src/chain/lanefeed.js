@@ -435,21 +435,98 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
    * tick from which every later stretch is proven, or null if the newest is not).
    */
   async function checkStretches(list) {
-    const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null };
+    // states[i]: 'proven' (a node proved its last block), 'gone' (too old for nodes: nothing proves it, it rests on its source alone; the host marks
+    // its orders 'unproven'), 'bad' (it failed: the app halts)
+    const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null, states: list.map(() => 'gone') };
     let unbroken = true;
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i], r = await provenAt(s.last.hash, s.last.daa === undefined ? null : s.last.daa);
       if (r.gone) { h.gone++; unbroken = false; continue; }
       let why = r.bad || (r.missing ? 'no node can prove that block on the chain, though nodes keep blocks that old' : null);
       if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
-      if (why) { h.bad++; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); continue; }
-      h.proven++;
+      if (why) { h.bad++; h.states[i] = 'bad'; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); continue; }
+      h.proven++; h.states[i] = 'proven';
       if (unbroken) h.provenFrom = s.firstTick;
     }
     stats.history = h; onHistory(h);
     return h;
   }
   return { stats, check, checkStretches, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
+}
+
+// ---- the mining block in the accepting chain block's past (sixth review, 30 Nov 2026) -------------------------------------------------------------
+// A mining proof (txproof.js) shows a header with real work whose merkle root holds the order's full hash. Alone, nothing ties that header to the
+// chain: a source could mine ONE private header at a quarter of the reference difficulty carrying re-signed copies of many old orders, which the
+// published-block check (createMinedCheck) never asks about once an order is older than a day. So the mining block must also be in the PAST of the
+// chain block that accepted the order: a short path of headers from that block (the lane block the source named, whose DAA and blue scores the lane
+// tip covers) through parents (parentsByLevel[0], the direct parents) down to the mining block. Each header on it must hash to its block, meet its own
+// target and stand within the reference (EASY_FACTOR), and name the next as a parent; the last names the mining block. A block's transactions are
+// accepted by the chain block whose mergeset holds it, and every block between them is in that mergeset, so the path is short: on 30 Nov 2026, 351 of
+// 363 mining blocks on testnet-10 were a direct parent of the accepting chain block and none was more than 4 hops below it; on mainnet, 309 of 309
+// were direct parents (read-only probe outside the repository).
+// What it buys: the mining block is a real block of the DAG if the accepting block is. A source that also forges the accepting block must mine one more
+// header within the reference for EVERY lane block whose orders it re-signs (its hash is the lane block's, its scores the lane tip's), not one for all.
+// While nodes keep the blocks, the accepting block is a chain block they serve, and a node is asked for the path (fetchParentPath); after that only
+// the source can send it (`mined.links`).
+/** The most parent hops allowed from the accepting chain block down to the mining block. */
+export const MAX_LINK_HOPS = 12;
+const low = h => String(h || '').toLowerCase();
+const parentsOf = hd => ((hd && hd.parentsByLevel && hd.parentsByLevel[0]) || []).map(low);
+/**
+ * null if `links` ([{ hash, header }], from the accepting chain block down) is a path of verified headers from `accepting` ({ hash, daaScore,
+ * blueScore }: the lane block) to the block `minedHash`; else why not. `targetOk(target)`: true / false / null (no reference yet).
+ */
+export function parentPathProblem(kaspa, { accepting, minedHash, links, targetOk }) {
+  if (!Array.isArray(links) || !links.length) return 'no parent path from the accepting chain block';
+  if (links.length > MAX_LINK_HOPS) return 'a parent path longer than ' + MAX_LINK_HOPS + ' hops';
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (!l || typeof l !== 'object' || !l.header || !/^[0-9a-f]{64}$/i.test(String(l.hash))) return 'a malformed parent path';
+    const v = verifyHeader(kaspa, l.header, low(l.hash));
+    if (!v.ok) return 'a header on the parent path failed: ' + v.why;
+    const k = targetOk(v.target);
+    if (k !== true) return k === null ? 'no difficulty to judge the parent path against yet' : 'a header on the parent path has a target far easier than the chain\'s';
+    const next = i + 1 < links.length ? low(links[i + 1].hash) : low(minedHash);
+    if (!parentsOf(l.header).includes(next)) return 'the parent path is broken: a header does not name the next block as a parent';
+  }
+  const a = links[0];
+  if (low(a.hash) !== low(accepting.hash)) return 'the parent path does not start at the chain block that accepted the order';
+  if (String(a.header.daaScore) !== String(accepting.daaScore) || String(a.header.blueScore) !== String(accepting.blueScore)) return 'the accepting block\'s header is not the lane block the source named (its DAA or blue score differs)';
+  return null;
+}
+/**
+ * The path from chain block `acceptingHash` down to `minedHash` ([{ hash, header }], parentPathProblem's shape), asked of `node` while it keeps those
+ * blocks; null when it cannot give one. Breadth first through direct parents, only through blocks of the accepting block's mergeset when the node
+ * names it, at most `maxHeaders` headers fetched.
+ */
+export async function fetchParentPath(node, acceptingHash, minedHash, { maxHops = MAX_LINK_HOPS, maxHeaders = 64 } = {}) {
+  const A = low(acceptingHash), M = low(minedHash), got = new Map();
+  let fetched = 0;
+  const get = async h => {
+    if (got.has(h)) return got.get(h);
+    if (++fetched > maxHeaders) throw new Error('too many headers');
+    const b = (await node.getBlock({ hash: h, includeTransactions: false })).block;
+    got.set(h, b); return b;
+  };
+  let a; try { a = await get(A); } catch { return null; }
+  const v = a.verboseData || {}, ms = new Set([...(v.mergeSetBluesHashes || []), ...(v.mergeSetRedsHashes || [])].map(low));
+  const from = new Map([[A, null]]);
+  let frontier = [A];
+  try {
+    for (let d = 0; d < maxHops && frontier.length; d++) {
+      const next = [];
+      for (const x of frontier) {
+        const b = await get(x);
+        for (const p of parentsOf(b.header)) {
+          if (p === M) { const path = []; for (let y = x; y !== null; y = from.get(y)) path.unshift({ hash: y, header: got.get(y).header }); return path; }
+          if ((ms.size && !ms.has(p)) || from.has(p)) continue;    // every block between them is in the accepting block's mergeset
+          from.set(p, x); next.push(p);
+        }
+      }
+      frontier = next;
+    }
+  } catch { /* the node does not keep them, or the path is too long to look for */ }
+  return null;
 }
 
 // ---- the lane-only feed, read by a page ------------------------------------------------------------------------------------------------------------
@@ -474,14 +551,19 @@ export const addressOfSpk = (kaspa, s, network) => { try { const a = kaspa.addre
  * the request also names the start's DAA score, and every block in that answer must come after it.
  */
 // `targetOk(target)`: is a block's target near the chain's (true / false / null: no reference yet)? For the blocks feeds say mined an order (below).
-export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null, targetOk = () => null }) {
+// `linkOf(acceptingHash, minedHash)`: the parent path between them from a node (fetchParentPath), for a mining proof the feed sent without one.
+// `workSenders`: the app's record accepts senders proven by a mining header's own work alone (`lane.senders: "work"`, an app that grants nothing by
+// sender, such as the canvas). Otherwise an order whose signatures need a mining proof and that has no parent path is not believed from the feed.
+// Each transaction passed on carries `senderProof`: how its first input's coin, and so its sender, was proven (README "proof levels").
+export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null, targetOk = () => null, linkOf = null, workSenders = false }) {
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
-  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, mined: 0, polls: 0, prevChecks: 0 };
+  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, mined: 0, polls: 0, prevChecks: 0, linked: 0, linkedByNode: 0, workOnly: 0 };
   const addrOf = spk => { const a = kaspa.addressFromScriptPublicKey(spk, network); return a ? a.toString() : null; };
 
-  function checkTx(e) {
+  // `b`: the lane block that accepted it ({ hash, daaScore, blueScore }), where a parent path to its mining block must start
+  function checkTx(e, b) {
     const t = e.tx;
     if (!isLaneTx(t, subnetworkId)) throw lie('the lane feed sent a transaction from outside the lane');
     const id = txIdOf(kaspa, t);
@@ -493,7 +575,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     // no longer read as a plain coin's, name no coin, and the order counted for nobody, every lane proof still passing (ported from KaspaVerse,
     // src/chain/lanefeed.js, 30 Nov 2026). A feed that sends no proof for such a transaction is not called a liar (an older feed): the page reads its
     // node for that block, which proves every lane transaction mined (src/lane/replay.js).
-    let minedDone = false, minedBy = null;
+    let minedDone = false, minedBy = null, linked = false, linkWanted = null;
     const needMined = () => {
       if (minedDone) return; minedDone = true;
       if (!e.mined) throw new Error('the lane feed sent no mining proof for a transaction whose signatures this page cannot check itself (' + id.slice(0, 12) + '): reading the node instead');
@@ -502,10 +584,17 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       if (why) throw lie('the signatures of an order are not proven mined (' + id.slice(0, 12) + '): ' + why);
       stats.mined++;
       minedBy = String(e.mined.block).toLowerCase();                  // must also turn out published (createMinedCheck)
+      // ... and in the past of the chain block that accepted it (parentPathProblem): from the feed's own path, else asked of a node (settleLink)
+      const acc = { hash: b.hash, daaScore: String(b.daaScore), blueScore: String(b.blueScore) };
+      if (e.mined.links === undefined || e.mined.links === null) { linkWanted = { accepting: acc, mined: minedBy }; return; }
+      const lp = parentPathProblem(kaspa, { accepting: acc, minedHash: minedBy, links: e.mined.links, targetOk });
+      if (lp && targetOk(0n) === null) throw new Error('no difficulty to judge mined blocks against yet: reading again later');
+      if (lp) throw lie('the block said to have mined an order is not proven in the past of the chain block that accepted it (' + id.slice(0, 12) + '): ' + lp);
+      linked = true; stats.linked++;
     };
     const verified = new Set();      // inputs whose coin is known here and whose signature this page checked itself: the only signature scripts taken unproven
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
-    let sender = key ? outs.get(key) : null;
+    let sender = key ? outs.get(key) : null, proof = sender ? 'chained' : null;
     // the coin input `n` spends, from the previous transaction the feed sent (`prev0`, `prev1`): null when it sent none. A feed that also names the coin
     // (`entry0`, `entry1`) must name that one.
     const prevCoin = (n, input) => {
@@ -535,7 +624,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: coin0.amount, scriptPublicKey: coin0.spk } } })) };
         const r = checkInput(tx, 0); stats.sigChecks++;
         if (r === 'bad') throw lie('an order\'s signature does not match the coin its previous transaction made (' + id.slice(0, 12) + '): a re-signed copy');
-        if (r === 'ok') { sender = { addr: addrOf(coin0.spk), spk: coin0.spk }; verified.add(0); }
+        if (r === 'ok') { sender = { addr: addrOf(coin0.spk), spk: coin0.spk }; verified.add(0); proof = 'prev'; }
       }
     }
     else if (in0 && signedLikePlain(in0.signatureScript) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
@@ -553,7 +642,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
-      if (r === 'ok') { const spk = spkHexOf(e.entry0.scriptPublicKey); sender = { addr: addrOf(spk), spk }; }
+      if (r === 'ok') { const spk = spkHexOf(e.entry0.scriptPublicKey); sender = { addr: addrOf(spk), spk }; proof = 'named'; }
     }
     // (rules version 14) a keep-alive renewal's second input is the renewer's coin (src/chain/indexer.js renewalOf): resolved like the first, from a lane
     // transaction already checked, from its previous transaction (`prev1`) or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names none (one older than rules
@@ -597,8 +686,19 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     const bare = x => { const { verboseData: _unchecked, ...rest } = x; return rest; };
     return {
       ...t, verboseData: { transactionId: id }, fromFeed: true, minedBy,   // (its sender is checked here: the page's own signature check skips it)
+      senderProof: proof === 'named' ? (linked ? 'linked' : 'mined') : proof, linkWanted, linkFor: proof,
       inputs: t.inputs.map((x, i) => (i === 0 && sender ? known(sender, bare(x)) : i === 1 && second ? known(second, bare(x)) : bare(x))),
     };
+  }
+  // A mining proof the feed sent without a parent path: asked of a node while it keeps those blocks. Without one, only an app whose record accepts
+  // senders proven by work alone takes the order (senderProof 'mined'); for any other the feed is not believed for that block (as with a missing proof).
+  async function settleLink(t) {
+    const w = t.linkWanted, named = t.linkFor; delete t.linkWanted; delete t.linkFor;
+    if (!w) return t;
+    let links = null; if (linkOf) try { links = await linkOf(w.accepting.hash, w.mined); } catch { links = null; }
+    if (links && !parentPathProblem(kaspa, { accepting: w.accepting, minedHash: w.mined, links, targetOk })) { stats.linkedByNode++; if (named === 'named') t.senderProof = 'linked'; return t; }
+    if (workSenders) { stats.workOnly++; return t; }
+    throw new Error('the lane feed sent no parent path from the chain block that accepted an order (' + String(t.verboseData.transactionId).slice(0, 12) + ') to the block that mined it, and no node gave one: not believed (reading the node instead)');
   }
 
   return {
@@ -621,7 +721,8 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       if (fromDaa !== null && (j.blocks || []).some(b => !(Number(b.daaScore) > fromDaa))) throw lie('the lane feed answered from before the start it was given');
       const blocks = [];
       for (const b of j.blocks || []) {
-        const txs = (b.txs || []).map(checkTx);
+        const txs = [];
+        for (const e of b.txs || []) txs.push(await settleLink(checkTx(e, b)));
         const ctx = txs.length ? { blueScore: String(b.blueScore), daaScore: String(b.daaScore), parentTimestamp: String(b.parentTimestamp), parentSeqCommit: b.parentSeqCommit,
           txs: b.txs.map((e, k) => ({ transactionId: txs[k].verboseData.transactionId, version: Number(txs[k].version), mergeIndex: Number(e.mergeIndex) })) } : null;
         if (ctx) for (let k = 1; k < ctx.txs.length; k++) if (!(ctx.txs[k].mergeIndex > ctx.txs[k - 1].mergeIndex)) throw lie('the lane feed sent positions out of order');
@@ -691,10 +792,11 @@ export function createMinedCheck({ node, witness = null, onLie = () => {}, recen
  * seamless: the indexer plays both with the same rules. stats.using: the feed's URL, or 'node'.
  * A feed may also be given as { url, fetchImpl }: a lane archive on Arweave (lanearchive.js) answers that way, as a feed, and is checked as one.
  */
-export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, log = () => {} }) {
+export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, workSenders = false, log = () => {} }) {
+  const linkOf = (a, m) => fetchParentPath(node, a, m);            // a parent path the feed did not send, from the node while it keeps those blocks
   const list = feeds.map(f => {
     const url = typeof f === 'string' ? f : f.url, fi = typeof f === 'string' ? fetchImpl : f.fetchImpl;
-    return { url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(targetOk ? { targetOk } : {}), ...(fi ? { fetchImpl: fi } : {}) }), downUntil: 0, banned: false };
+    return { url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, linkOf, workSenders, ...(targetOk ? { targetOk } : {}), ...(fi ? { fetchImpl: fi } : {}) }), downUntil: 0, banned: false };
   });
   const stats = { using: null, fails: 0, lies: 0, switches: 0, feeds: list.map(c => c.rpc.stats), bytes: 0 };
   const use = u => { if (stats.using !== u) { if (stats.using !== null) stats.switches++; log('lane world: reading from ' + u); stats.using = u; } };

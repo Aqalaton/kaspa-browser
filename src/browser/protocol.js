@@ -4,7 +4,8 @@
 import { encodeOrder, payloadDepth, hasBadKey, MAX_DEPTH } from '../chain/sender.js';
 import { WORDS } from './bip39-english.js';
 
-const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && JSON.stringify(x.o) === JSON.stringify(y.o));
+// an event: { t, a, o, p } (p: how its sender was proven, README "proof levels"); h: 1 when the blocklist marks it hidden
+const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.p && x.h === y.h && JSON.stringify(x.o) === JSON.stringify(y.o));
 export const DIFF_WINDOW = 2000;     // events compared from the end of what was sent (a reorganisation is never deeper than that many orders here)
 
 /**

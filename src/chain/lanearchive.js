@@ -96,6 +96,20 @@ export function linkProblem(prev, c) {
   return null;
 }
 
+/**
+ * An item's blocks as a feed sends them. Headers are stored once per item, in `mh` (block hash -> header): a mining proof names its block, and its
+ * parent path (`mined.links`, from the accepting chain block down: lanefeed.js parentPathProblem) may name blocks by hash alone; both are filled in
+ * from `mh` here. The writer must include, for every mining proof, that path (nodes keep the blocks only about thirty hours, after which only the
+ * archive can give it), and for an order paid from outside the lane the transaction that made its coin (`prev0`, `prev1`) when it can find it; the
+ * reader takes both exactly as from a feed. An item without paths is read only by an app whose record accepts senders proven by work alone.
+ */
+export function itemBlocks(c) {
+  const mh = c.mh && typeof c.mh === 'object' ? c.mh : {};
+  const link = l => (typeof l === 'string' ? { hash: l, header: mh[l] } : l);
+  const fill = m => ({ ...m, ...(!m.header && mh[m.block] ? { header: mh[m.block] } : {}), ...(Array.isArray(m.links) ? { links: m.links.map(link) } : {}) });
+  return c.blocks.map(b => ({ ...b, txs: b.txs.map(e => (e.mined && typeof e.mined === 'object' ? { ...e, mined: fill(e.mined) } : e)) }));
+}
+
 /** Open an item's data and check it: { id, n, prev, after, startLane, blocks (as a feed sends them), last, lane, by }, or throws (`lie`: false). */
 export async function openArchiveItem(bytes, { id, kaspa, game, sub, trusted, kaspaVerify, targetOk, expect = null, finalityDepth = LANE_FINALITY_DEPTH }) {
   let o, c;
@@ -110,8 +124,7 @@ export async function openArchiveItem(bytes, { id, kaspa, game, sub, trusted, ka
   if (expect) { const why = linkProblem(expect, c); if (why) throw err(why, 0, true); }
   let d = Number(c.after.daa);
   for (const b of c.blocks) { if (!(Number(b.daaScore) > d)) throw err('archive blocks out of order', 0, true); d = Number(b.daaScore); }
-  const withHeader = ({ block, ...rest }) => ({ block, header: c.mh[block], ...rest });         // as a feed sends a mining proof
-  const blocks = c.blocks.map(b => ({ ...b, txs: b.txs.map(e => (e.mined && !e.mined.header && c.mh && c.mh[e.mined.block] ? { ...e, mined: withHeader(e.mined) } : e)) }));
+  const blocks = itemBlocks(c);
   const lane = checkArchiveEnd(kaspa, { laneKey: laneKeyOf(kaspa, c.sub), startLane: c.startLane, blocks, end: fromPlain(c.end), targetOk, finalityDepth });
   if (!sameLaneState(lane, c.lane)) throw err('an archive item that names another lane tip than its blocks give', 0, true);
   return { id, n: c.n, prev: c.prev, after: c.after, startLane: c.startLane, blocks, last, lane, by: o.by };

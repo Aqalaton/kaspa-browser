@@ -9,7 +9,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
 import { loadReference, nextBasis, saveBasis } from '../chain/reference.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
@@ -53,11 +53,13 @@ let reference = null, kasiaXc = null;  // the build's checked reference header (
  * A second, independent node, found in the background (once; `again` after none was found). `witness`: null while it is being looked for, false when
  * none was. Until one confirms the first node's chain, nothing is signed (protocol.js crossCheckRefusal).
  */
-function findWitness(network, again = false) {
+function findWitness(network, again = false, pins = null) {
   if (witnessAsked && !(again && witness === false)) return;
   witnessAsked = true; witness = null; S.witness = undefined; bar();
-  connectWitness(kaspa, network, rpc.url).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
+  connectWitness(kaspa, network, rpc.url, pins).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
 }
+// node addresses pinned by the app's record or the person (host.js pinnedNodes), used instead of the public resolver; null: the resolver
+const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })()); return l.length ? l : null; };
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
@@ -71,7 +73,7 @@ let confirming = false;
 let sendLine = Promise.resolve();      // the orders being sent, one after another (see 'send')               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
 const ABILITY_TEXT = {                // each finishes "It asks to ..."
   me: 'know your address (every app you allow this can recognise you)',
-  kasia: 'read and send your Kasia messages (it sees their text, never your key)',
+  kasia: 'read the text of every Kasia message opened for you, from anyone, not only conversations it started, and send messages in your name (it never sees your key)',
   store: 'keep up to 2 MB of data on this device between visits',
 };
 const listed = l => (l.length < 2 ? l.join('') : l.slice(0, -1).join('; ') + '; and ' + l[l.length - 1]);
@@ -153,11 +155,11 @@ window.addEventListener('message', async e => {
     hosting = f;
     try {
       if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
       if (!live()) return;
       // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
       // null while it is being found, false if none was
-      findWitness(rec.network);
+      findWitness(rec.network, false, pinsOf(rec));
       // the build's reference header (checked: its hash and proof of work), a floor on the difficulty one node alone can claim. Without it, no lane.
       // The newest basis this page has verified (weak subjectivity, reference.js) is kept per network in browser storage and used once it is newer
       // than the shipped header, so the 60-day limit runs from the person's last visit, not from the build.
@@ -174,7 +176,7 @@ window.addEventListener('message', async e => {
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
-          : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks)</span>' : '');
+          : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
         S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
         if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
@@ -251,11 +253,11 @@ window.addEventListener('message', async e => {
     tellMe(name, post);
     try {
       if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
       const posKey = 'kb.kasia.pos.' + S.me;
       if (!live()) return;
       // Kasia reads no lane, but what it signs still rests on the node's chain: a second node must confirm it before anything is sent (host.js)
-      findWitness(rec.network);
+      findWitness(rec.network, false, pinsOf(rec));
       if (!kasiaXc) { kasiaXc = createCrossCheck({ rpc, witness: () => witness }); kasiaXc.start(); }
       const kh = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
         store: { get: () => JSON.parse(localStorage.getItem(posKey)), set: v => { try { localStorage.setItem(posKey, JSON.stringify(v)); } catch { /* off */ } } },
@@ -329,7 +331,7 @@ function showXcheck(name, rec, why) {
   $('x-app').textContent = name + NAME_END; $('x-why').textContent = why;
   $('x-look').hidden = witness !== false;
   const done = () => { d.onclose = null; d.close(); $('x-look').onclick = $('x-close').onclick = null; confirming = false; };
-  $('x-look').onclick = () => { done(); if (rpc) findWitness(rec.network, true); };
+  $('x-look').onclick = () => { done(); if (rpc) findWitness(rec.network, true, pinsOf(rec)); };
   $('x-close').onclick = done; d.onclose = () => { confirming = false; };
   d.showModal();
 }
