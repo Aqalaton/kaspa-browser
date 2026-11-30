@@ -16,6 +16,7 @@ import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetc
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
+import { processWarning } from './engine.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -340,10 +341,14 @@ function askAbility(name, what) {
     d.showModal();
   });
 }
+/** In every signing dialog, on a browser where an app's box shares this page's process (engine.js): the same warning as the wallet panel's. */
+const SHARED_WARNING = processWarning();
+const sayShared = id => { $(id).textContent = SHARED_WARNING || ''; $(id).hidden = !SHARED_WARNING; };
 /** Show what a Kasia request will send, as the browser will seal it (never text the app wrote about it). */
 function confirmKasia(name, r) {
   return new Promise(resolve => {
     const d = $('kconfirm');
+    sayShared('k-process');
     $('k-app').textContent = name + NAME_END; $('k-to').textContent = visible(r.to);
     $('k-what').textContent = r.kind === 'handshake'
       ? (r.theirAlias ? 'Accept the conversation (a reply handshake).' : 'Start a conversation (a handshake).') + ' It pays them ' + Number(HANDSHAKE_SOMPI) / 1e8 + ' test KAS, as Kasia does.'
@@ -358,6 +363,7 @@ function confirmKasia(name, r) {
 function confirmOrder(name, rec, order, secret = null, limit = null) {
   return new Promise(resolve => {
     const d = $('confirm');
+    sayShared('c-process');
     $('c-app').textContent = name + NAME_END;
     $('c-lane').textContent = rec.lane.subnetworkId.slice(0, 8);
     $('c-order').textContent = visible(JSON.stringify(order, null, 1));

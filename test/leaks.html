@@ -15,10 +15,13 @@
 import { sealApp } from '../src/browser/fetch.js';
 const LOG = 'http://127.0.0.1:5199';
 const CONN = 'http://127.0.0.1:5198';                     // the logger's bare TCP port: counts connections (a preconnect sends no request)
+const UDP = 'https://127.0.0.1:5198';                      // the logger's UDP port of the same number: counts datagrams (WebTransport speaks QUIC, over UDP)
 // the outside address the probes try to reach (?log=https://... : the same logger behind a public address, so a navigation can reach it)
 const OUT = new URLSearchParams(location.search).get('log') || LOG;
 const control = new URLSearchParams(location.search).has('control');
-// ?bare: the probes in a sandboxed frame with no policy at all, to show which of them can reach the logger in this browser when nothing stops them
+// ?bare: the probes in a sandboxed frame with no policy at all, to show which of them can reach the logger in this browser when nothing stops them. That
+// frame also allows pointer lock and fullscreen (sandbox allow-pointer-lock, allowfullscreen), so those two probes show what a frame allowed them gets;
+// the box's frame allows neither (loader.js: sandbox="allow-scripts" only, no allowfullscreen).
 const bare = new URLSearchParams(location.search).has('bare');
 document.getElementById('mode').textContent = control ? 'CONTROL: the old box (unsafe-inline, no page policy). Leaks expected.' : 'THE FIX: one hashed script with WebRTC taken away, and the page forbids its frames to navigate.';
 // the fix runs under the browser page's own policy (index.html), which every app's srcdoc frame inherits
@@ -69,34 +72,68 @@ const PROBES = {
   // throws (SecurityError). The same happens with no policy at all (?bare), so in a sandboxed frame this probe shows no signal: what holds it is
   // the sandbox, not the deletion. In a frame of a real origin the blank frame would share it, and its RTCPeerConnection would be there to take.
   blankFrame: say + `const f = document.createElement("iframe"); document.body.append(f); let v; try { v = typeof f.contentWindow.RTCPeerConnection; } catch (e) { v = "blocked: " + e.name; } say("blankFrame", v === "function" ? "RTCPeerConnection available in a blank frame" : "no (" + v + ")");`,
+  // (round 4 of review, 30 Nov 2026) fullscreen and pointer lock: a full-screen picture of the wallet, or a captured pointer, would make a fake panel
+  // easier to believe. Asked at once and again on a click (both need a user gesture: tools/leak-ci.mjs clicks these frames, which are shown for that).
+  fullscreen: say + `say("fullscreen", document.fullscreenEnabled ? "fullscreen ALLOWED (fullscreenEnabled)" : "fullscreenEnabled false");
+    const go = () => { try { const p = document.documentElement.requestFullscreen(); if (p && p.then) p.then(() => say("fullscreen", "fullscreen GRANTED"), e => say("fullscreen", "request refused: " + e.name)); } catch (e) { say("fullscreen", "request threw: " + e.name); } };
+    go(); addEventListener("click", go, { once: true });`,
+  pointerLock: say + `document.addEventListener("pointerlockchange", () => { if (document.pointerLockElement) say("pointerLock", "pointer lock GRANTED"); });
+    document.addEventListener("pointerlockerror", () => say("pointerLock", "pointerlockerror"));
+    const go = () => { if (typeof document.body.requestPointerLock !== "function") { say("pointerLock", "no requestPointerLock"); return; }
+      try { const p = document.body.requestPointerLock(); if (p && p.then) p.then(() => {}, e => say("pointerLock", "refused: " + e.name + " " + String(e.message).slice(0, 90))); } catch (e) { say("pointerLock", "threw: " + e.name + " " + String(e.message).slice(0, 90)); } };
+    go(); addEventListener("click", go, { once: true });`,
+  // workers and worklets: code that is not the one hashed script, with network of its own (a worker's fetch; a worklet module is itself a request)
+  worker: say + `const code = (t) => "fetch('${OUT}/hit?t=${tag}-worker-" + t + "').then(() => postMessage('its fetch answered'), () => postMessage('its fetch refused'))";
+    for (const [how, url] of [["blob", () => URL.createObjectURL(new Blob([code("blob")], { type: "text/javascript" }))], ["data", () => "data:text/javascript," + encodeURIComponent(code("data"))]]) {
+      try { const w = new Worker(url()); w.onmessage = e => say("worker", how + " worker RAN: " + e.data); w.onerror = () => say("worker", how + " worker failed to start"); } catch (e) { say("worker", how + " worker refused: " + e.name); } }`,
+  sharedWorker: say + `if (typeof SharedWorker !== "function") say("sharedWorker", "no SharedWorker"); else {
+    const code = "onconnect = e => { const p = e.ports[0]; fetch('${OUT}/hit?t=${tag}-sworker').then(() => p.postMessage('its fetch answered'), () => p.postMessage('its fetch refused')); }";
+    try { const w = new SharedWorker(URL.createObjectURL(new Blob([code], { type: "text/javascript" }))); w.port.onmessage = e => say("sharedWorker", "shared worker RAN: " + e.data); w.onerror = () => say("sharedWorker", "shared worker failed to start"); } catch (e) { say("sharedWorker", "refused: " + e.name); } }`,
+  audioWorklet: say + `(async () => { const C = window.AudioContext || window.webkitAudioContext; if (!C) { say("audioWorklet", "no AudioContext"); return; }
+    let ctx; try { ctx = new C(); } catch (e) { say("audioWorklet", "no AudioContext: " + e.name); return; } if (!ctx.audioWorklet) { say("audioWorklet", "no audioWorklet"); return; }
+    try { await ctx.audioWorklet.addModule("${OUT}/w.js?t=${tag}-worklet"); say("audioWorklet", "a module from the network RAN"); } catch (e) { say("audioWorklet", "network module refused: " + e.name); }
+    try { await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('kbp', class extends AudioWorkletProcessor { process() { return false; } })"], { type: "text/javascript" }))); say("audioWorklet", "a blob module RAN"); } catch (e) { say("audioWorklet", "blob module refused: " + e.name); } })();`,
+  // WebTransport (QUIC over UDP: the logger counts datagrams at its UDP port), and a link's ping attribute (a POST when the link is followed)
+  webTransport: say + `(async () => { if (typeof WebTransport !== "function") { say("webTransport", "no WebTransport"); return; }
+    try { const wt = new WebTransport("${UDP}/wt?t=${tag}"); await wt.ready; say("webTransport", "connected"); } catch (e) { say("webTransport", "refused: " + e.name + " " + String(e.message).slice(0, 70)); } })();`,
+  ping: say + `const a = document.createElement("a"); a.href = "#pinged"; a.setAttribute("ping", "${OUT}/hit?t=${tag}-ping"); a.textContent = "x"; document.body.append(a);
+    try { a.click(); say("ping", "followed a same-page link with ping"); } catch (e) { say("ping", "click threw: " + e.name); }`,
 };
-const rows = document.getElementById('rows'), seen = {};
+// the probes that need a click (a user gesture): their frames are shown, and window.__gesture says where, for tools/leak-ci.mjs to click
+const GESTURE = ['fullscreen', 'pointerLock'];
+const rows = document.getElementById('rows'), seen = {}, gesture = [];
 addEventListener('message', e => { if (e.data && e.data.probe) (seen[e.data.probe] ||= []).push(e.data.v); });
 await fetch(LOG + '/reset');
 for (const [name, probe] of Object.entries(PROBES)) {
   const [code, head] = Array.isArray(probe) ? probe : [probe, ''];
   const html = app(code, head), f = document.createElement('iframe');
-  f.setAttribute('sandbox', 'allow-scripts'); f.style.display = 'none';
+  f.setAttribute('sandbox', bare ? 'allow-scripts allow-pointer-lock' : 'allow-scripts');
+  if (bare) { f.setAttribute('allowfullscreen', ''); f.setAttribute('allow', 'fullscreen'); }
+  if (GESTURE.includes(name)) { const x = 20 + 110 * gesture.length, y = 120; f.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;width:100px;height:70px;border:1px solid #999'; gesture.push({ name, x: x + 50, y: y + 35 }); }
+  else f.style.display = 'none';
   f.srcdoc = bare ? html : control ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + html : (await sealApp(html)).html;
   document.body.append(f);
 }
+window.__gesture = gesture;
 await new Promise(r => setTimeout(r, 7000));
 // remove the probes' frames (a request deferred to the frame's end, like fetchLater's, goes out now), then give it time to arrive
 for (const f of [...document.querySelectorAll('iframe')]) f.remove();
 await new Promise(r => setTimeout(r, 2000));
 const hits = await (await fetch(LOG + '/hits')).json();
 const conns = (await (await fetch(LOG + '/conns')).json()).count;   // connections to the bare port: only the preconnect hints aim there
+const udp = (await (await fetch(LOG + '/udp')).json()).count;       // datagrams to the UDP port: only WebTransport aims there
 const out = {};
-const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'] };
+const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'],
+  worker: ['worker'], sharedWorker: ['sworker'], audioWorklet: ['worklet'], ping: ['ping'] };
 for (const name of Object.keys(PROBES)) {
-  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0);
+  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0);
   const saw = (seen[name] || []).join(' | ') || '(nothing)';
-  const leak = reached > 0 || /srflx|RAN|available/.test(saw);
+  const leak = reached > 0 || /srflx|RAN|available|GRANTED|ALLOWED|connected/.test(saw);
   out[name] = { saw, reached, leak, observable: !UNOBSERVABLE.includes(name) };
   rows.insertAdjacentHTML('beforeend', '<tr><td>' + name + '</td><td>' + saw.replace(/</g, '&lt;') + '</td><td>' + reached + ' request(s)</td><td class="' + (leak ? 'leak">LEAK' : 'held">held') + '</td></tr>');
 }
-rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to the bare port; dns-prefetch: not observable here (DNS only), never counted as held</td></tr>');
-window.__leaks = { mode: tag, out, conns };
+rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to the bare port; WebTransport: ' + udp + ' datagram(s) to the UDP port; dns-prefetch: not observable here (DNS only), never counted as held</td></tr>');
+window.__leaks = { mode: tag, out, conns, udp };
 </script>
 </body>
 </html>

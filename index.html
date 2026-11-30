@@ -66,6 +66,7 @@
   <h2><span id="c-app"></span> asks you to sign</h2>
   <p class="dim" style="margin:0 0 6px">This order goes into the app's own Kaspa lane (<span id="c-lane"></span>...) and costs a network fee of about 0.002 test KAS (never more than 0.05, whatever a node asks). This is the order itself, as it will be signed:</p>
   <pre id="c-order"></pre>
+  <p id="c-process" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-secret" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-limit" class="bad" style="margin:0 0 6px" hidden></p>
   <label><input type="checkbox" id="c-again"> Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 512 bytes of order text and 0.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. Within that, it can publish what you type into it without showing you: a key is only 32 bytes. Any order, even one you see, can carry a few bytes of it, so never type your key or secret phrase into an app. Its orders pay nobody: only the network fee.</label>
@@ -81,6 +82,7 @@
   <h2><span id="k-app"></span> asks you to send</h2>
   <p class="dim" style="margin:0 0 6px">To <span id="k-to" style="overflow-wrap:anywhere"></span>, as a Kasia message on the Kaspa testnet. <span id="k-what"></span></p>
   <pre id="k-text"></pre>
+  <p id="k-process" class="bad" style="margin:0 0 6px" hidden></p>
   <div class="row"><button id="k-no">Cancel</button><button id="k-ok" class="main">Seal and send</button></div>
 </dialog>
 <dialog id="xcheck">

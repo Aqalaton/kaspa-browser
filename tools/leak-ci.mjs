@@ -36,10 +36,16 @@ try {
     const result = {};
     for (const mode of ['bare', 'control', 'fix']) {
       await page.goto(DEV + '/test/leaks.html' + (mode === 'fix' ? '' : '?' + mode));
+      // the probes that need a user gesture (fullscreen, pointer lock): a real click on each of their frames
+      await page.waitForFunction(() => window.__gesture, null, { timeout: 60000 });
+      // (pointer lock first: a frame gone full screen covers the page, and its exit takes a moment)
+      const gs = (await page.evaluate(() => window.__gesture)).sort((a, b) => (a.name === 'fullscreen') - (b.name === 'fullscreen'));
+      for (const g of gs) { await page.mouse.click(g.x, g.y); await page.waitForTimeout(500); if (await page.evaluate(() => !!document.fullscreenElement || !!document.pointerLockElement)) { await page.keyboard.press('Escape'); await page.waitForTimeout(500); } }
       await page.waitForFunction(() => window.__leaks, null, { timeout: 60000 });
       const r = await page.evaluate(() => window.__leaks);
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); result[mode + 'All'] = r.out;
       result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'preconnect', 'later'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
+      result[mode + 'New'] = ['fullscreen', 'pointerLock', 'worker', 'sharedWorker', 'audioWorklet', 'webTransport', 'ping'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
     }
     // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
     // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)
@@ -50,6 +56,14 @@ try {
       await new Promise(r => setTimeout(r, 1500));
       return { tt: typeof trustedTypes !== 'undefined', refused, srcdoc: window.__sd === 1, handler: window.__h === 1 };
     });
+    // the engine as the page tells it (src/browser/engine.js), and the wallet panel's warning where the box shares the key's process: desktop Chromium
+    // must not be warned, Firefox and WebKit must be, in the panel before any login
+    const eng = await page.evaluate(async () => { const m = await import('/src/browser/engine.js'); return m.processRisk(); });
+    await page.click('#wallet'); await page.waitForSelector('#kblogin', { timeout: 15000 });
+    const warned = await page.evaluate(() => { const w = document.getElementById('kb-process'); return w ? w.textContent : null; });
+    const wantWarn = name !== 'chromium', engOk = (!!warned === wantWarn) && (!wantWarn || /same process as your key/.test(warned));
+    if (!engOk) failed++;
+    console.log((engOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'engine ' + eng.engine + ' (by ' + eng.how + '), shares the key\'s process: ' + eng.shared + '; wallet panel ' + (warned ? 'warns' : 'does not warn'));
     await browser.close();
     const pageOk = !pg.srcdoc && !pg.handler;
     if (!pageOk) failed++;
@@ -59,6 +73,7 @@ try {
     // is the only evidence the probes would see a leak (the control's policy stops them too). Reported, not judged.
     console.log('     ' + name.padEnd(9) + 'with no policy, these reached the outside: ' + (result.bare.join(', ') || 'none'));
     for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' hints: ' + result[m + 'Hints']);
+    for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' round-4 probes: ' + result[m + 'New']);
     console.log('     ' + name.padEnd(9) + 'blank frame: bare [' + result.bareAll.blankFrame.saw + '], box [' + result.fixAll.blankFrame.saw + ']');
     const all = Object.keys(result.fixAll), signal = all.filter(k => result.fixAll[k].observable && result.bare.includes(k)), none = all.filter(k => !signal.includes(k));
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;

@@ -7,6 +7,7 @@
 //   showLogin(network) -> Promise<{ privateKeyHex, address } | null>   (null: closed without logging in)
 import { loadKaspa } from '../chain/sdk.js';
 import { phraseProblem, walletFromPhrase, newWallet, quizPositions, phraseWords, isSeedWord, suggestWord } from './seed.js';
+import { processWarning } from './engine.js';
 
 const VAULT = 'kb.vault', OLD_VAULT = 'pmmo.vault.main';          // OLD_VAULT: a login saved by the earlier full-page gate, still read
 const ITER = 600_000, FAUCET = 'https://faucet-tn10.kaspanet.io', PW_MIN = 8;
@@ -178,6 +179,8 @@ export function showLogin(network = 'testnet-10') {
     d.addEventListener('click', e => { if (e.target === d) finish(null); });             // a click outside the panel
     const head = (title, sub, step) => [step ? h('div', { class: 'step' }, step) : null, h('h2', {}, title), h('p', { class: 'sub' }, sub)];
     const show = (...els) => { body.textContent = ''; body.append(...els.flat().filter(Boolean)); const f = body.querySelector('input:not([type=checkbox]), button.big, button.main'); if (f) setTimeout(() => f.focus(), 30); };
+    // on a browser where an app's box shares this page's process (engine.js): said before any words or key are typed, and before unlocking
+    const sharedWarn = () => { const w = processWarning(); return w ? h('p', { class: 'warn', id: 'kb-process' }, w) : null; };
     const enter = (inputs, go) => { for (const el of inputs) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); };
 
     // ---- welcome back
@@ -205,7 +208,7 @@ export function showLogin(network = 'testnet-10') {
         }
       };
       btn.onclick = go; enter([pw.input], go);
-      show(head('Welcome back', 'Unlock the key saved on this device.'),
+      show(head('Welcome back', 'Unlock the key saved on this device.'), sharedWarn(),
         h('div', { class: 'mono addr', title: v.address }, short(v.address)), pw.el, btn,
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => chooseView() }, 'Use another key'),
           h('button', { class: 'link', onclick: () => { if (confirm('Forget the saved login on this device?\n\nYou will need its private key to use this address again. It cannot be recovered from here.')) { forget(); chooseView(); } } }, 'Forget this login')));
@@ -214,7 +217,7 @@ export function showLogin(network = 'testnet-10') {
     // ---- new here: create, or bring a wallet
     function chooseView() {
       made = null;
-      show(head('Connect a wallet', 'Apps ask, you sign. Your keys never leave this page.'),
+      show(head('Connect a wallet', 'Apps ask, you sign. Your keys never leave this page.'), sharedWarn(),
         h('div', { class: 'choice' },
           h('button', { class: 'big', onclick: () => createView() }, h('b', {}, 'Create a new wallet'), h('span', {}, 'A free testnet wallet with a 24-word secret phrase.')),
           h('button', { class: 'big', onclick: () => importView('phrase') }, h('b', {}, 'I already have a wallet'), h('span', {}, 'Open it with its 12 or 24 words, or a private key.'))),
@@ -314,7 +317,7 @@ export function showLogin(network = 'testnet-10') {
         passwordView(wallet.privateKeyHex, wallet.address, () => importView('phrase'), 'Step 2 of 2', wallet.phrase);
       };
       phrase.input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); next(); } });
-      show(head('Open your wallet', 'Your words stay in this page: apps can only ask you to sign. Type them only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), tabs('phrase'), phrase.el,
+      show(head('Open your wallet', 'Your words stay in this page: apps can only ask you to sign. Type them only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), sharedWarn(), tabs('phrase'), phrase.el,
         h('button', { class: 'main', onclick: next }, 'Next'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => chooseView() }, 'Back')));
     }
@@ -344,7 +347,7 @@ export function showLogin(network = 'testnet-10') {
         passwordView(cleanKey(key.input.value), address, () => keyView(), 'Step 2 of 2');
       };
       enter([key.input], next);
-      show(head('Open your wallet', 'Your key stays in this page: apps can only ask you to sign. Type it only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), tabs('key'), keyEl,
+      show(head('Open your wallet', 'Your key stays in this page: apps can only ask you to sign. Type it only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), sharedWarn(), tabs('key'), keyEl,
         h('button', { class: 'main', onclick: next }, 'Next'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => chooseView() }, 'Back')));
     }

@@ -294,5 +294,34 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(crossCheckRefusal({ witness: W, crossChecked: true }) === null && crossCheckRefusal({ witness: false, crossChecked: true }) !== null, 'signing only with a second node that has confirmed the chain');
 }
 
+// ---- the box and the key may share a process (engine.js): told by feature tests, the warning errs toward being shown
+{
+  const { processRisk, processWarning } = await import('../src/browser/engine.js');
+  const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const hints = (v, platform = 'Windows', mobile = false) => ({ brands: [{ brand: 'Not_A Brand', version: '8' }, { brand: 'Chromium', version: String(v) }], platform, mobile });
+  const env = (nav, extra = {}) => ({ navigator: nav, ...extra });
+  const desk = processRisk(env({ userAgent: CHROME_UA, userAgentData: hints(131) }));
+  ok(desk.engine === 'chromium' && !desk.shared && processWarning(desk) === null, 'desktop Chromium 131 (client hints): its own process for the box, no warning');
+  const edge = processRisk(env({ userAgent: CHROME_UA, userAgentData: { brands: [{ brand: 'Microsoft Edge', version: '130' }], platform: 'macOS', mobile: false } }));
+  ok(!edge.shared, '  Edge, by its own brand');
+  const old = processRisk(env({ userAgent: CHROME_UA, userAgentData: hints(126) }));
+  ok(old.shared && /this version of Chromium/.test(processWarning(old)), 'Chromium 126 (before sandboxed frames got a process of their own): warned');
+  const android = processRisk(env({ userAgent: CHROME_UA.replace('Windows NT 10.0; Win64; x64', 'Linux; Android 14'), userAgentData: hints(131, 'Android', true) }));
+  const tablet = processRisk(env({ userAgent: CHROME_UA, userAgentData: hints(131, 'Android', false) }));
+  ok(android.engine === 'chromium-android' && tablet.engine === 'chromium-android' && /may run/.test(processWarning(android)), 'Chrome on Android (a phone, and a tablet that says mobile: false): warned, "may run"');
+  const ff = processRisk(env({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; rv:131.0) Gecko/20100101 Firefox/131.0' }, { mozInnerScreenX: 0 }));
+  ok(ff.engine === 'gecko' && ff.shared && /Firefox/.test(processWarning(ff)), 'Firefox, by window.mozInnerScreenX: warned');
+  const spoofed = processRisk(env({ userAgent: CHROME_UA }, { mozInnerScreenX: 0 }));
+  ok(spoofed.engine === 'gecko' && spoofed.shared, '  a Firefox claiming to be Chrome in its user agent is still Firefox (the string never clears a browser)');
+  const safari = processRisk(env({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15' }));
+  const crios = processRisk(env({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1' }));
+  ok(safari.engine === 'webkit' && crios.engine === 'webkit' && safari.shared && crios.shared, 'Safari, and Chrome on iPhone (WebKit underneath): warned');
+  const hidden = processRisk(env({ userAgent: CHROME_UA }));
+  const none = processRisk(env({ userAgent: 'Something/1.0' }));
+  ok(hidden.shared && none.engine === 'unknown' && none.shared, 'a Chromium with its client hints switched off, and an unknown engine: warned (the warning errs toward being shown)');
+  const w = processWarning(ff);
+  ok(/same process as your key/.test(w) && /hardware timing attacks/.test(w) && /desktop Chromium browser/.test(w) && /Testnet only/.test(w), 'the warning says: same process as your key, timing attacks, a desktop Chromium browser for anything valuable, testnet only');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);
