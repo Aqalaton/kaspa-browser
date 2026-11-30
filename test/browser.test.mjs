@@ -257,7 +257,20 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   G.grantSettle(lost, G.grantTake(lost, T0), null, { submitted: true }); // failed after it was submitted: it may have been mined
   G.grantSettle(lost, G.grantTake(lost, T0), null);                    // failed before anything went out
   ok(lost.spent === 2n * FEE_MAX && lost.held === 0n, 'a fee that cannot be seen counts as the most it could be; a send that never went out counts nothing');
-  ok(/30 minutes, up to 0\.5 test KAS of network fees, 10 orders a minute and 200 in all/.test(G.grantText()), 'the checkbox states the limits: ' + G.grantText());
+  // the byte budget: free text cannot leave unseen at volume, whatever its encoding
+  const paint = { t: 'paint', x: 63, y: 63, c: 15 }, pb = G.orderBytes(paint);
+  const text = G.newGrant('paint', T0); i = 0;
+  const sendB = (g, now, o) => { const why = G.grantRefusal(g, now, undefined, G.orderBytes(o)); if (why) return why; G.grantSettle(g, G.grantTake(g, now, undefined, G.orderBytes(o)), FEE); return null; };
+  while (!(why = sendB(text, T0 + i * 7000, paint))) i++;
+  ok(pb === 34 && i === Math.floor(G.GRANT_BYTES / pb) && /bytes you allowed/.test(why) && text.bytes <= G.GRANT_BYTES,
+    'at most ' + G.GRANT_BYTES + ' bytes of order text per grant: ' + i + ' canvas paints of ' + pb + ' bytes, then the next is shown with the reason');
+  const leak = G.newGrant('say', T0), big = { t: 'say', s: 'x'.repeat(600) }, b64 = { t: 'say', s: Buffer.from('abandon '.repeat(24)).toString('base64').slice(0, 40) };
+  ok(/bytes you allowed/.test(G.grantRefusal(leak, T0, undefined, G.orderBytes(big))), 'one order longer than the whole budget is always shown');
+  let n = 0; while (!sendB(leak, T0 + n * 7000, b64)) n++;
+  ok(n * G.orderBytes(b64) <= G.GRANT_BYTES && n < 12, 'text the secret check cannot see (base64 in short pieces) still stops at the byte budget: ' + n + ' pieces');
+  const failed = G.newGrant('paint', T0); G.grantSettle(failed, G.grantTake(failed, T0, undefined, 300), null);
+  ok(failed.bytes === 300, 'text counts when it is handed to the sender, even if the send then fails (never given back)');
+  ok(/30 minutes, up to 512 bytes of order text and 0\.5 test KAS of network fees, 10 orders a minute and 200 in all/.test(G.grantText()), 'the checkbox states the limits: ' + G.grantText());
   const fs = await import('node:fs');
   const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   ok(page.includes(G.grantText()), 'the page\'s own text (before the script fills it in) states the same limits');

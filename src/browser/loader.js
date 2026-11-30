@@ -15,7 +15,7 @@ import { loadReference } from '../chain/reference.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
-import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText } from './grant.js';
+import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -196,14 +196,15 @@ window.addEventListener('message', async e => {
     const order = JSON.parse(JSON.stringify(m.order));            // exactly what is shown is what is signed
     // "don't ask again" is a grant with limits (grant.js); it never covers an order that looks like it carries a secret (protocol.js
     // secretInOrder). Either way the order is shown, saying why.
-    const g = grants.get(name), covered = grantCovers(g, order.t);
-    const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? grantRefusal(g, Date.now()) : null;
+    // its text counts against the grant's byte budget (grant.js GRANT_BYTES): what can leave unseen per look is small, whatever its encoding
+    const g = grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
+    const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? grantRefusal(g, Date.now(), undefined, bytes) : null;
     let hold = null;
     if (!covered || secret || limit) {
       confirming = true;
       let ok = false; try { ok = await confirmOrder(name, rec, order, secret, limit); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
-    } else hold = grantTake(g, Date.now());                         // its fee is held from the budget until the real fee is known
+    } else hold = grantTake(g, Date.now(), undefined, bytes);       // its fee is held from the budget until the real fee is known
     const settle = (fee, err) => { if (hold) { grantSettle(g, hold, fee, { submitted: !!(err && err.txId) }); hold = null; } };
     if (!live() || !host || host.halted) { settle(null); reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
     if (!granted.has(name + ':me')) { granted.add(name + ':me'); tellMe(name, post); }   // its order is signed by this address, which is public
@@ -362,7 +363,8 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
-    const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now())) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
+    // (one that could not take another order of this size is replaced, or ticking again after its byte budget ran out would change nothing)
+    const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now(), undefined, orderBytes(order))) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
     const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allow(); resolve(ok); };
     $('c-ok').onclick = () => done(true); $('c-no').onclick = () => done(false);
     d.onclose = () => resolve(false);

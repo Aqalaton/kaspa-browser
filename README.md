@@ -97,6 +97,10 @@ order kind lets that app's orders be signed unseen only:
 - up to **0.5 test KAS of network fees** in all, counted from the fee each order actually paid; an order is let through only if even the
   highest fee it could pay (0.05) still fits, and orders on their way hold that much until their fee is known;
 - **10 orders a minute and 200 in all**;
+- up to **512 bytes of order text** in all (the orders' JSON as signed). An app can write into an order whatever it has seen, including what
+  the person typed into an imitation of the wallet drawn in its box, and no secret check survives an encoding of the app's own. The byte
+  budget bounds how much leaves unseen per look (about fifteen canvas paints); it does not stop a short secret: a key is 32 bytes. Ticking
+  again after it runs out allows another 512 bytes, each time after seeing an order;
 - **paying nobody**: an order goes only into the app's own lane, and its one output is the change back to the wallet (`src/chain/sender.js`
   refuses anything else), so the fee is all it costs.
 
