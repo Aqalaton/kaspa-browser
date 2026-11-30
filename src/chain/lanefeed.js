@@ -16,7 +16,7 @@
 //
 // A feed block: { hash, blueScore, daaScore, parentTimestamp, parentSeqCommit, txs: [{ transactionId, version, mergeIndex, payload }] }, in chain order,
 // only blocks that accepted transactions of the lane. `parentTimestamp` is the selected parent's header timestamp (the lane tip's context uses it).
-import { checkInput } from './sigcheck.js';
+import { checkInput, plainSigOf } from './sigcheck.js';
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { minedProblem } from './txproof.js';
 import { referenceTarget } from './reference.js';
@@ -65,8 +65,11 @@ export function coinFromPrev(kaspa, prev, outpoint) {
 }
 /** A plain single-key coin, Schnorr or ECDSA: the coins whose signature this page can check itself (sigcheck.js checkInput). */
 export const isPlainCoin = spk => typeof spk === 'string' && (P2PK.test(spk.toLowerCase()) || P2PK_ECDSA.test(spk.toLowerCase()));
-/** A signature script that is one Schnorr signature with SIGHASH_ALL: how a plain pay-to-public-key coin is spent (sigcheck.js checkInput). */
+/** A signature script that is one signature with SIGHASH_ALL, pushed the usual way: how wallets spend a plain coin (every other way consensus accepts:
+ *  sigcheck.js plainSigOf, which the checks below use). */
 export const PLAIN_SIG = /^41[0-9a-fA-F]{128}01$/;
+/** Is this signature script one signature push, of any hash type, however pushed: how a plain single-key coin is spent? */
+export const signedLikePlain = sc => !!plainSigOf(sc);
 /** A script public key as the node sends it ("0000" + script hex): is it a plain pay-to-public-key script? */
 export const isP2pk = spk => typeof spk === 'string' && P2PK.test(spk.toLowerCase());
 
@@ -210,6 +213,28 @@ export function checkReferenceOf({ node = null, witness = null, floor = null }) 
   const ref = referenceTarget({ node, witness, floor });
   return ref === null ? floor : ref;
 }
+/** A header's blue work as a number (the node sends it as hex). */
+export const blueWorkOf = hd => { const w = String(hd && hd.blueWork !== undefined ? hd.blueWork : '').replace(/^0x/i, ''); return /^[0-9a-f]+$/i.test(w) ? BigInt('0x' + w) : null; };
+/** The expected number of hashes to meet a target: Kaspa's work for a block (consensus/pow calc_work: 2^256 / (target + 1)). */
+export const workOf = target => (1n << 256n) / (BigInt(target) + 1n);
+/** Blue score a node's newer tip may stand behind its older one before that counts (a reorganisation of the newest blocks): about a minute. */
+export const TIP_SLACK = 600n;
+/**
+ * Successive verified tips of ONE node must be consistent the way consensus makes them (createLaneCheck step 2b): the sink is the tip of most blue work,
+ * so a later one never has less; and the blue work gained must be enough for the blue blocks gained, each at least the work of the easiest target the
+ * page accepts (`easiest`: reference x EASY_FACTOR). `prev`, `cur`: { blueWork, blueScore, daa }. Returns null, or why not.
+ * This stops a node from showing a lighter branch after a heavier one, and numbers no chain could have. It does not make an attacker mine anything
+ * more: the numbers in a header are its maker's to write; only the headers in between (a header chain, paper section 13) would.
+ */
+export function tipStepProblem(prev, cur, easiest = null) {
+  if (!prev || !cur || prev.blueWork === null || cur.blueWork === null) return null;
+  if (cur.blueWork < prev.blueWork) return 'its chain tip has less blue work than the tip it showed before (a lighter branch after a heavier one)';
+  if (cur.blueScore + TIP_SLACK < prev.blueScore || cur.daa + TIP_SLACK < prev.daa) return 'its chain tip went back (blue score ' + prev.blueScore + ' to ' + cur.blueScore + ')';
+  const gained = cur.blueScore - prev.blueScore;
+  if (easiest !== null && gained > TIP_SLACK && cur.blueWork - prev.blueWork < (gained - TIP_SLACK) * workOf(easiest))
+    return 'its chain tip claims ' + gained + ' more blue blocks than its blue work could carry at any difficulty the page accepts';
+  return null;
+}
 // `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), applied always, with or without a second node.
 export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
@@ -222,6 +247,14 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
   let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
+  // each node's last verified tip ({ blueWork, blueScore, daa }), and how many checks in a row its next tip was inconsistent with it (tipStepProblem)
+  const lastTip = { node: null, witness: null }, oddTip = { node: 0, witness: 0 };
+  const stepTip = (who, r) => {
+    const cur = { blueWork: r.blueWork, blueScore: r.blue, daa: r.daa }, ref = checkReferenceOf({ ...tipTargets, floor });
+    const why = tipStepProblem(lastTip[who], cur, ref === null ? null : ref * EASY_FACTOR);
+    if (why) return ++oddTip[who] >= HIDE_CHECKS ? why : null;       // the previous tip is kept to judge the next against
+    oddTip[who] = 0; lastTip[who] = cur; return null;
+  };
   // The targets (difficulty) of the two nodes' latest verified chain tips. A header whose target is more than EASY_FACTOR times easier than the
   // reference (the harder of the two, never easier than the build's floor: src/chain/reference.js) is refused: a branch mined at an easy target of
   // its own. Both nodes come from one public list and could both be an attacker's, so neither alone nor the two together may set a reference easier
@@ -262,7 +295,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
       if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
-      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), blueWork: blueWorkOf(b.header), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
     // Not on the chain: no node could prove the block (none has it, or none has it on its chain), though it is old enough to have settled everywhere
@@ -312,6 +345,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
         if (r.bad) return fail('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad, 'node');
         if (!r.gone) {
           const e = r.end;
+          const step = stepTip('node', r);
+          if (step) return fail('the node: ' + step, 'node');
           sinkDaa = r.daa; tipTargets.node = r.target;
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
@@ -344,6 +379,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           const r = await provenAt(ws, null, [w]), mine = latest();
           if (r.bad) return fail('the second node\'s chain tip did not check: ' + r.bad, 'nodes');
           if (!r.gone) {
+            const step = stepTip('witness', r);
+            if (step) return fail('the second node: ' + step, 'nodes');
             if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
             tipTargets.witness = r.target;
             hiddenW = r.end.active && (!mine || r.end.blueScore > BigInt(mine.blue)) ? hiddenW + 1 : 0;
@@ -387,7 +424,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       stats.stalled = moved.daa !== null && now - moved.at > STALL_MS;
       // 7. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
-      if (proved && cover && !extra && !offAt && !offChain && !stats.stalled) stats.covered = cover;
+      if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled) stats.covered = cover;
       return true;
     } finally { busy = false; stats.rounds++; }
   }
@@ -441,7 +478,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
-  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, polls: 0, prevChecks: 0 };
+  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, mined: 0, polls: 0, prevChecks: 0 };
   const addrOf = spk => { const a = kaspa.addressFromScriptPublicKey(spk, network); return a ? a.toString() : null; };
 
   function checkTx(e) {
@@ -449,8 +486,26 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (!isLaneTx(t, subnetworkId)) throw lie('the lane feed sent a transaction from outside the lane');
     const id = txIdOf(kaspa, t);
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
+    // The id covers no signature script, so a feed could change any of them unseen. Each one is taken only when this page checked it itself (a plain
+    // coin it knows, from an earlier lane transaction or from the previous transaction that made it: `verified`); for every other input the
+    // signatures must be the ones a real block mined (the block's header and the merkle path from the transaction's FULL hash, signatures included:
+    // txproof.js). Until 30 Nov 2026 a proof was asked only for a coin the feed named: a feed could garble an outside coin's signature script until it
+    // no longer read as a plain coin's, name no coin, and the order counted for nobody, every lane proof still passing (ported from KaspaVerse,
+    // src/chain/lanefeed.js, 30 Nov 2026). A feed that sends no proof for such a transaction is not called a liar (an older feed): the page reads its
+    // node for that block, which proves every lane transaction mined (src/lane/replay.js).
+    let minedDone = false, minedBy = null;
+    const needMined = () => {
+      if (minedDone) return; minedDone = true;
+      if (!e.mined) throw new Error('the lane feed sent no mining proof for a transaction whose signatures this page cannot check itself (' + id.slice(0, 12) + '): reading the node instead');
+      const why = minedProblem({ t, mined: e.mined, verify: (hd, h) => verifyHeader(kaspa, hd, h), targetOk });
+      if (why && targetOk(0n) === null) throw new Error('no difficulty to judge mined blocks against yet: reading again later');   // not the feed's fault
+      if (why) throw lie('the signatures of an order are not proven mined (' + id.slice(0, 12) + '): ' + why);
+      stats.mined++;
+      minedBy = String(e.mined.block).toLowerCase();                  // must also turn out published (createMinedCheck)
+    };
+    const verified = new Set();      // inputs whose coin is known here and whose signature this page checked itself: the only signature scripts taken unproven
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
-    let sender = key ? outs.get(key) : null, minedBy = null;
+    let sender = key ? outs.get(key) : null;
     // the coin input `n` spends, from the previous transaction the feed sent (`prev0`, `prev1`): null when it sent none. A feed that also names the coin
     // (`entry0`, `entry1`) must name that one.
     const prevCoin = (n, input) => {
@@ -470,6 +525,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(sender.amount), scriptPublicKey: sender.spk } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r !== 'ok') throw lie('an order spends a coin of an earlier lane transaction without a valid signature for it (' + id.slice(0, 12) + ')');
+      verified.add(0);
     }
     else if (coin0) {
       // The coin is from outside the lane, and the feed sent the transaction that made it: its id proves the coin's real script and amount (coinFromPrev),
@@ -479,10 +535,10 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: coin0.amount, scriptPublicKey: coin0.spk } } })) };
         const r = checkInput(tx, 0); stats.sigChecks++;
         if (r === 'bad') throw lie('an order\'s signature does not match the coin its previous transaction made (' + id.slice(0, 12) + '): a re-signed copy');
-        if (r === 'ok') sender = { addr: addrOf(coin0.spk), spk: coin0.spk };
+        if (r === 'ok') { sender = { addr: addrOf(coin0.spk), spk: coin0.spk }; verified.add(0); }
       }
     }
-    else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
+    else if (in0 && signedLikePlain(in0.signatureScript) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
       // signed like a plain single-key coin, but the feed names no such coin: without it the order would silently count for nobody, and the lane tip
       // (ids, versions, positions) would not show it. That is censorship by omission, so it is a lie.
       throw lie('the lane feed did not name the plain coin an order spends (' + id.slice(0, 12) + '): it would have dropped that order');
@@ -490,15 +546,14 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     else if (in0 && e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey))) {
       // The coin is from outside the lane, named by the feed with no previous transaction, and the signature too: the id covers neither. So the
       // signatures must be the ones a real block mined (txproof.js: the block's header and the merkle path to it). Then the signature is checked against
-      // the named coin. (Weaker than the previous transaction: a miner who mines a re-signed copy could still mislead.)
-      const why = minedProblem({ t, mined: e.mined, verify: (hd, h) => verifyHeader(kaspa, hd, h), targetOk });
-      if (why && targetOk(0n) === null) throw new Error('no difficulty to judge mined blocks against yet: reading again later');   // not the feed's fault
-      if (why) throw lie('an order paid from a coin outside the lane is not proven mined (' + id.slice(0, 12) + '): ' + why);
+      // the named coin. (Weaker than the previous transaction: a miner who mines a re-signed copy could still mislead.) A feed that names a coin
+      // and sends no proof is caught: it claims a coin it cannot back.
+      if (!e.mined) throw lie('an order paid from a coin outside the lane is not proven mined (' + id.slice(0, 12) + '): no proof was sent');
+      needMined();
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
       if (r === 'ok') { const spk = spkHexOf(e.entry0.scriptPublicKey); sender = { addr: addrOf(spk), spk }; }
-      minedBy = String(e.mined.block).toLowerCase();                  // must also turn out published (createMinedCheck)
     }
     // (rules version 14) a keep-alive renewal's second input is the renewer's coin (src/chain/indexer.js renewalOf): resolved like the first, from a lane
     // transaction already checked, from its previous transaction (`prev1`) or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names none (one older than rules
@@ -512,17 +567,26 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       // (`entry1`, whose signature is checked but, unlike the first input's, not proven mined: the previous transaction closes that)
       const coin1 = second ? null : prevCoin(1, in1);
       const named1 = coin1 ? { amount: coin1.amount, scriptPublicKey: coin1.spk } : e.entry1;
-      if (second) { outs.delete(key1); stats.chained++; }
+      if (second) {
+        // as the first input: a coin an earlier lane transaction made still needs its owner's signature
+        outs.delete(key1); stats.chained++;
+        const tx = { ...t, inputs: t.inputs.map((x, i) => (i !== 1 ? x : { ...x, verboseData: { utxoEntry: { amount: String(second.amount), scriptPublicKey: second.spk } } })) };
+        const r = checkInput(tx, 1); stats.sigChecks++;
+        if (r !== 'ok') throw lie('a renewal spends a coin of an earlier lane transaction without a valid signature for it (' + id.slice(0, 12) + ')');
+        verified.add(1);
+      }
       else if (named1) {
         const spk1 = spkHexOf(named1.scriptPublicKey);
         if (isP2pk(spk1)) {
           const tx = { ...t, inputs: t.inputs.map((x, i) => (i !== 1 ? x : { ...x, verboseData: { utxoEntry: { amount: String(named1.amount), scriptPublicKey: spk1 } } })) };
           const r = checkInput(tx, 1); stats.sigChecks++;
           if (r === 'bad') throw lie('the lane feed named a second coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
-          if (r === 'ok') second = { addr: addrOf(spk1), spk: spk1 };
+          if (r === 'ok') { second = { addr: addrOf(spk1), spk: spk1 }; if (coin1) verified.add(1); }
         } else second = { addr: null, spk: spk1 };                       // not a plain coin: no renewer, as on the node's full data
       } else throw new Error('the lane feed does not name the second coin of a script spend (an older feed): reading the node instead');
     }
+    // every other signature script must be the mined one (above)
+    if (t.inputs.some((x, i) => !verified.has(i))) needMined();
     t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isPlainCoin(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk, amount: o.value }); });
     if (outs.size > 200000) for (const k of [...outs.keys()].slice(0, 50000)) outs.delete(k);
     stats.txs++;

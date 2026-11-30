@@ -63,6 +63,30 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(lies3.length === 1 && idx3.stretches.length === 0, 'a block dated before the app\'s own start is a lie');
 }
 
+// ---- a reorganisation deeper than the history kept (src/lane/replay.js onDeep): halted with the reason, not replayed from a start nodes may have pruned
+{
+  const { HISTORY_KEEP } = await import('../src/lane/replay.js');
+  const run = async (removed, onDeep) => {
+    let answers4 = [{ chainBlockAcceptedTransactions: [block(1, 1000), block(2, 1010), block(3, 1020)], removedChainBlockHashes: [] }, { chainBlockAcceptedTransactions: [], removedChainBlockHashes: removed }];
+    const idx4 = createLaneReplay({ rpc: { async getVirtualChainFromBlockV2() { return answers4.shift() || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; } },
+      startHash: hex(999), startDaa: '900', lane: { subnetworkId: sub, start: null, kaspa: k }, ...(onDeep ? { onDeep } : {}) });
+    await idx4.poll(); const r = await idx4.poll(); const after = await idx4.poll();
+    return { idx4, r, after };
+  };
+  const deep = [];
+  const a = await run([hex(1003), hex(1002), hex(1001), hex(999)], w => deep.push(w));
+  ok(deep.length === 1 && /further back than the 4000/.test(deep[0]) && a.r.deep && a.after.deep && a.idx4.stats.deep === 1 && HISTORY_KEEP === 4000,
+    'a reorganisation reaching past the blocks remembered (here past the start) stops the replay and says why; it reads nothing more (the browser halts the app: a reload replays from the feeds and archives)');
+  const deep2 = [];
+  const b = await run([hex(1003), hex(1002), hex(424242)], w => deep2.push(w));
+  ok(deep2.length === 1 && b.r.deep, '...also when the removed list names a block the replay never played beside ones it did (before: rolled back to the oldest one it knew, keeping the orders of blocks removed before it)');
+  const deep3 = [];
+  const c3 = await run([hex(1003), hex(1002)], w => deep3.push(w));
+  ok(deep3.length === 0 && !c3.r.deep && c3.idx4.stats.reorgs === 1 && c3.idx4.stretches[0].last.hash === hex(1001), 'a reorganisation within the history is undone as before, with no alarm');
+  const d = await run([hex(1003), hex(1002), hex(1001), hex(999)], null);
+  ok(!d.r.deep && d.idx4.stats.reorgs === 1, 'without onDeep (tools, tests) the replay starts again from the start block, as before');
+}
+
 // ---- the build's reference header (src/chain/reference.js): a floor on the difficulty one node alone can claim
 {
   const { floorTarget, referenceTarget, checkReference, loadReference, FLOOR_DRIFT, FLOOR_DOUBLING_MS, FLOOR_MAX_AGE_MS } = await import('../src/chain/reference.js');
@@ -86,6 +110,41 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(referenceTarget({ node: 2000n, witness: 3000n, floor: 4000n }) === 2000n && referenceTarget({ node: 3000n, witness: 2500n, floor: 4000n }) === 2500n && referenceTarget({ node: 9000n, witness: 8000n }) === 8000n,
     '...the harder of both tips is taken when it is harder than the floor (and without a floor, as before)');
   ok(referenceTarget({ floor: 4000n }) === null, 'no tip known: no reference yet (nothing is judged)');
+
+  // weak subjectivity: the newest basis this page verified replaces the shipped header once newer (reference.js nextBasis, loadBasis, saveBasis)
+  {
+    const { nextBasis, loadBasis, saveBasis, basisKey } = await import('../src/chain/reference.js');
+    const DAY = 24 * 3600 * 1000, T = c.target;
+    const mem = () => { const m = new Map(); return { getItem: x => (m.has(x) ? m.get(x) : null), setItem: (x, v) => m.set(x, String(v)), m }; };
+    // an old build, opened 90 days after its header: refused on a first visit, fine for someone whose page verified tips 10 days ago
+    ok(/too old/.test(throws(() => checkReference(k, ref, 'testnet-10', when + 90 * DAY))), 'a first visit with a build 90 days old is refused (it would trust only the shipped header)');
+    const seen = { target: T, at: when + 80 * DAY };
+    const c2 = checkReference(k, ref, 'testnet-10', when + 90 * DAY, seen);
+    ok(c2.basisFrom === 'seen' && c2.floor === T * FLOOR_DRIFT, '...while a page that verified tips 10 days ago judges by those: the 60 days run from the last visit, not from the build');
+    ok(checkReference(k, ref, 'testnet-10', when + DAY, { target: T, at: when - DAY }).basisFrom === 'shipped', 'a basis older than the shipped header is not used (a newer build wins)');
+    ok(/too old/.test(throws(() => checkReference(k, ref, 'testnet-10', when + 200 * DAY, { target: T, at: when + 100 * DAY }))), 'a basis more than 60 days old is refused too');
+    // the basis follows difficulty up at once, down slowly
+    const b0 = { target: 1_000_000n, at: 0 };
+    ok(nextBasis(b0, 400_000n, DAY).target === 400_000n, 'a harder tip becomes the basis at once');
+    ok(nextBasis(b0, 50_000_000n, 30 * DAY).target === 2_000_000n && nextBasis(b0, 50_000_000n, 0).target === 1_000_000n && nextBasis(b0, 1_500_000n, 30 * DAY).target === 1_500_000n,
+      'an easier tip loosens the basis by at most its age (double after 30 days, nothing at once)');
+    let b = b0;
+    for (let i = 1; i <= 1000; i++) b = nextBasis(b, b.target * 64n, i * 86_400);             // the attack: nodes with easy tips at every visit, 1000 visits in one day
+    ok(b.target < 1_040_000n, 'nodes showing tips 64 times easier on every one of 1000 visits in a day loosen the basis by under 4% (no faster than an ageing build: ' + b.target + ')');
+    let h = b0;
+    for (let d2 = 1; d2 <= 60; d2++) h = nextBasis(h, 2_000_000n, d2 * DAY);                   // honest: difficulty halved, daily visits
+    ok(h.target === 2_000_000n, 'an honest halving of difficulty is followed within a month of daily visits');
+    const s = mem();
+    ok(saveBasis(s, 'testnet-10', { target: 12345n, at: 678 }) && loadBasis(s, 'testnet-10').target === 12345n && loadBasis(s, 'testnet-10').at === 678 && loadBasis(s, 'mainnet') === null && basisKey('mainnet') !== basisKey('testnet-10'),
+      'the basis is saved per network and read back');
+    s.m.set(basisKey('testnet-10'), '{"target":"-5","at":1}');
+    const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+    ok(loadBasis(s, 'testnet-10') === null && loadBasis(broken, 'testnet-10') === null && saveBasis(broken, 'testnet-10', b0) === false,
+      'a malformed or refused storage gives no basis (the shipped header is used), and never an error');
+    s.m.set(basisKey('testnet-10'), JSON.stringify({ target: String(T), at: when + 80 * DAY }));
+    const lr = await loadReference(k, 'testnet-10', { fetchImpl: async () => ({ json: async () => ref }), nowMs: when + 90 * DAY, storage: s });
+    ok(lr.basisFrom === 'seen', 'loadReference reads the saved basis from the storage it is given');
+  }
   const { checkReferenceOf } = await import('../src/chain/lanefeed.js');
   ok(checkReferenceOf({ witness: 16000n, floor: 4000n }) === 4000n && checkReferenceOf({ witness: 16000n }) === 16000n
     && checkReferenceOf({ witness: 1000n, node: 3000n, floor: 4000n }) === 1000n && checkReferenceOf({ node: 9000n, floor: 4000n }) === 4000n
@@ -151,6 +210,45 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
       head = later; clock += 10000; await lc4.check();
       ok(!lc4.stats.stalled && !!lc4.stats.covered, '...and once the verified tip moves on, it is vouched for again');
     } finally { Date.now = realNow; }
+  }
+
+  // successive tips of one node must be consistent as consensus makes them (lanefeed.js tipStepProblem): never less blue work, never back, and
+  // enough blue work for the blue blocks gained
+  {
+    const { tipStepProblem, workOf, blueWorkOf, TIP_SLACK } = await import('../src/chain/lanefeed.js');
+    const W = workOf(1000n), at = (w, s) => ({ blueWork: w, blueScore: s, daa: s });
+    ok(tipStepProblem(at(100n * W, 100n), at(5000n * W, 5000n), 1000n) === null, 'a tip that gained blue work and blue score together passes');
+    ok(/less blue work/.test(tipStepProblem(at(5000n * W, 5000n), at(4000n * W, 5100n), 1000n)), 'a tip with less blue work than the one before (a lighter branch after a heavier one) is refused');
+    ok(/went back/.test(tipStepProblem(at(5000n * W, 5000n), at(5000n * W, 5000n - TIP_SLACK - 1n), 1000n)) && tipStepProblem(at(5000n * W, 5000n), at(5000n * W, 4900n), 1000n) === null,
+      'a tip that went back more than a minute of blocks is refused; a few blocks (a reorganisation of the newest) are not');
+    ok(/could carry/.test(tipStepProblem(at(100n * W, 100n), at(101n * W, 100_000n), 1000n)), 'a tip claiming many more blue blocks than its blue work could carry is refused');
+    ok(blueWorkOf({ blueWork: '000000000000000000000000000000000008019e32c18182' }) === 0x8019e32c18182n && blueWorkOf({}) === null, 'blue work is read from the header\'s hex');
+    // real testnet-10 chain blocks (recorded): every pair, oldest first, passes against the easiest target the page accepts
+    const real = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/real-blocks.json'), 'utf8')).blocks.map(x => x.header)
+      .sort((p, q) => (BigInt(p.blueScore) < BigInt(q.blueScore) ? -1 : 1));
+    const tipOf = hd => ({ blueWork: blueWorkOf(hd), blueScore: BigInt(hd.blueScore), daa: BigInt(hd.daaScore) });
+    let pairs = 0, pass = 0;
+    for (let i = 0; i < real.length; i++) for (let j = i + 1; j < real.length; j++) { pairs++; if (tipStepProblem(tipOf(real[i]), tipOf(real[j]), c.target * 4n) === null) pass++; }
+    ok(pairs > 0 && pass === pairs, 'real testnet-10 blocks: ' + pass + ' of ' + pairs + ' ordered pairs are consistent');
+    // in the lane check: a node whose tip falls back to a lighter one three checks in a row is called out; once is not
+    const withWork = (daa, blueWork) => {
+      for (let nonce = 0n; nonce < 5000n; nonce++) {
+        const f = { version: 1, parentsByLevel: [[parent.hash]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: daa, blueWork, blueScore: daa, pruningPoint: Z };
+        const H = new k.Header(f), [w] = new k.PoW(H).checkWork(nonce);
+        if (w) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
+      }
+      throw new Error('could not mine a test header');
+    };
+    const H1 = withWork(5200n, 'ffff'), L1 = withWork(5300n, '0f');
+    let head = H1;
+    const nd = { ...node, getSink: async () => ({ sink: head.hash }),
+      getBlock: async ({ hash }) => ({ block: hash === head.hash ? { header: head.header, verboseData: { selectedParentHash: parent.hash } } : { header: parent.header, verboseData: {} } }) };
+    const lies = [];
+    const lc5 = createLaneCheck({ kaspa: k, rpc: nd, laneKey, current: () => null, latest: () => null, floor: null, onLie: w => lies.push(w), verifyProof: () => ({ active: false }) });
+    await lc5.check(); head = L1; await lc5.check();
+    ok(!lies.length && lc5.stats.covered === null, 'a node whose tip turns lighter once is not yet called out, but nothing is vouched for meanwhile');
+    await lc5.check(); await lc5.check();
+    ok(lies.length === 1 && /less blue work/.test(lies[0]), '...three checks in a row: the lane check halts the app (a node showing a lighter branch after a heavier one)');
   }
 }
 

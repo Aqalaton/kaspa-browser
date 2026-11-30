@@ -71,7 +71,7 @@ export function createCrossCheck({ rpc, witness, every = 10000, misses = 3 }) {
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null }) {   // show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {} }) {   // onTips(target): both nodes' tips verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
@@ -85,8 +85,9 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const wit = () => (typeof witness === 'function' ? witness() : witness);
   const tipTarget = async n => { try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); return v.ok ? v.target : null; } catch { return null; } };
   const refreshTarget = async () => {
-    const w = wit(), t = referenceTarget({ node: await tipTarget(rpc), witness: w ? await tipTarget(w) : null, floor });
+    const w = wit(), nt = await tipTarget(rpc), wt = w ? await tipTarget(w) : null, t = referenceTarget({ node: nt, witness: wt, floor });
     if (t !== null) refTarget = t;
+    if (nt !== null && wt !== null) try { onTips(t); } catch { /* storage: not this page's concern */ }
   };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });
@@ -110,7 +111,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const mc = createMinedCheck({ node: rpc, witness, onLie: (why, who) => lieSink(why, who) });
   stats.mined = mc.stats;
   const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk,
-    onLie: why => lieSink(why, 'node'), onMined: (h, daa, who) => mc.note(h, daa, who), log });
+    onLie: why => lieSink(why, 'node'), onMined: (h, daa, who) => mc.note(h, daa, who), log,
+    // a reorganisation deeper than the replay remembers: the app halts with the reason, and a reload replays the lane from its start through the
+    // feeds and the lane archives (a node no longer keeps a start older than its pruning point)
+    onDeep: why => lieSink(why + '. Reload to replay it from the feeds and archives of the lane', 'node') });   // not the feed's fault: it is not skipped
   const startTick = idx.world.tick;
   onStatus({ ...stats, phase: 'replaying the lane' });
   await idx.catchUp(n => onStatus({ ...stats, phase: 'replaying the lane: ' + n + ' blocks' }));

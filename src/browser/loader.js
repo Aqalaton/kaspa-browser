@@ -11,7 +11,7 @@ import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
-import { loadReference } from '../chain/reference.js';
+import { loadReference, nextBasis, saveBasis } from '../chain/reference.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
@@ -159,11 +159,15 @@ window.addEventListener('message', async e => {
       // null while it is being found, false if none was
       findWitness(rec.network);
       // the build's reference header (checked: its hash and proof of work), a floor on the difficulty one node alone can claim. Without it, no lane.
-      if (!reference) reference = await loadReference(kaspa, rec.network);
+      // The newest basis this page has verified (weak subjectivity, reference.js) is kept per network in browser storage and used once it is newer
+      // than the shipped header, so the 60-day limit runs from the person's last visit, not from the build.
+      const store = (() => { try { return window.localStorage; } catch { return null; } })();
+      if (!reference) reference = await loadReference(kaspa, rec.network, { storage: store });
       if (!live()) return;
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onStatus: s => {
+      const keepBasis = t => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now()); saveBasis(store, rec.network, reference.basis); };
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';

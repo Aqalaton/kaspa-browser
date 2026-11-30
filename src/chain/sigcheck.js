@@ -9,7 +9,7 @@
 // Nothing about the world depends on this check: an honest node's transactions always pass it. A failure means the node lied, and the page treats it
 // like any other disagreement (src/online.js distrust: start again through another node).
 //
-// The signature hash is Kaspa's (rusty-kaspa consensus/core/src/hashing/sighash.rs, calc_schnorr_signature_hash), for SIGHASH_ALL: BLAKE2b-256 keyed with
+// The signature hash is Kaspa's (rusty-kaspa consensus/core/src/hashing/sighash.rs, calc_schnorr_signature_hash), for every hash type: BLAKE2b-256 keyed with
 // "TransactionSigningHash" over the version, the hashes of all outpoints, sequences (and, before version 1, signature-operation counts), the input's own
 // outpoint, the script and amount of the coin it spends, its sequence (and count), the hash of the outputs (from version 1 with a covenant flag each),
 // lock time, subnetwork, gas and the payload's hash, and the hash type. Checked against signatures the Kaspa SDK makes and real testnet-10 transactions
@@ -52,26 +52,69 @@ function spk(s) {
   return { version: parseInt(h.slice(0, 4) || '0', 16), script: unhex(h.slice(4)) };
 }
 
-/** Kaspa's Schnorr signature hash (SIGHASH_ALL) for input `i` of a transaction as the node sends it at the "Full" data level. */
-export function sighashAll(tx, i) {
+/** The hash types consensus allows (rusty-kaspa consensus/core/src/hashing/sighash_type.rs): ALL, NONE, SINGLE, each alone or with ANYONECANPAY. */
+export const SIGHASH_TYPES = [0x01, 0x02, 0x04, 0x81, 0x82, 0x84];
+const isNone = t => (t & 7) === 2, isSingle = t => (t & 7) === 4, anyone = t => (t & 0x80) !== 0;
+
+/**
+ * Kaspa's Schnorr signature hash for input `i` of a transaction as the node sends it at the "Full" data level, for hash type `type` (default SIGHASH_ALL).
+ * rusty-kaspa consensus/core/src/hashing/sighash.rs calc_schnorr_signature_hash: ANYONECANPAY leaves out the other inputs' outpoints (and counts); NONE,
+ * SINGLE and ANYONECANPAY leave out the sequences; NONE leaves out the outputs, SINGLE keeps only the output at the input's own index (none past the end).
+ * (Ported from KaspaVerse's src/chain/sigcheck.js, 30 Nov 2026.)
+ */
+export function sighashOf(tx, i, type = SIGHASH_ALL) {
   const version = Number(tx.version || 0), inputs = tx.inputs || [], outputs = tx.outputs || [];
-  const prev = hasher(); for (const x of inputs) prev.bytes(unhex(x.previousOutpoint.transactionId)).u32(x.previousOutpoint.index);
-  const seqs = hasher(); for (const x of inputs) seqs.u64(x.sequence);
-  const outs = hasher();
-  for (const o of outputs) {
-    const s = spk(o.scriptPublicKey);
-    outs.u64(o.value).u16(s.version).varBytes(s.script);
-    if (version >= 1) { const c = o.covenant; outs.u8(c ? 1 : 0); if (c) outs.u16(c.authorizingInput).bytes(unhex(c.covenantId)); }
-  }
+  const outHash = list => { const outs = hasher(); for (const o of list) { const s = spk(o.scriptPublicKey); outs.u64(o.value).u16(s.version).varBytes(s.script); if (version >= 1) { const c = o.covenant; outs.u8(c ? 1 : 0); if (c) outs.u16(c.authorizingInput).bytes(unhex(c.covenantId)); } } return outs.done(); };
+  const prevH = anyone(type) ? ZERO : (() => { const prev = hasher(); for (const x of inputs) prev.bytes(unhex(x.previousOutpoint.transactionId)).u32(x.previousOutpoint.index); return prev.done(); })();
+  const seqH = isSingle(type) || anyone(type) || isNone(type) ? ZERO : (() => { const seqs = hasher(); for (const x of inputs) seqs.u64(x.sequence); return seqs.done(); })();
+  const outsH = isNone(type) ? ZERO : isSingle(type) ? (i < outputs.length ? outHash([outputs[i]]) : ZERO) : outHash(outputs);
   const payload = unhex(tx.payload), native = /^0+$/.test(tx.subnetworkId || '0');
   const payloadHash = native && !payload.length ? ZERO : hasher().varBytes(payload).done();
   const input = inputs[i], entry = input.verboseData && input.verboseData.utxoEntry, s = spk(entry && entry.scriptPublicKey);
-  const h = hasher().u16(version).bytes(prev.done()).bytes(seqs.done());
-  if (version < 1) { const ops = hasher(); for (const x of inputs) ops.u8(x.sigOpCount || 0); h.bytes(ops.done()); }
+  const h = hasher().u16(version).bytes(prevH).bytes(seqH);
+  if (version < 1) { const opsH = anyone(type) ? ZERO : (() => { const ops = hasher(); for (const x of inputs) ops.u8(x.sigOpCount || 0); return ops.done(); })(); h.bytes(opsH); }
   h.bytes(unhex(input.previousOutpoint.transactionId)).u32(input.previousOutpoint.index);
   h.u16(s.version).varBytes(s.script).u64(entry ? entry.amount : 0).u64(input.sequence);
   if (version < 1) h.u8(input.sigOpCount || 0);
-  return h.bytes(outs.done()).u64(tx.lockTime).bytes(unhex(tx.subnetworkId)).u64(tx.gas).bytes(payloadHash).u8(SIGHASH_ALL).done();
+  return h.bytes(outsH).u64(tx.lockTime).bytes(unhex(tx.subnetworkId)).u64(tx.gas).bytes(payloadHash).u8(type).done();
+}
+/** Kaspa's Schnorr signature hash (SIGHASH_ALL) for input `i`: sighashOf with the hash type every wallet uses. */
+export const sighashAll = (tx, i) => sighashOf(tx, i, SIGHASH_ALL);
+
+/**
+ * The data pushes of a signature script (hex), as Kaspa's script engine reads them: [hex of each item], or null if it is not push-only or is malformed.
+ * Kaspa does not require minimal pushes (rusty-kaspa crypto/txscript: OpPushData1/2/4 are taken as they come), so a valid spend may push a signature in
+ * more than one way; OpFalse pushes the empty item, Op1Negate and Op1..Op16 push the numbers -1 and 1..16 (as Kaspa encodes them).
+ */
+export function pushesOf(sigScript) {
+  const sc = String(sigScript || '').toLowerCase();
+  if (!/^(?:[0-9a-f]{2})*$/.test(sc)) return null;
+  const out = [];
+  for (let i = 0; i < sc.length;) {
+    const op = parseInt(sc.slice(i, i + 2), 16); i += 2;
+    let len;
+    if (op === 0x00) { out.push(''); continue; }
+    if (op === 0x4f) { out.push('81'); continue; }
+    if (op >= 0x51 && op <= 0x60) { out.push((op - 0x50).toString(16).padStart(2, '0')); continue; }
+    if (op >= 0x01 && op <= 0x4b) len = op;
+    else if (op === 0x4c) { if (i + 2 > sc.length) return null; len = parseInt(sc.slice(i, i + 2), 16); i += 2; }
+    else if (op === 0x4d) { if (i + 4 > sc.length) return null; len = parseInt(sc.slice(i + 2, i + 4) + sc.slice(i, i + 2), 16); i += 4; }
+    else if (op === 0x4e) { if (i + 8 > sc.length) return null; len = parseInt(sc.slice(i + 6, i + 8) + sc.slice(i + 4, i + 6) + sc.slice(i + 2, i + 4) + sc.slice(i, i + 2), 16); i += 8; }
+    else return null;                                              // not a push: a signature script must be push-only
+    if (i + 2 * len > sc.length) return null;
+    out.push(sc.slice(i, i + 2 * len)); i += 2 * len;
+  }
+  return out;
+}
+/**
+ * A signature script that spends a plain single-key coin (Schnorr or ECDSA): exactly one push of a 64-byte signature and an allowed hash type, however
+ * pushed. Returns { sig (128 hex), type } or null.
+ */
+export function plainSigOf(sigScript) {
+  const p = pushesOf(sigScript);
+  if (!p || p.length !== 1 || p[0].length !== 130) return null;
+  const type = parseInt(p[0].slice(128), 16);
+  return SIGHASH_TYPES.includes(type) ? { sig: p[0].slice(0, 128), type } : null;
 }
 
 /**
@@ -93,20 +136,20 @@ export function fromRest(j) {
 }
 
 /**
- * Was input `i` signed by the key of the coin it spends? 'ok' or 'bad'; 'other' for what this does not check (not a plain pay-to-public-key coin, or
- * not a single SIGHASH_ALL signature: the game's own wallets always make those, so a sender that is not one cannot be a player's address).
+ * Was input `i` signed by the key of the coin it spends? 'ok' or 'bad'; 'other' for what this does not check (not a plain single-key coin, or a
+ * signature script that is not one signature push). Every hash type consensus allows is checked, however the signature is pushed: until 30 Nov 2026 only
+ * SIGHASH_ALL pushed the usual way was, and an order signed otherwise (valid on the chain) was 'other' here.
  */
 export function checkInput(tx, i = 0) {
   try {
     const input = tx.inputs && tx.inputs[i], entry = input && input.verboseData && input.verboseData.utxoEntry;
     if (!entry) return 'other';
-    const s = spk(entry.scriptPublicKey), sig = String(input.signatureScript || '');
-    if (sig.length !== 132 || !sig.startsWith('41') || !sig.endsWith('01')) return 'other';
-    if (s.version !== 0) return 'other';
+    const s = spk(entry.scriptPublicKey), g = plainSigOf(input.signatureScript);
+    if (!g || s.version !== 0) return 'other';
     // a plain Schnorr coin: <32-byte key> OpCheckSig
-    if (s.script.length === 34 && s.script[0] === 0x20 && s.script[33] === 0xac) return schnorr.verify(unhex(sig.slice(2, 130)), sighashAll(tx, i), s.script.slice(1, 33)) ? 'ok' : 'bad';
+    if (s.script.length === 34 && s.script[0] === 0x20 && s.script[33] === 0xac) return schnorr.verify(unhex(g.sig), sighashOf(tx, i, g.type), s.script.slice(1, 33)) ? 'ok' : 'bad';
     // a plain ECDSA coin: <33-byte key> OpCheckSigECDSA (a compact signature, low S, as Kaspa's node checks it)
-    if (s.script.length === 35 && s.script[0] === 0x21 && s.script[34] === 0xab) return secp256k1.verify(unhex(sig.slice(2, 130)), ecdsaHash(sighashAll(tx, i)), s.script.slice(1, 34)) ? 'ok' : 'bad';
+    if (s.script.length === 35 && s.script[0] === 0x21 && s.script[34] === 0xab) return secp256k1.verify(unhex(g.sig), ecdsaHash(sighashOf(tx, i, g.type)), s.script.slice(1, 34)) ? 'ok' : 'bad';
     return 'other';
   } catch { return 'bad'; }
 }

@@ -13,7 +13,7 @@ import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, PLAIN_SIG, txIdOf } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -21,7 +21,7 @@ export const ORDER_CHARS = 2000;               // an app order (encoded, it is t
 const BIG_KINDS = new Set(['back', 'save', 'snap', 'chunk', 'part', 'copy']);
 const orderCap = o => (BIG_KINDS.has(o.t) ? Infinity : o.t === 'batch' ? 2 * ORDER_CHARS : ORDER_CHARS);   // as the engine's indexer
 export const ENGINE_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'save', 'part', 'chunk', 'snap', 'challenge']);
-export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: replay from the start)
+export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: onDeep, below)
 
 /**
  * createLaneReplay({ rpc, startHash, startDaa, lane: { subnetworkId, start, kaspa } })
@@ -35,7 +35,12 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  */
 // `onMined(blockHash, daa, who)`: each block said to have mined an order paid from outside the lane, with the DAA score of the chain block that
 // accepted it and who sent it ('feed' or 'node'), for the check that it was published (lanefeed.js createMinedCheck).
-export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, log = () => {} }) {
+// `onDeep(why)`: a reorganisation reached further back than the HISTORY_KEEP blocks remembered (about seven minutes at ten blocks a second; Kaspa's
+// finality window is twelve hours, and the real chains have not reorganised that deep). Undoing it means replaying from the start block, which a node no
+// longer keeps once it is pruned (about thirty hours), and the source that claims it may be lying (one node can name blocks as removed). With `onDeep`
+// the replay stops there and says why (the browser halts the app: a reload reads the lane again from its feeds and archives, then the node); without
+// it, the replay starts again from the start block through the same source.
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
@@ -71,7 +76,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
         else if (r === 'bad') onLie('the node gave an order whose signature does not match the coin it says it spends (' + txid + ')');
         else if (r === 'ok') a = addressOfSpk(lane.kaspa, t.inputs[0].verboseData.utxoEntry.scriptPublicKey, network);
         // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
-        else if (PLAIN_SIG.test(String(t.inputs[0] && t.inputs[0].signatureScript || ''))) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
+        else if (signedLikePlain(t.inputs[0] && t.inputs[0].signatureScript)) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
       }
       if (a && t.minedBy) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
       a = a || (o.t === 'save' ? 'script' : null);
@@ -100,15 +105,24 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
   }
 
+  // returns false when the reorganisation is deeper than the history kept and onDeep stopped the replay
   function rollback(removed) {
     const gone = new Set(removed), i = history.findIndex(h => gone.has(h.hash));
     stats.reorgs++;
-    if (i < 0) { log('deep reorganisation: replaying from the start block'); reset(); return; }
+    // every removed block is one this replay played (a source removes only chain blocks it sent), so one missing from the history kept is older than it
+    const remembered = history.reduce((n, h) => n + (gone.has(h.hash) ? 1 : 0), 0);
+    if (i < 0 || remembered < gone.size) {
+      stats.deep = (stats.deep || 0) + 1;
+      const why = 'the source removed ' + gone.size + ' chain blocks, further back than the ' + HISTORY_KEEP + ' this page remembers: a reorganisation that deep needs the lane replayed from its start';
+      if (onDeep) { onDeep(why); return false; }
+      log('deep reorganisation: replaying from the start block'); reset(); return true;
+    }
     const b = history[i].before;
     world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr;
     stretches.length = b.sn; if (b.st) stretches[b.sn - 1] = b.st;
     lastHash = i > 0 ? history[i - 1].hash : startHash; lastDaa = i > 0 ? history[i - 1].daa : Number(startDaa);
     history.length = i;
+    return true;
   }
 
   // Node data: the node gives each transaction's signatures, which its id does not cover (txproof.js). So each lane transaction must be in the block
@@ -140,10 +154,12 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     }
   }
 
+  let deep = false;
   async function poll() {
+    if (deep) return { blocks: 0, deep: true };
     const r = await rpc.getVirtualChainFromBlockV2({ startHash: lastHash, dataVerbosityLevel: 'Full', minConfirmationCount: 0 });
     await proveMined(r.chainBlockAcceptedTransactions || []);
-    if (r.removedChainBlockHashes && r.removedChainBlockHashes.length) rollback(r.removedChainBlockHashes);
+    if (r.removedChainBlockHashes && r.removedChainBlockHashes.length && !rollback(r.removedChainBlockHashes)) { deep = true; return { blocks: 0, deep: true }; }
     const blocks = r.chainBlockAcceptedTransactions || [];
     if (blocks.length && !('laneCtx' in blocks[0]) && !prevHdr) prevHdr = hdrOf((await rpc.getBlock({ hash: lastHash, includeTransactions: false })).block.header);
     for (const cb of blocks) processBlock(cb);

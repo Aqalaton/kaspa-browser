@@ -57,11 +57,13 @@ export function orderRefusal(o) {
 // ---- orders signed without being shown ("don't ask again")
 // An app can draw an imitation of the wallet inside its box, and anything the person types there can leave only inside an order. Orders the
 // person said not to be asked about are therefore still shown when they carry what looks like a secret: six or more secret-phrase words in a row
-// across its text fields (numbers, punctuation and words under 3 letters between them ignored), a 64-character hex string (a private key), or any unbroken run of 44 or more letters, digits
-// and + / _ - (a key, or a phrase written in base64 or the like; a Kaspa address is such a run, so an order naming an address is shown too).
+// across its text fields (numbers, punctuation and words under 3 letters between them ignored), a 64-character hex string (a private key), or any unbroken run of 43 or more letters, digits
+// and + / _ - (a key, or a phrase written in base64 or the like; a Kaspa address is such a run, so an order naming an address is shown too). 43: a
+// 32-byte key in base64 is 43 characters and a padding "=", which the run does not count, and in base64url 43 with no padding (until 30 Nov 2026 the
+// run was 44, and both passed); in base58 it is 43 or 44.
 // This catches a secret copied as it is. An app built to smuggle one out in pieces or in a code of its own can still do it: the paper says so.
 const SEED_WORDS = new Set(WORDS);
-export const SECRET_RUN_WORDS = 6, SECRET_RUN_CHARS = 44;
+export const SECRET_RUN_WORDS = 6, SECRET_RUN_CHARS = 43;
 /** Why this order must be shown even if the person said not to ask again for its kind, or null. */
 export function secretInOrder(o) {
   let text; try { text = JSON.stringify(o); } catch { return 'it cannot be written down'; }

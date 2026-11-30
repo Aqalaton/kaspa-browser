@@ -13,7 +13,7 @@ const k = await import(pathToFileURL(path.join(ROOT, 'public/kaspa/kaspa.js')).h
 k.initSync({ module: fs.readFileSync(path.join(ROOT, 'public/kaspa/kaspa_bg.wasm')) });
 const { createLaneFeedRpc, txIdOf } = await import('../src/chain/lanefeed.js');
 const { createLaneReplay } = await import('../src/lane/replay.js');
-const { sighashAll } = await import('../src/chain/sigcheck.js');
+const { sighashAll, sighashOf } = await import('../src/chain/sigcheck.js');
 const { encodeOrder } = await import('../src/chain/sender.js');
 const { txHash, merkleRoot, merklePath } = await import('../src/chain/txproof.js');
 const { schnorr, secp256k1 } = await import('@noble/curves/secp256k1');
@@ -130,12 +130,45 @@ ok(badPath.lie && /not the ones that block mined/.test(badPath.why), 'a merkle p
   };
   const renewer = r => { const v = r.txs && r.txs[0].inputs[1].verboseData; return v && v.utxoEntry.verboseData.scriptPublicKeyAddress; };
   const honestR = sign1(renewal, victim), forgedR = sign1(renewal, attacker), rid = txIdOf(k, honestR);
-  const r1 = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: honestR, prev1: prev }]);
+  // the first input of a renewal spends a script coin whose signature script this page cannot check: since 30 Nov 2026 its signatures must be proven
+  // mined (the honest feed sends a proof for every transaction)
+  const mR = mine([honestR]), mF = mine([forgedR]);
+  const noProof = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: honestR, prev1: prev }]);
+  ok(!noProof.lie && /no mining proof/.test(noProof.why || ''), 'a renewal (its first input a script coin) with no mining proof is not believed from the feed: the page reads its node');
+  const r1 = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: honestR, prev1: prev, mined: proofOf(mR, 0) }]);
   ok(renewer(r1) === victim.addr, 'a renewal\'s second coin from its previous transaction: the renewer is the key that signed it');
-  const before = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, entry1: attacker.entry }]);
+  const before = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, entry1: attacker.entry, mined: proofOf(mF, 0) }]);
   ok(renewer(before) === attacker.addr, 'CONTROL: without the previous transaction, a renewal re-signed for the attacker\'s named coin counts for the attacker (the gap)');
-  const after = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, prev1: prev }]);
+  const after = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, prev1: prev, mined: proofOf(mF, 0) }]);
   ok(after.lie && /does not match|second coin whose key did not sign/.test(after.why), '...with the previous transaction it is refused');
+}
+
+// ---- THE ATTACK of the fifth review: a feed garbles the signature script of an order paid from a coin outside the lane, so that it no longer reads as
+// a plain coin's signature, and names no coin. The id leaves signature scripts out, so the lane proofs all pass; before 30 Nov 2026 no proof was
+// asked (only a NAMED coin needed one), and the order counted for nobody: the sender silently erased. Now every input whose signature this page did
+// not check itself needs the mining proof (lanefeed.js, ported from KaspaVerse 95275fd).
+{
+  const garbled = { ...tx, inputs: [{ ...tx.inputs[0], signatureScript: tx.inputs[0].signatureScript.slice(0, -2) + '00' }] };   // hash type 0: not a valid push of a signature
+  ok(txIdOf(k, garbled) === TXID, '(the garbled copy has the same id: ids leave signature scripts out)');
+  const erased = await viaFeed([{ transactionId: TXID, mergeIndex: 1, tx: garbled }]);
+  ok(!erased.senders && !erased.lie && /no mining proof/.test(erased.why || ''),
+    'THE ATTACK: an order with a garbled signature script, no named coin and no proof is not believed from the feed (before: counted for nobody, every check passing); the page reads its node');
+  const withProof = await viaFeed([{ transactionId: TXID, mergeIndex: 1, tx: garbled, mined: proofOf(minedBlock, 1) }]);
+  ok(withProof.lie && /not the ones that block mined/.test(withProof.why), '...and with the honest block\'s mining proof attached, the garbled script is not the one that block mined: a lie');
+  const fine = await viaFeed([{ transactionId: TXID, mergeIndex: 1, tx, entry0: victim.entry, mined: proofOf(minedBlock, 1) }]);
+  ok(fine.senders && fine.senders[0] === victim.addr, '(control: the real order with its coin and proof counts for its sender)');
+  // signatures pushed or hashed another way consensus accepts count for their sender (before: only SIGHASH_ALL pushed with 0x41 was read)
+  const prevT = { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs: [{ value: '500000', scriptPublicKey: victim.spk }],
+    inputs: [{ previousOutpoint: { transactionId: '66'.repeat(32), index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }] };
+  const pid = txIdOf(k, prevT);
+  const signAs = (type, push1) => { const t = orderTx({ t: 'paint', x: 7, y: 7, c: 1 }, victim, { transactionId: pid, index: 0 });
+    const sig = hex(schnorr.sign(sighashOf({ ...t, inputs: [{ ...t.inputs[0], verboseData: { utxoEntry: victim.entry } }] }, 0, type), victim.priv)) + type.toString(16).padStart(2, '0');
+    t.inputs[0].signatureScript = (push1 ? '4c41' : '41') + sig; return t; };
+  for (const [type, push1, name] of [[0x81, false, 'ALL|ANYONECANPAY'], [0x01, true, 'ALL pushed by OpPushData1'], [0x82, true, 'NONE|ANYONECANPAY by OpPushData1']]) {
+    const t = signAs(type, push1);
+    const r = await viaFeed([{ transactionId: txIdOf(k, t), mergeIndex: 1, tx: t, prev0: prevT }]);
+    ok(r.senders && r.senders.length === 1 && r.senders[0] === victim.addr, 'an order signed ' + name + ' (valid on the chain) counts for its sender from a feed, with no mining proof needed');
+  }
 }
 
 // ---- a node: it says which block mined each lane transaction; the browser fetches that block and checks it

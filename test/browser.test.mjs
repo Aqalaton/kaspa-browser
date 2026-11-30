@@ -177,8 +177,12 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5', daaScore: '5', parentTimestamp: '1', parentSeqCommit: 'dd'.repeat(32),
     txs: [{ transactionId: 'aa'.repeat(32), mergeIndex: 1, tx }] }] });            // names no coin (no entry0): nothing to check the signature against
   const feed = createLaneFeedRpc({ kaspa: fakeKaspa, url: 'http://feed', subnetworkId: SUB, network: 'testnet-10', fetchImpl: async () => ({ ok: true, text: async () => body }) });
-  const r = await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) });
-  ok(laneSenderOf(r.chainBlockAcceptedTransactions[0].acceptedTransactions[0]) === null, 'a feed that labels an order with someone else\'s address, naming no coin to check, gets the order counted for nobody');
+  // its signature script is not one this page can check (and no coin is named), so the feed must prove it mined; it sends no proof, so it is not
+  // believed for that block (since 30 Nov 2026: before, the order was counted for nobody) and the page reads its node, which proves every lane
+  // transaction mined (src/lane/replay.js). Either way, nobody's label is taken.
+  let r = null, err = null; try { r = await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch (e) { err = e; }
+  ok(!r && err && !err.lie && /no mining proof/.test(err.message), 'a feed that labels an order with someone else\'s address, naming no coin and sending no mining proof, is not believed for that block (the page reads its node)');
+  ok(laneSenderOf(tx) === victim, '(control: the label it put on the input would have named the victim)');
 }
 
 // ---- the browser refuses exactly the orders every reader would ignore, so no fee is paid for an order that never counts
@@ -214,6 +218,16 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(/hex/.test(secretInOrder({ t: 'say', k: '22'.repeat(32) })) && /long unbroken/.test(secretInOrder({ t: 'say', k: Buffer.from(vec).toString('base64') })),
     'a private key in hex, or a phrase in base64, is shown');
   ok(secretInOrder({ t: 'msg', text: 'hunt bitter praise lift buyer' }) === null, 'five seed words are not enough to stop it (ordinary text uses them)');
+  // a 32-byte key in every common spelling: base64 is 43 characters and a "=" (which the run does not count), base64url 43, hex 64 (found by an
+  // outside review: the run used to be 44, and a key in base64 or base64url went through unshown)
+  let caught = 0; const N = 200;
+  for (let i = 0; i < N; i++) {
+    const key = Buffer.from(Array.from({ length: 32 }, () => Math.floor(Math.random() * 256)));
+    const b64 = key.toString('base64'), url = key.toString('base64url');
+    if (b64.length === 44 && url.length === 43 && secretInOrder({ t: 'say', k: b64 }) && secretInOrder({ t: 'say', text: 'mine: ' + url + ' ok' }) && /hex/.test(secretInOrder({ t: 'say', k: key.toString('hex') }))) caught++;
+  }
+  ok(caught === N, 'a 32-byte key in base64 (43 + "="), base64url (43) or hex (64) is shown, every time: ' + caught + ' of ' + N + ' random keys');
+  ok(secretInOrder({ t: 'say', k: 'A'.repeat(42) }) === null && secretInOrder({ t: 'say', k: 'A'.repeat(43) }) !== null, 'the run starts at 43 characters (42 is let through)');
   ok(sharedOrigin('aqalaton.github.io') && sharedOrigin('AQALATON.GITHUB.IO') && !sharedOrigin('abc.arweave.net') && !sharedOrigin('localhost'),
     'a copy served from github.io offers no saving; Arweave and local copies do');
   ok(sharedOrigin('arweave.net', '/V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w/canvas.kaspa') && !sharedOrigin('kaspabrowser.ar.io', '/canvas.kaspa')

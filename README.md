@@ -64,7 +64,9 @@ What this protects, and what it does not:
    their parent and their target must not be far easier than the second node's. The app sees its orders only after the first checks pass, and a
    failed check HALTS it: no more orders, nothing more signed, and on reload the feed that failed is skipped for an hour. A feed cannot relabel an
    order's sender: only senders the browser checked count. `src/lane/replay.js` keeps every order in the lane with the tick
-   it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
+   it landed on, and undoes reorganisations (a deeper one than the 4,000 blocks it remembers halts the app; a reload replays from the feeds and
+   archives). The app gets that list and replays it with its own rules, and replaying them the same way everywhere is the app's job: the box
+   leaves `Math.random`, `Date` and the transcendental `Math` functions in place.
 
    **Signing waits for a check that covers what the app shows.** Activity the chain does not show halts the app only after three checks in a
    row (a block can be seconds from reaching a node), so an app could run on added orders for about 30 s. Nothing is signed for it then: a
@@ -77,9 +79,12 @@ What this protects, and what it does not:
    (`public/reference-header.json`, written by `npm run build` from a node; its hash and proof of work are checked by the page): until the second
    node's tip is known, and always after, neither node nor both together can claim a difficulty easier than that header's, made generous
    (16 times in the header's first 30 days, 32 times up to 60: Kaspa's difficulty follows the hash rate), so a branch of their own must still
-   be mined at a real fraction of the chain's work (`src/chain/reference.js`). A build whose header is more than 60 days old reads no lanes: it
-   says "this version is too old to verify difficulty". Headers are checked one at a time, not as a chain, so that fraction is all a branch
-   costs, per header the page asks for; signing also waits while the verified chain tip has not moved for a minute.
+   be mined at a real fraction of the chain's work (`src/chain/reference.js`). Once the page has verified both nodes' tips it keeps the newest
+   difficulty it has seen (browser storage, per network) and uses that instead of the shipped header when newer, loosening no faster than an
+   ageing header would, so the 60 days run from your last visit, not from the build. A first visit with a build whose header is more than 60 days
+   old reads no lanes: it says "this version is too old to verify difficulty". Headers are checked one at a time, not as a chain, so that
+   fraction is all a branch costs, per header the page asks for; each node's tips must stay consistent (blue work never falls), and signing
+   waits while the verified chain tip has not moved for a minute.
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
    Kaspa path m/44'/111111'/0'/0/0, so the same words open the same wallet in Kaspium, Kasware or Kaspa NG (checked against rusty-kaspa's own
@@ -226,7 +231,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   (`src/chain/lanefeed.js` coinFromPrev). A re-signed copy fails, even one a miner mined. When the previous transaction is too old for the feed's
   node, and always when reading from a node (which cannot be asked for a transaction by id), the browser falls back to checking that the
   signatures were MINED: the mining block's header and the merkle path to the order's full hash (`src/chain/txproof.js`), at the chain's real
-  difficulty. There a miner who mines a real block holding a re-signed copy (never accepted) could still mislead.
+  difficulty. There a miner who mines a real block holding a re-signed copy (never accepted) could still mislead. Every other signature the
+  browser did not check itself (an input it cannot resolve, a garbled signature script) also needs that mining proof; a feed that sends none
+  is not believed for that block, and the page reads its node.
 - Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
   checked as a full light client would (difficulty and total work).
 
