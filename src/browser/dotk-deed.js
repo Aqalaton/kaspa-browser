@@ -1,3 +1,25 @@
+// The bytecode below is from the dotK SDK (github.com/supertypo/dotk-sdk), used under its MIT licence:
+//   MIT License
+//
+//   Copyright (c) 2026 s@dotk.name
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
 // GENERATED from the dotK SDK's testnet-10 deployment manifest (github.com/supertypo/dotk-sdk, MIT licence, src/generated/testnet-10/genesis.ts
 // at 42ee51248a544dc6fb8aec907787539aa2a1dfb1): the deed covenant's compiled bytecode, with the span its state is written over. Only the bytes: dotk.js checks that they hash to the
 // pinned template hash before it derives any address from them, so a changed byte refuses every .k name instead of deriving wrong addresses.
