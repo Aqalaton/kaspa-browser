@@ -252,7 +252,7 @@ export function showLogin(network = 'testnet-10') {
         if (!made.seen) { say('Show your 24 words and write them down first.', 'bad'); box.querySelector('.reveal').focus(); return; }
         quizView();
       };
-      show(head('Your secret phrase', 'These 24 words are your wallet. Write them down in order and keep them offline.', 'Step 1 of 3'),
+      show(head('Your secret phrase', 'These 24 words are your wallet. Write them down in order and keep them offline. Type them only into this panel, never into an app: an app can send what you type into it out in its orders.', 'Step 1 of 3'),
         h('p', { class: 'warn' }, 'Anyone with these words controls this wallet. Nobody, not even this browser, can get them back for you.'),
         box, h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' }, copyBtn, dlBtn), msg,
         h('button', { class: 'main', onclick: next }, 'I wrote them down'),
@@ -314,7 +314,7 @@ export function showLogin(network = 'testnet-10') {
         passwordView(wallet.privateKeyHex, wallet.address, () => importView('phrase'), 'Step 2 of 2', wallet.phrase);
       };
       phrase.input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); next(); } });
-      show(head('Open your wallet', 'Your words stay in this page: apps can only ask you to sign.', 'Step 1 of 2'), tabs('phrase'), phrase.el,
+      show(head('Open your wallet', 'Your words stay in this page: apps can only ask you to sign. Type them only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), tabs('phrase'), phrase.el,
         h('button', { class: 'main', onclick: next }, 'Next'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => chooseView() }, 'Back')));
     }
@@ -344,7 +344,7 @@ export function showLogin(network = 'testnet-10') {
         passwordView(cleanKey(key.input.value), address, () => keyView(), 'Step 2 of 2');
       };
       enter([key.input], next);
-      show(head('Open your wallet', 'Your key stays in this page: apps can only ask you to sign.', 'Step 1 of 2'), tabs('key'), keyEl,
+      show(head('Open your wallet', 'Your key stays in this page: apps can only ask you to sign. Type it only into this panel, over a dimmed page with its top bar dimmed too, never into an app.', 'Step 1 of 2'), tabs('key'), keyEl,
         h('button', { class: 'main', onclick: next }, 'Next'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => chooseView() }, 'Back')));
     }
