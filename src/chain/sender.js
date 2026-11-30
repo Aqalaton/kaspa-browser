@@ -137,7 +137,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   // outputs: [{address, amount}] to pay; the rest comes back to us as the last output
   // extra: coins that belong to other keys we are given (the relay address's published key): [{ entry, privateKeyHex }]. They are spent too, and come back as change.
   // When the biggest coin cannot pay (a wallet worn down to many small coins), the next biggest are spent with it, so posting never stalls on dust.
-  async function build(payments, payload, extra = []) {
+  async function build(payments, payload, extra = [], selfOnly = false) {
     const paid = payments.reduce((a, p) => a + p.amount, 0n);
     const own = [cur];
     let have = cur.amount + extra.reduce((a, x) => a + x.entry.amount, 0n);
@@ -151,15 +151,18 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     const change = have - paid - fee;
     if (change < 0n) throw new Error('not enough funds');
     const outs = [...payments, { address, amount: change }];
+    // an app's order pays nobody: its only output is the change back to this wallet, so the network fee is all it can cost (the browser signs
+    // such orders without showing them when the person allows it: src/browser/grant.js)
+    if (selfOnly && (outs.length !== 1 || outs[0].address !== address)) throw new Error('refused: an order must pay nobody but this wallet');
     const tx = makeTx(inputs, outs, payload);
     return { signed: kaspa.signTransaction(tx, [privateKey, ...extra.map(x => new kaspa.PrivateKey(x.privateKeyHex))], true), outs, fee };
   }
 
-  async function sendOnce(payments, payload, extra = []) {
+  async function sendOnce(payments, payload, extra = [], selfOnly = false) {
     const tb = performance.now();
     if (!cur) await refreshUtxos();
     if (!cur) throw new Error('no funds at ' + address);
-    const { signed, outs, fee } = await build(payments, payload, extra);
+    const { signed, outs, fee } = await build(payments, payload, extra, selfOnly);
     const t0 = performance.now(), buildMs = t0 - tb;
     let transactionId;
     try { ({ transactionId } = await rpc.submitTransaction({ transaction: signed })); }
@@ -183,7 +186,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     return enqueue(async () => {
       const waitMs = performance.now() - tq;
       const payload = encodeOrder(tag(order));
-      try { return { ...(await sendOnce([], payload)), waitMs }; }
+      try { return { ...(await sendOnce([], payload, [], true)), waitMs }; }
       catch (e) {
         const retried = String((e && e.message) || e).slice(0, 140);
         await new Promise(r => setTimeout(r, 1200));
@@ -191,7 +194,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
         // The node may have taken it although the reply was lost (a timeout): if the change it left is the coin we
         // now hold, it is on its way, and sending the order again would make it twice.
         if (e.txId && cur && cur.outpoint.transactionId === e.txId) return { txId: e.txId, ms: 0, fee: 0n, waitMs, retried };
-        return { ...(await sendOnce([], payload)), waitMs, retried };
+        return { ...(await sendOnce([], payload, [], true)), waitMs, retried };
       }
     });
   }

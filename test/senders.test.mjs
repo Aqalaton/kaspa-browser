@@ -183,5 +183,22 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     'real blocks: ' + txOk + ' of ' + txs + ' full hashes (versions ' + [...versions].join(', ') + ') and ' + rootOk + ' of ' + real.blocks.length + ' merkle roots come out as the node\'s');
 }
 
+// ---- an app's order pays nobody: the one output is the change back to the wallet, so what leaves it is the fee (src/browser/grant.js counts it)
+{
+  const { createSender, FEE_MAX } = await import('../src/chain/sender.js');
+  const KEY = '22'.repeat(32), me = new k.PrivateKey(KEY).toKeypair().toAddress(NET).toString(), spk = k.payToAddressScript(me);
+  const IN = 300_000_000n, submitted = [];
+  const rpc = { getFeeEstimate: async () => ({ estimate: { normalBuckets: [{ feerate: 1 }] } }),
+    getUtxosByAddresses: async () => ({ entries: [{ address: me, outpoint: { transactionId: '33'.repeat(32), index: 0 }, amount: IN, scriptPublicKey: spk, blockDaaScore: 1n }] }),
+    submitTransaction: async ({ transaction }) => { submitted.push(transaction); return { transactionId: String(transaction.id) }; } };
+  const s = createSender({ kaspa: k, rpc, privateKeyHex: KEY, network: NET, lane: SUB });
+  await s.refreshFeerate(); await s.refreshUtxos();
+  const r = await s.sendOrder({ t: 'paint', x: 1, y: 2, c: 3 });
+  const tx = submitted[0], outs = tx.outputs, out = outs[0];
+  const toMe = outs.length === 1 && String(out.scriptPublicKey.script) === String(spk.script);
+  ok(toMe && IN - BigInt(out.value) === r.fee && r.fee > 0n && r.fee <= FEE_MAX && tx.subnetworkId === SUB,
+    'a signed order has one output, the change to the wallet itself: it costs only its fee (' + Number(r.fee) / 1e8 + ' KAS, at most ' + Number(FEE_MAX) / 1e8 + '), in the app\'s lane');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');
 process.exit(fails ? 1 : 0);

@@ -14,6 +14,7 @@ import { KB, orderRefusal, secretInOrder, pageMarkup } from './protocol.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
+import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText } from './grant.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -45,10 +46,8 @@ function bar() {
 }
 
 let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
-const allowed = new Set();            // `${name}:${kind}`: order kinds the person said not to ask about again, until the tab closes
+const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
-const autoSent = new Map();           // name -> times of orders signed without asking: at most AUTO_PER_MIN a minute and AUTO_PER_TAB a tab, then it asks again
-const AUTO_PER_MIN = 10, AUTO_PER_TAB = 200;
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
 const badFeeds = () => { try { const v = JSON.parse(localStorage.getItem(BAD_FEEDS)) || {}; return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 const skipFeed = url => { const v = badFeeds(); v[url] = Date.now() + BAD_FEED_MS; try { localStorage.setItem(BAD_FEEDS, JSON.stringify(v)); } catch { /* off */ } };
@@ -178,16 +177,18 @@ window.addEventListener('message', async e => {
     if (!live()) return;
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     const order = JSON.parse(JSON.stringify(m.order));            // exactly what is shown is what is signed
-    const times = (autoSent.get(name) || []).filter(t => Date.now() - t < 60000), total = autoSent.get(name + ':n') || 0;
-    // "don't ask again" never covers an order that looks like it carries a secret (protocol.js secretInOrder): that one is shown, saying why
-    const secret = allowed.has(name + ':' + order.t) ? secretInOrder(order) : null;
-    const auto = allowed.has(name + ':' + order.t) && !secret && times.length < AUTO_PER_MIN && total < AUTO_PER_TAB;
-    if (!auto) {
+    // "don't ask again" is a grant with limits (grant.js); it never covers an order that looks like it carries a secret (protocol.js
+    // secretInOrder). Either way the order is shown, saying why.
+    const g = grants.get(name), covered = grantCovers(g, order.t);
+    const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? grantRefusal(g, Date.now()) : null;
+    let hold = null;
+    if (!covered || secret || limit) {
       confirming = true;
-      let ok = false; try { ok = await confirmOrder(name, rec, order, secret); } finally { confirming = false; }
+      let ok = false; try { ok = await confirmOrder(name, rec, order, secret, limit); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
-    } else { times.push(Date.now()); autoSent.set(name, times); autoSent.set(name + ':n', total + 1); }
-    if (!live() || !host || host.halted) { reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
+    } else hold = grantTake(g, Date.now());                         // its fee is held from the budget until the real fee is known
+    const settle = (fee, err) => { if (hold) { grantSettle(g, hold, fee, { submitted: !!(err && err.txId) }); hold = null; } };
+    if (!live() || !host || host.halted) { settle(null); reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
     if (!granted.has(name + ':me')) { granted.add(name + ':me'); tellMe(name, post); }   // its order is signed by this address, which is public
     // orders go out one at a time, each checked again right before it is signed: an order waiting behind others is never signed after a halt
     const go = sendLine.then(async () => {
@@ -195,8 +196,8 @@ window.addEventListener('message', async e => {
       return (await senderFor(rec)).sendOrder(order);
     });
     sendLine = go.catch(() => {});
-    try { const r = await go; reply({ ok: true, txId: r.txId }); }
-    catch (err) { reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
+    try { const r = await go; settle(r.fee); reply({ ok: true, txId: r.txId }); }
+    catch (err) { settle(null, err); reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
   } else if (m.type === 'store.load' || m.type === 'store.save') {
     // ---- `store`: what the app keeps between visits, kept by the browser per app and per address
     if (!hasCap(rec, 'store') || !S.me) return;
@@ -306,7 +307,7 @@ function confirmKasia(name, r) {
     d.showModal();
   });
 }
-function confirmOrder(name, rec, order, secret = null) {
+function confirmOrder(name, rec, order, secret = null, limit = null) {
   return new Promise(resolve => {
     const d = $('confirm');
     $('c-app').textContent = name + NAME_END;
@@ -316,12 +317,17 @@ function confirmOrder(name, rec, order, secret = null) {
     $('c-again').checked = false;
     $('c-secret').textContent = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : '';
     $('c-secret').hidden = !secret;
+    $('c-limit').textContent = limit ? 'Shown although you said not to ask again: ' + limit + '. Tick the box again to allow more.' : '';
+    $('c-limit').hidden = !limit;
+    $('c-limits').textContent = grantText();
     // the person decides looking at this dialog, not the bar: say here when the lane rests on one node's word (no second node, or none yet)
     $('c-xcheck').textContent = witness ? '' : "Not cross-checked: this app's lane is checked against one node only (" + (witness === false ? 'no second node was found' : 'the second node is still being looked for') + '). A node showing a chain of its own could show you a false state of the app.';
     $('c-xcheck').hidden = !!witness;
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
-    const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allowed.add(name + ':' + order.t); resolve(ok); };
+    // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
+    const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now())) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
+    const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allow(); resolve(ok); };
     $('c-ok').onclick = () => done(true); $('c-no').onclick = () => done(false);
     d.onclose = () => resolve(false);
     d.showModal();

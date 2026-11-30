@@ -228,5 +228,40 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'a copy opened by path at a gateway moves to its own subdomain, keeping the address; one already there, GitHub Pages and local copies stay');
 }
 
+// ---- "don't ask again" is a grant with limits: time, a fee budget counted from real fees, per minute, per tab (grant.js)
+{
+  const G = await import('../src/browser/grant.js');
+  const { FEE_MAX } = await import('../src/chain/sender.js');
+  const T0 = 1_000_000, FEE = 250_000n;                              // a lane order's fee is about 0.0025 test KAS
+  const send = (g, now, fee = FEE) => { const why = G.grantRefusal(g, now); if (why) return why; G.grantSettle(g, G.grantTake(g, now), fee); return null; };
+  const g = G.newGrant('paint', T0);
+  ok(G.grantCovers(g, 'paint') && !G.grantCovers(g, 'say') && !G.grantCovers(undefined, 'paint'), 'a grant covers the kind that was ticked, and no other');
+  ok(G.grantRefusal(g, T0) === null && G.grantRefusal(g, T0 + G.GRANT_MS - 1) === null && /minutes you allowed are over/.test(G.grantRefusal(g, T0 + G.GRANT_MS)),
+    'it holds for ' + G.GRANT_MS / 60000 + ' minutes, then the next order is shown with the reason');
+  const quick = G.newGrant('paint', T0); let i = 0, why = null;
+  while (!(why = send(quick, T0 + i))) i++;
+  ok(i === G.GRANT_PER_MIN && /in a minute/.test(why) && send(quick, T0 + 60001) === null, 'at most ' + G.GRANT_PER_MIN + ' unseen orders a minute; the next minute it goes on');
+  const many = G.newGrant('paint', T0); i = 0;
+  while (!(why = send(many, T0 + i * 7000, 100_000n))) i++;
+  ok(i === G.GRANT_PER_TAB && /200 orders/.test(why), 'at most ' + G.GRANT_PER_TAB + ' unseen orders in all (cheap ones: at about 0.0025 each the fee budget ends it first)');
+  const dear = G.newGrant('paint', T0); i = 0;
+  while (!(why = send(dear, T0 + i * 7000, FEE_MAX))) i++;
+  ok(i === 10 && /network fees/.test(why) && dear.spent === G.GRANT_FEE_SOMPI, 'the fee budget: orders that each pay the most a fee can be (0.05) stop at 10, exactly 0.5 test KAS, never past it');
+  const held = G.newGrant('paint', T0), holds = [];
+  for (let k = 0; k < 10; k++) holds.push(G.grantTake(held, T0 + k * 7000));
+  ok(/network fees/.test(G.grantRefusal(held, T0 + 70000)) && held.spent === 0n, 'orders still on their way hold the most they could pay, so a burst cannot outrun the budget');
+  for (const h of holds) G.grantSettle(held, h, FEE);
+  ok(held.held === 0n && held.spent === 10n * FEE && G.grantRefusal(held, T0 + 70000) === null, 'once their real fees are known, only those count');
+  const lost = G.newGrant('paint', T0);
+  G.grantSettle(lost, G.grantTake(lost, T0), 0n);                     // the sender found it mined after a lost reply, and reports fee 0
+  G.grantSettle(lost, G.grantTake(lost, T0), null, { submitted: true }); // failed after it was submitted: it may have been mined
+  G.grantSettle(lost, G.grantTake(lost, T0), null);                    // failed before anything went out
+  ok(lost.spent === 2n * FEE_MAX && lost.held === 0n, 'a fee that cannot be seen counts as the most it could be; a send that never went out counts nothing');
+  ok(/30 minutes, up to 0\.5 test KAS of network fees, 10 orders a minute and 200 in all/.test(G.grantText()), 'the checkbox states the limits: ' + G.grantText());
+  const fs = await import('node:fs');
+  const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  ok(page.includes(G.grantText()), 'the page\'s own text (before the script fills it in) states the same limits');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

@@ -80,8 +80,19 @@ An app's record lists the abilities it may ask for (`caps`); an app cannot ask f
 all of them. An app learns the person's address only after they log in for it, allow it, or approve one of its orders.
 
 **Orders are public.** An app has no network, but anything the person signs for it goes into its lane, where anyone can read it; an app could
-write what it has seen into an order. So every order is shown as it will be signed, an app holding an ability never gets "don't ask again", and
-other apps' orders allowed without asking are capped (10 a minute, 200 a tab).
+write what it has seen into an order. So every order is shown as it will be signed, and an app holding an ability never gets "don't ask again".
+
+**"Don't ask again" is a grant with limits** (`src/browser/grant.js`; the idea is Warda Protocol's
+allowances: a budget, a rate, allowed payees and an expiry, enforced so that a spend outside them cannot happen). Ticking it for an app's
+order kind lets that app's orders be signed unseen only:
+- for **30 minutes** (then the next order is shown again);
+- up to **0.5 test KAS of network fees** in all, counted from the fee each order actually paid; an order is let through only if even the
+  highest fee it could pay (0.05) still fits, and orders on their way hold that much until their fee is known;
+- **10 orders a minute and 200 in all**;
+- **paying nobody**: an order goes only into the app's own lane, and its one output is the change back to the wallet (`src/chain/sender.js`
+  refuses anything else), so the fee is all it costs.
+
+When a limit is reached, the next order is shown, saying which limit. Before this, the worst case was 10 KAS of fees signed unseen in one tab.
 
 - **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
   browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
