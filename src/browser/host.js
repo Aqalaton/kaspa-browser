@@ -76,8 +76,9 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
   // verified tip's is refused (a block anyone could mine). The hardest of both nodes' verified tips, refreshed every minute: a first node showing a
   // branch of its own could otherwise set an easy reference. So the page waits up to WITNESS_WAIT_MS for the second node before taking one, and
-  // does not start the lane without one (an order from outside the lane could not be judged). Until the second node's tip is known, the build's
-  // reference header (`reference.floor`) bounds the first node's: it cannot set a reference easier than that (src/chain/reference.js says how generous).
+  // does not start the lane without one (an order from outside the lane could not be judged). The build's reference header (`reference.floor`) bounds
+  // the reference ALWAYS: neither node alone nor both together (both come from one public list) can set one easier than that (src/chain/reference.js
+  // says how generous).
   let refTarget = null;
   const floor = reference && reference.floor !== undefined ? reference.floor : null;
   const wit = () => (typeof witness === 'function' ? witness() : witness);

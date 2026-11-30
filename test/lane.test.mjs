@@ -79,9 +79,16 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     'the floor grows more generous with the header\'s age: x16, doubled every 30 days (a clock before the header counts as no age)');
   ok(referenceTarget({ node: 9000n, floor: 4000n }) === 4000n && referenceTarget({ node: 3000n, floor: 4000n }) === 3000n,
     'one node alone: an easy tip cannot set a reference easier than the floor; a harder one is taken as it is');
-  ok(referenceTarget({ node: 9000n, witness: 8000n, floor: 4000n }) === 8000n && referenceTarget({ node: 2000n, witness: 8000n, floor: 4000n }) === 2000n && referenceTarget({ witness: 8000n, floor: 4000n }) === 8000n,
-    'with the second node\'s tip known the floor is not used (the harder of both tips): an honest fall in difficulty never blocks the page then');
+  ok(referenceTarget({ node: 9000n, witness: 8000n, floor: 4000n }) === 4000n && referenceTarget({ witness: 8000n, floor: 4000n }) === 4000n,
+    'two nodes (both from one public list, perhaps both the attacker\'s) showing easy tips cannot set a reference easier than the floor either');
+  ok(referenceTarget({ node: 2000n, witness: 3000n, floor: 4000n }) === 2000n && referenceTarget({ node: 3000n, witness: 2500n, floor: 4000n }) === 2500n && referenceTarget({ node: 9000n, witness: 8000n }) === 8000n,
+    '...the harder of both tips is taken when it is harder than the floor (and without a floor, as before)');
   ok(referenceTarget({ floor: 4000n }) === null, 'no tip known: no reference yet (nothing is judged)');
+  const { checkReferenceOf } = await import('../src/chain/lanefeed.js');
+  ok(checkReferenceOf({ refTargets: [16000n, 16000n, 16000n], floor: 4000n }) === 4000n && checkReferenceOf({ refTargets: [16000n, 16000n, 16000n] }) === 16000n
+    && checkReferenceOf({ refTargets: [1000n, 1000n, 1000n], floor: 4000n }) === 1000n && checkReferenceOf({ ownTargets: [9000n, 9000n, 9000n, 9000n, 9000n], floor: 4000n }) === 4000n
+    && checkReferenceOf({ floor: 4000n }) === 4000n && checkReferenceOf({}) === null,
+    'the lane check: a second node\'s easy targets no longer lift the reference above the floor (before, three of them did); harder ones are kept');
 
   // the lane check refuses a node's header that is far easier than the floor, before any proof of its own; with a generous floor it does not
   const Z = '00'.repeat(32);
