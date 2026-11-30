@@ -65,7 +65,7 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
 
 // ---- the build's reference header (src/chain/reference.js): a floor on the difficulty one node alone can claim
 {
-  const { floorTarget, referenceTarget, checkReference, loadReference, FLOOR_DRIFT, FLOOR_DOUBLING_MS } = await import('../src/chain/reference.js');
+  const { floorTarget, referenceTarget, checkReference, loadReference, FLOOR_DRIFT, FLOOR_DOUBLING_MS, FLOOR_MAX_AGE_MS } = await import('../src/chain/reference.js');
   const { createLaneCheck } = await import('../src/chain/lanefeed.js');
   const ref = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/reference-header.json'), 'utf8'));
   const when = Number(ref.header.timestamp);
@@ -75,8 +75,10 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(/does not hash/.test(throws(() => checkReference(k, bent, 'testnet-10'))), 'a reference header with an easier target written in does not hash to its block');
   ok(/not testnet-11/.test(throws(() => checkReference(k, ref, 'testnet-11'))), 'a reference header of another network is refused');
   ok(/could not be read/.test(await loadReference(k, 'testnet-10', { fetchImpl: async () => { throw new Error('404'); } }).catch(e => e.message)), 'without its reference header the page does not start a lane (fails closed)');
-  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, 2 * FLOOR_DOUBLING_MS) === 64000n && floorTarget(1000n, 5000, 0) === 16000n,
-    'the floor grows more generous with the header\'s age: x16, doubled every 30 days (a clock before the header counts as no age)');
+  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, FLOOR_DOUBLING_MS) === 32000n && floorTarget(1000n, 0, FLOOR_MAX_AGE_MS) === 32000n && floorTarget(1000n, 5000, 0) === 16000n,
+    'the floor: x16 in the header\'s first 30 days, x32 up to 60 days, and no more generous than that (a clock before the header counts as no age)');
+  ok(/too old to verify difficulty/.test(throws(() => floorTarget(1000n, 0, FLOOR_MAX_AGE_MS + 1))) && /too old to verify difficulty/.test(throws(() => checkReference(k, ref, 'testnet-10', when + FLOOR_MAX_AGE_MS + 1))),
+    'a reference header more than 60 days old is refused: "this version is too old to verify difficulty" (before: the floor halved every month, 1/4096 after six)');
   ok(referenceTarget({ node: 9000n, floor: 4000n }) === 4000n && referenceTarget({ node: 3000n, floor: 4000n }) === 3000n,
     'one node alone: an easy tip cannot set a reference easier than the floor; a harder one is taken as it is');
   ok(referenceTarget({ node: 9000n, witness: 8000n, floor: 4000n }) === 4000n && referenceTarget({ witness: 8000n, floor: 4000n }) === 4000n,
@@ -85,18 +87,18 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     '...the harder of both tips is taken when it is harder than the floor (and without a floor, as before)');
   ok(referenceTarget({ floor: 4000n }) === null, 'no tip known: no reference yet (nothing is judged)');
   const { checkReferenceOf } = await import('../src/chain/lanefeed.js');
-  ok(checkReferenceOf({ refTargets: [16000n, 16000n, 16000n], floor: 4000n }) === 4000n && checkReferenceOf({ refTargets: [16000n, 16000n, 16000n] }) === 16000n
-    && checkReferenceOf({ refTargets: [1000n, 1000n, 1000n], floor: 4000n }) === 1000n && checkReferenceOf({ ownTargets: [9000n, 9000n, 9000n, 9000n, 9000n], floor: 4000n }) === 4000n
+  ok(checkReferenceOf({ witness: 16000n, floor: 4000n }) === 4000n && checkReferenceOf({ witness: 16000n }) === 16000n
+    && checkReferenceOf({ witness: 1000n, node: 3000n, floor: 4000n }) === 1000n && checkReferenceOf({ node: 9000n, floor: 4000n }) === 4000n
     && checkReferenceOf({ floor: 4000n }) === 4000n && checkReferenceOf({}) === null,
-    'the lane check: a second node\'s easy targets no longer lift the reference above the floor (before, three of them did); harder ones are kept');
+    'the lane check uses the same reference as mining blocks (the harder of the two latest verified tips, never easier than the floor; the floor alone before any tip)');
 
   // the lane check refuses a node's header that is far easier than the floor, before any proof of its own; with a generous floor it does not
   const Z = '00'.repeat(32);
-  const mineHdr = (parent, bits = 0x207fffff) => {
+  const mineHdr = (parent, bits = 0x207fffff, daa = 5000n) => {
     for (let nonce = 0n; nonce < 5000n; nonce++) {
-      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits, nonce, daaScore: 5000n, blueWork: '00', blueScore: 5000n, pruningPoint: Z };
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits, nonce, daaScore: daa, blueWork: '00', blueScore: daa, pruningPoint: Z };
       const H = new k.Header(f), pow = new k.PoW(H), [work] = pow.checkWork(nonce);
-      if (work) return { hash: H.finalize(), target: pow.target, header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: '5000', blueScore: '5000' } };
+      if (work) return { hash: H.finalize(), target: pow.target, header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
     }
     throw new Error('could not mine a test header');
   };
@@ -132,6 +134,23 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     const lc3 = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, latest: () => null, floor: null, verifyProof: () => ({ active: false }) });
     await lc3.check();
     ok(lc3.stats.covered && lc3.stats.covered.tip === null, 'a quiet lane the chain shows quiet is vouched for as quiet');
+    // a chain that stands still (the same verified tip for longer than STALL_MS) vouches for nothing: nodes showing a branch of their own must keep mining it
+    const { STALL_MS } = await import('../src/chain/lanefeed.js');
+    const realNow = Date.now; let clock = realNow();
+    Date.now = () => clock;
+    try {
+      const later = mineHdr(parent.hash, 0x207fffff, 5100n);           // the node's next tip, at a higher DAA score
+      let head = tip;
+      const moving = { ...node, getSink: async () => ({ sink: head.hash }),
+        getBlock: async ({ hash }) => ({ block: hash === head.hash ? { header: head.header, verboseData: { selectedParentHash: parent.hash } } : { header: parent.header, verboseData: {} } }) };
+      const lc4 = createLaneCheck({ kaspa: k, rpc: moving, laneKey, current: () => null, latest: () => null, floor: null, verifyProof: () => ({ active: false }) });
+      await lc4.check();
+      const fresh = !!lc4.stats.covered && !lc4.stats.stalled;
+      clock += STALL_MS + 1000; await lc4.check();
+      ok(fresh && lc4.stats.stalled && lc4.stats.covered === null, 'a verified tip that has not moved for ' + STALL_MS / 1000 + ' s: the chain counts as stalled and nothing is vouched for (signing waits)');
+      head = later; clock += 10000; await lc4.check();
+      ok(!lc4.stats.stalled && !!lc4.stats.covered, '...and once the verified tip moves on, it is vouched for again');
+    } finally { Date.now = realNow; }
   }
 }
 

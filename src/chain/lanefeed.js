@@ -19,6 +19,7 @@
 import { checkInput } from './sigcheck.js';
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { minedProblem } from './txproof.js';
+import { referenceTarget } from './reference.js';
 const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
 
 /** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
@@ -199,15 +200,15 @@ export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
  * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
  */
-const median = l => [...l].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))[l.length >> 1];
+/** Signing waits while the newest verified chain tip has not moved (its DAA score) for this long: a chain that stands still is not the live one. */
+export const STALL_MS = 60000;
 /**
- * The lane check's reference target: the median of the second node's verified targets (three or more), else of the node's own (five or more), and
- * never easier than the build's `floor`, with or without a second node. Null while nothing is known.
+ * The lane check's reference target: THE REFERENCE of src/chain/reference.js (the harder of the two nodes' latest verified chain tips, never easier
+ * than the build's `floor`), and the floor alone while no tip is verified yet. Null without either.
  */
-export function checkReferenceOf({ refTargets = [], ownTargets = [], floor = null }) {
-  let ref = refTargets.length >= 3 ? median(refTargets) : ownTargets.length >= 5 ? median(ownTargets) : null;
-  if (floor !== null && (ref === null || floor < ref)) ref = floor;
-  return ref;
+export function checkReferenceOf({ node = null, witness = null, floor = null }) {
+  const ref = referenceTarget({ node, witness, floor });
+  return ref === null ? floor : ref;
 }
 // `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), applied always, with or without a second node.
 export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
@@ -221,13 +222,14 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
   let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
-  // Targets (difficulty) seen on verified headers: from the second node's own tip when there is one, else from the node's. A header whose target is
-  // more than EASY_FACTOR times easier than their median is refused: a branch mined at an easy target of its own. The build's floor bounds that
-  // reference ALWAYS (src/chain/reference.js): both nodes come from one public list and could both be an attacker's, so neither alone nor the two
-  // together may set a reference easier than the floor (and the floor alone judges the first headers).
-  const refTargets = [], ownTargets = [];
-  const tooEasy = t => { const ref = checkReferenceOf({ refTargets, ownTargets, floor }); return ref !== null && t > ref * EASY_FACTOR; };
-  const keepTarget = (l, t) => { l.push(t); if (l.length > 50) l.shift(); };
+  // The targets (difficulty) of the two nodes' latest verified chain tips. A header whose target is more than EASY_FACTOR times easier than the
+  // reference (the harder of the two, never easier than the build's floor: src/chain/reference.js) is refused: a branch mined at an easy target of
+  // its own. Both nodes come from one public list and could both be an attacker's, so neither alone nor the two together may set a reference easier
+  // than the floor (and the floor alone judges the first headers). The same rule judges mining blocks (host.js).
+  const tipTargets = { node: null, witness: null };
+  const tooEasy = t => { const ref = checkReferenceOf({ ...tipTargets, floor }); return ref !== null && t > ref * EASY_FACTOR; };
+  // The newest verified tip's DAA score and when (by this page's clock) it last grew: signing waits while it has stood still for STALL_MS.
+  let moved = { daa: null, at: 0 };
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
   let pruned = { at: 0, daa: null };
   // the node's own tip DAA (unverified: used only before this page has verified a tip, to decide whether a block has had time to settle)
@@ -260,8 +262,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
       if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
-      keepTarget(node === rpc ? ownTargets : refTargets, hv.target);
-      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
     // Not on the chain: no node could prove the block (none has it, or none has it on its chain), though it is old enough to have settled everywhere
@@ -311,7 +312,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
         if (r.bad) return fail('the chain tip ' + sink.slice(0, 12) + ' did not check: ' + r.bad, 'node');
         if (!r.gone) {
           const e = r.end;
-          sinkDaa = r.daa;
+          sinkDaa = r.daa; tipTargets.node = r.target;
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
           // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
@@ -344,6 +345,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           if (r.bad) return fail('the second node\'s chain tip did not check: ' + r.bad, 'nodes');
           if (!r.gone) {
             if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
+            tipTargets.witness = r.target;
             hiddenW = r.end.active && (!mine || r.end.blueScore > BigInt(mine.blue)) ? hiddenW + 1 : 0;
             if (hiddenW >= HIDE_CHECKS) return fail('a second node shows the lane moved at blue score ' + r.end.blueScore + ', which this page was never shown', 'nodes');
             if (sinkDaa !== null) {
@@ -377,9 +379,15 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       // 5. nothing proven this round
       if (proved) { stats.proofs++; unchecked = 0; } else unchecked++;
       if (unchecked >= UNCHECKED_MAX) return fail('no node has given a proof that could be checked for ' + UNCHECKED_MAX + ' checks: the lane cannot be checked', 'node');
-      // 6. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
-      //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one)
-      if (proved && cover && !extra && !offAt && !offChain) stats.covered = cover;
+      // 6. a chain that stands still: the newest verified tip's DAA score has not grown for STALL_MS. Nothing else makes the tip move: nodes showing
+      //    a branch of their own could otherwise mine its couple of headers once and show it for good. Honest testnet-10 and mainnet make ten blocks
+      //    a second. Not a halt (a node's hiccup), only no signing meanwhile (stats.stalled).
+      const now = Date.now();
+      if (tipDaa !== null && (moved.daa === null || tipDaa > moved.daa)) moved = { daa: tipDaa, at: now };
+      stats.stalled = moved.daa !== null && now - moved.at > STALL_MS;
+      // 7. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
+      //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
+      if (proved && cover && !extra && !offAt && !offChain && !stats.stalled) stats.covered = cover;
       return true;
     } finally { busy = false; stats.rounds++; }
   }
