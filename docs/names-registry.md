@@ -1,4 +1,4 @@
-# The `.kaspa` name registry (draft, 29 Nov 2026; commit-reveal 30 Nov)
+# The `.kaspa` name registry (draft, 29 Nov 2026; commit-reveal and paid commits 30 Nov)
 
 How names that the Kaspa browser opens (`canvas.kaspa`) are registered, kept and moderated. Today the browser reads a fixed list
 (`public/names.json`). This registry replaces it: it is itself an app in a Kaspa lane, so anybody can register and publish, and every browser
@@ -36,11 +36,14 @@ so nobody (the project included) can take or edit someone else's name; the proje
 A registration that names the name in the open can be copied: someone who sees it on its way (or in the lane) sends the same registration
 from their own address with a higher fee, and theirs may land first. So registering takes two orders:
 
-1. **Commit.** `commit { c }`, where `c = SHA-256(JSON ["kaspa-name", name, owner, salt])`: the name, the address that will own it, and a
-   salt of 32 random bytes (hex) that only the registrant knows. The commit shows nothing of the name (the salt stops anyone trying every
-   short name against it) and costs only the network fee. The commit's place in the lane (tick, then position) is its time.
+1. **Commit.** `commit { c, len }`, where `c = SHA-256(JSON ["kaspa-name", name, owner, salt])`: the name, the address that will own it, and a
+   salt of 32 random bytes (hex) that only the registrant knows, and `len`, the name's price class (`3`, `4` or `5+` characters). The commit
+   shows nothing of the name but its price class (the salt stops anyone trying every short name against it). **It pays one year's price for
+   its class to the treasury**, in the same transaction (section 2b says why). The commit's place in the lane (tick, then position) is its time.
+   Who sent the commit does not matter: only the hash does.
 2. **Reveal.** `register { name, years, salt }`, sent by the owner, between `MIN_AGE` (10 minutes) and `REVEAL_WINDOW` (24 hours) after the
-   commit, paying the price. It counts only if a commit by the same sender hashes to it, and the name is free.
+   commit. It counts only if some commit hashes to the name, **the reveal's sender** and the salt, with the name's price class, and the name
+   is free. The commit's payment counts as the first year; a reveal for more years pays the rest.
 
 **The first valid commit wins.** When two valid reveals claim the same name, the one whose commit is earlier gets it, as long as it is revealed
 before the name **settles**, `MIN_AGE` after the first valid reveal for it. After that the name is registered and a later reveal for it
@@ -52,13 +55,50 @@ Why this stops front-running:
   `MIN_AGE`, by which time the name has settled.
 - The owner is inside the hash: copying someone's reveal (name and salt) from another address matches no commit.
 
-**Timeouts.** A commit not revealed within `REVEAL_WINDOW` expires and counts for nothing: commit again. Each address may hold at most 20
-unexpired commits, so readers keep little. The browser does both steps for the person: it makes the salt, keeps it with the wallet (encrypted
-when the wallet is saved), shows the time left, and reveals by itself after `MIN_AGE` while the page is open, or on the next visit within the
-window. A lost salt costs only the commit's network fee.
+**Timeouts.** A commit not revealed within `REVEAL_WINDOW` expires and counts for nothing, and **its payment is not returned** (the rules
+cannot send money back; they can only count it). Committing again pays again. A commit that is revealed in time but loses to an earlier
+commit for the same name is credited to its revealer: that address's next commit of the same class within a year needs no payment. The
+browser does both steps for the person: it makes the salt, keeps it with the wallet (encrypted when the wallet is saved), shows the time
+left, and reveals by itself after `MIN_AGE` while the page is open, or on the next visit within the window. A lost salt, or a reveal missed
+for a day, costs the year's price paid with the commit: the browser says so before the commit is signed.
 
 What it does not stop: someone who learned the name elsewhere (it was announced) and committed first, which is simply first come; and anyone
 who can keep a reveal out of the chain for longer than the window, which is censorship, not front-running.
+
+## 2b. Why a commit pays: rolling commits
+
+With free commits (only the network fee), an attacker could commit, from many addresses, to every name in a dictionary, commit again to each
+before the last commit expires, and reveal only when somebody else reveals one of those names: its commit is older, so it wins. The earliest
+commit, not the first registration, would decide every name in the dictionary, for a network fee a day per name.
+
+A commit that pays a year's price, and is lost when it expires, sets that cost where it should be: holding a commit for one name for a year
+costs 365 years of that name's price, while registering the name outright costs one. Rolling commits never pays better than registering,
+which anyone may do in the open. What remains:
+
+- An attacker may still pay to hold commits for a few names it expects someone to want soon (a name announced, or a project's own word).
+  Each day costs it a year's price per name; that is first come, at a price, not front-running.
+- `len` shows a name's price class. Most names are in `5+`, so it says little, but a commit for a three-letter name is visible as such.
+- A day's delay of a reveal (censorship) still lets an older commit win, as before.
+- The prices of section 2 are what make this work: if `BASE` is tiny, so is the cost of rolling commits.
+
+## 2c. Senders the browser could not prove
+
+The browser proves an order's sender by the coin its first input spends. When that coin is not an output of an earlier order in the lane, the
+browser needs the transaction that made it; when a feed or node does not send that transaction, the sender rests on a weaker test (paper,
+section 6.2), and a miner of one block can make browsers reading its own feed credit the order to another key. The one feed that exists does
+not send those transactions yet, so today this weaker test is the live path. A wallet's first order in a lane is the usual case, and in the
+registry that is usually a commit. The rules are drafted so that a misattributed order cannot take a name:
+
+- **Commit:** its sender is ignored (only the hash and the payment count, and the payment is in the transaction's outputs, which its id
+  covers). A commit credited to the wrong key changes nothing.
+- **Reveal:** its sender is the owner inside the hash. The browser pays each reveal from the change of its own commit, a coin made by an
+  order in the lane, so its sender is proven the strong way. A reveal paid from a coin outside the lane counts only if the browser proved its
+  sender from the coin's own transaction; the runtime must therefore tell the rules how each sender was proven (not built).
+- **Owner-only orders** (`publish`, `withdraw`, `transfer`, `renew` by the owner): credited to another key, they fail, since that key owns
+  nothing. As seen through the attacker's feed, the owner's order is lost, not taken.
+
+Under the first draft (a reveal had to come from the commit's sender), a misattributed commit was a stolen name as seen through that feed: the
+owner's own reveal matched no commit of theirs, and the attacker could then register the name itself.
 
 ## 3. Where the fees go
 
@@ -106,8 +146,8 @@ key then does not force a change of address, and one stolen key cannot take the 
 
 | Order | Fields | Counts if |
 |---|---|---|
-| `commit` | `c` (32-byte hash, hex) | always (at most 20 unexpired per sender); expires after `REVEAL_WINDOW` |
-| `register` | `name`, `years`, `salt` | a commit by the same sender hashes to `name`, the sender and `salt`, made `MIN_AGE` to `REVEAL_WINDOW` before; the name is free (or in its owner's grace period), allowed, not reserved, and no earlier commit for it is revealed before it settles (section 2a); the transaction pays the price for `years` to the treasury |
+| `commit` | `c` (32-byte hash, hex), `len` (`3`, `4`, `5+`) | the transaction pays one year's price for `len` to the treasury (or the sender holds a credit, section 2a); expires after `REVEAL_WINDOW`, its payment kept; the sender is otherwise ignored |
+| `register` | `name`, `years`, `salt` | a commit hashes to `name`, the reveal's sender and `salt`, with `name`'s price class, made `MIN_AGE` to `REVEAL_WINDOW` before; the reveal's sender is proven the strong way (section 2c); the name is free (or in its owner's grace period), allowed, not reserved, and no earlier commit for it is revealed before it settles (section 2a); the transaction pays the price for the years beyond the first to the treasury |
 | `renew` | `name`, `years` | sent by the owner, or anyone in the open (renewing for someone else is allowed); pays the price |
 | `publish` | `name`, `arweave`, `sha256`, `caps`, `network`, `lane?` | sent by the owner of an unexpired name |
 | `withdraw` | `name`, `version` | sent by the owner |
@@ -137,6 +177,12 @@ apps can then charge fees the same way.
 - The browser reads the registry's lane like any app's: a lane feed checked with lane proofs, or a node.
 - Until the registry has snapshots, the browser starts from a recent signed list of names and reads the lane from there.
 - The fixed list (`public/names.json`) stays as a fallback, labelled as such.
+- **Quiet spells.** A lane proof covers a lane's history back to its last quiet spell of more than Kaspa's finality depth (about twelve hours).
+  A registry can be quiet that long, and a feed that leaves out a stretch of its history before such a spell is not caught once nodes no longer
+  keep those blocks (about thirty hours): a registration, transfer or new version in that stretch could be erased, as seen through that feed,
+  undetected. The registry is meant to be the root from which every name's code hash is read, so this matters more here than in any other app.
+  Checked snapshots, or a periodic order that keeps the lane from going quiet (so its history stays one stretch), are needed before the
+  registry replaces the fixed list. Neither is built.
 
 ## 9. Before mainnet
 
