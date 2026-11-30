@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node -e \"require('fs').copyFileSync('dist/index.html', 'dist/404.html')\"",
+    "build": "node tools/reference-header.mjs && vite build && node -e \"require('fs').copyFileSync('dist/index.html', 'dist/404.html')\"",
     "build-app": "node tools/build-app.mjs",
+    "reference-header": "node tools/reference-header.mjs",
     "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs"
   },
   "dependencies": {

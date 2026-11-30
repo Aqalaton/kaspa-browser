@@ -9,8 +9,9 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane } from './host.js';
-import { KB, orderRefusal, secretInOrder, pageMarkup } from './protocol.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck } from './host.js';
+import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
+import { loadReference } from '../chain/reference.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
@@ -38,7 +39,7 @@ function bar() {
   const parts = [S.phase];
   if (S.verify) parts.push(S.verify);
   if (S.lane) parts.push(S.lane);
-  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="dim">no second node found: not cross-checked</span>' : ', <span class="dim">looking for a second node: not yet cross-checked</span>'));
+  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>'));
   $('status').innerHTML = asHtml(parts.join(' &middot; '));
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
   const rec = current && names[current];
@@ -46,6 +47,16 @@ function bar() {
 }
 
 let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
+let reference = null, kasiaXc = null;  // the build's checked reference header (src/chain/reference.js); Kasia's cross-check of the node (host.js)
+/**
+ * A second, independent node, found in the background (once; `again` after none was found). `witness`: null while it is being looked for, false when
+ * none was. Until one confirms the first node's chain, nothing is signed (protocol.js crossCheckRefusal).
+ */
+function findWitness(network, again = false) {
+  if (witnessAsked && !(again && witness === false)) return;
+  witnessAsked = true; witness = null; S.witness = undefined; bar();
+  connectWitness(kaspa, network, rpc.url).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
+}
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
@@ -76,7 +87,7 @@ async function allowApp(name, rec, loggedInForIt = false) {
 /** Tell the app the person's address, if it may know it (after they logged in for it, approved one of its orders, or allowed it). */
 const tellMe = (name, post) => { if (S.me && granted.has(name + ':me')) post({ kb: KB, type: 'me', address: S.me }); };
 let hosting = null, kasiaStarting = null;   // the frame a lane host / a Kasia host is being started for (one at a time, per app)
-const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } hosting = kasiaStarting = null; if (frame) { frame.remove(); frame = null; } };
+const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (kasiaXc) { kasiaXc.stop(); kasiaXc = null; } hosting = kasiaStarting = null; if (frame) { frame.remove(); frame = null; } };
 /** May this app use this ability? Only if its record lists it (`caps`): an app cannot ask for more than its record says. */
 const hasCap = (rec, cap) => !!rec && Array.isArray(rec.caps) && rec.caps.includes(cap);
 // what an app keeps between visits (`store`): the browser keeps it for it (a sealed app has no storage of its own), per app and per address
@@ -141,10 +152,13 @@ window.addEventListener('message', async e => {
       if (!live()) return;
       // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
       // null while it is being found, false if none was
-      if (!witnessAsked) { witnessAsked = true; connectWitness(kaspa, rec.network, rpc.url).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); }); }
+      findWitness(rec.network);
+      // the build's reference header (checked: its hash and proof of work), a floor on the difficulty one node alone can claim. Without it, no lane.
+      if (!reference) reference = await loadReference(kaspa, rec.network);
+      if (!live()) return;
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, onStatus: s => {
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, reference, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';
@@ -172,6 +186,9 @@ window.addEventListener('message', async e => {
     const why = !rec.lane ? 'this app has no lane to send orders into' : !host || !host.checked ? 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has'
       : host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
+    // single-node mode signs nothing: the person is told why, and may look for a second node again
+    const solo = crossCheckRefusal({ witness, crossChecked: host.crossChecked });
+    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); showXcheck(name, rec, solo); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
     if (!live()) return;
@@ -193,6 +210,7 @@ window.addEventListener('message', async e => {
     // orders go out one at a time, each checked again right before it is signed: an order waiting behind others is never signed after a halt
     const go = sendLine.then(async () => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
+      if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
       return (await senderFor(rec)).sendOrder(order);
     });
     sendLine = go.catch(() => {});
@@ -222,6 +240,9 @@ window.addEventListener('message', async e => {
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
       const posKey = 'kb.kasia.pos.' + S.me;
       if (!live()) return;
+      // Kasia reads no lane, but what it signs still rests on the node's chain: a second node must confirm it before anything is sent (host.js)
+      findWitness(rec.network);
+      if (!kasiaXc) { kasiaXc = createCrossCheck({ rpc, witness: () => witness }); kasiaXc.start(); }
       const kh = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
         store: { get: () => JSON.parse(localStorage.getItem(posKey)), set: v => { try { localStorage.setItem(posKey, JSON.stringify(v)); } catch { /* off */ } } },
         onStatus: s => { if (!live()) return; S.phase = s.phase === 'live' ? '<span class="ok">reading Kasia messages from the chain</span> (no indexer)' : esc(s.phase); bar(); } });
@@ -235,10 +256,13 @@ window.addEventListener('message', async e => {
     const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
     const why = kasiaRefusal(req);
     if (why) { reply({ ok: false, error: why }); return; }
+    const solo = crossCheckRefusal({ witness, crossChecked: !!(kasiaXc && kasiaXc.ok) });
+    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); showXcheck(name, rec, solo); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     confirming = true;
     let ok = false; try { ok = await confirmKasia(name, req); } finally { confirming = false; }
     if (!ok || !live()) { reply({ ok: false, error: 'you cancelled it' }); return; }
+    if (!kasiaXc || !kasiaXc.ok) { reply({ ok: false, error: 'the node is no longer cross-checked by a second node: nothing was sent' }); return; }
     try {
       const { payload, payments } = kasiaPayload(req);
       const r = await (await nativeSender(rec)).sendPayload(payload, payments);
@@ -280,6 +304,21 @@ async function nativeSender(rec) {                      // ordinary transactions
  * cannot look like something it is not. The order signed is the one built from the app's object, not from this text. */
 const visible = t => String(t).replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u2028\u2029\u0000-\u0008\u000b-\u001f\u007f-\u009f\u115f\u1160\u3164\uffa0]/gu,
   c => { const n = c.codePointAt(0); return n > 0xffff ? '\\u{' + n.toString(16) + '}' : '\\u' + n.toString(16).padStart(4, '0'); });
+/**
+ * Tell the person why nothing is signed for an app (single-node mode: protocol.js crossCheckRefusal), offering to look for a second node again when
+ * none was found. Only one dialog at a time: with another open, the app's request is refused without it.
+ */
+function showXcheck(name, rec, why) {
+  if (confirming) return;
+  confirming = true;
+  const d = $('xcheck');
+  $('x-app').textContent = name + NAME_END; $('x-why').textContent = why;
+  $('x-look').hidden = witness !== false;
+  const done = () => { d.onclose = null; d.close(); $('x-look').onclick = $('x-close').onclick = null; confirming = false; };
+  $('x-look').onclick = () => { done(); if (rpc) findWitness(rec.network, true); };
+  $('x-close').onclick = done; d.onclose = () => { confirming = false; };
+  d.showModal();
+}
 /** Ask the person to allow an app an ability (once per tab). */
 function askAbility(name, what) {
   if (confirming) return Promise.resolve(false);                    // another dialog is open: say no now; the app may ask again
@@ -320,9 +359,6 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     $('c-limit').textContent = limit ? 'Shown although you said not to ask again: ' + limit + '. Tick the box again to allow more.' : '';
     $('c-limit').hidden = !limit;
     $('c-limits').textContent = grantText();
-    // the person decides looking at this dialog, not the bar: say here when the lane rests on one node's word (no second node, or none yet)
-    $('c-xcheck').textContent = witness ? '' : "Not cross-checked: this app's lane is checked against one node only (" + (witness === false ? 'no second node was found' : 'the second node is still being looked for') + '). A node showing a chain of its own could show you a false state of the app.';
-    $('c-xcheck').hidden = !!witness;
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one

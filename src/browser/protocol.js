@@ -84,3 +84,16 @@ export function secretInOrder(o) {
 export const UNSAFE_HTML = /<\s*\/?\s*(iframe|frame|script|object|embed|base|meta|link|form|style|svg|math|template)\b|<[^>]*(\son[a-z]+\s*=|javascript:|srcdoc)/i;
 const escText = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const pageMarkup = s => (UNSAFE_HTML.test(String(s)) ? escText(s) : String(s));
+
+/**
+ * Why nothing may be signed for an app yet, while its data rests on ONE node's word (README "single-node mode"), or null when it is cross-checked:
+ * a second node has confirmed the first node's chain. `witness`: the second node, null while it is being looked for, false when none was found;
+ * `crossChecked`: has it confirmed the chain (src/browser/host.js). With one node only, a node showing a chain of its own could show the person a false
+ * state of the app and get them to sign into it, so the browser fails closed: no order, Kasia message or other signature until then.
+ */
+export function crossCheckRefusal({ witness, crossChecked }) {
+  if (witness && crossChecked) return null;
+  const now = witness ? 'A second node was found and is confirming the first node\'s chain (this takes 10 to 20 seconds).'
+    : witness === false ? 'No second node was found.' : 'The second node is still being looked for.';
+  return now + ' Until a second node confirms it, this app\'s data rests on one node\'s word, and a node showing a chain of its own could show you a false state of the app. So nothing is signed for it: it will be possible once a second node confirms the chain.';
+}

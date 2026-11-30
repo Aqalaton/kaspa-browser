@@ -67,7 +67,6 @@
   <p class="dim" style="margin:0 0 6px">This order goes into the app's own Kaspa lane (<span id="c-lane"></span>...) and costs a network fee of about 0.002 test KAS (never more than 0.05, whatever a node asks). This is the order itself, as it will be signed:</p>
   <pre id="c-order"></pre>
   <p id="c-secret" class="bad" style="margin:0 0 6px" hidden></p>
-  <p id="c-xcheck" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-limit" class="bad" style="margin:0 0 6px" hidden></p>
   <label><input type="checkbox" id="c-again"> Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 0.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. It can then publish what you type into it without showing you, unless it looks like a key or secret phrase. Its orders pay nobody: only the network fee.</label>
   <div class="row"><button id="c-no">Cancel</button><button id="c-ok" class="main">Sign and send</button></div>
@@ -83,6 +82,11 @@
   <p class="dim" style="margin:0 0 6px">To <span id="k-to" style="overflow-wrap:anywhere"></span>, as a Kasia message on the Kaspa testnet. <span id="k-what"></span></p>
   <pre id="k-text"></pre>
   <div class="row"><button id="k-no">Cancel</button><button id="k-ok" class="main">Seal and send</button></div>
+</dialog>
+<dialog id="xcheck">
+  <h2>Nothing is signed for <span id="x-app"></span> yet</h2>
+  <p style="margin:0 0 6px">It is not cross-checked. <span id="x-why"></span></p>
+  <div class="row"><button id="x-look" hidden>Look for a second node again</button><button id="x-close" class="main">Close</button></div>
 </dialog>
 <script type="module" src="./src/browser/loader.js"></script>
 </body>

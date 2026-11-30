@@ -2,6 +2,7 @@
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
 import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf } from '../chain/lanefeed.js';
 import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
+import { referenceTarget } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { diffEvents, KB } from './protocol.js';
 
@@ -45,24 +46,45 @@ export async function connectWitness(kaspa, networkId, avoidUrl) {
 export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
 
 /**
+ * Is the first node's chain confirmed by a second node? Every `every` ms the first node's chain tip of the round before (ten seconds, about a hundred
+ * blocks, deep) must be KNOWN to the second node: blocks of a branch mined in private never reach other nodes. `ok` once that held, until `misses`
+ * rounds in a row fail. For what reads no lane (Kasia): a lane app's own check does the same and more (src/chain/lanefeed.js createLaneCheck, step 3).
+ */
+export function createCrossCheck({ rpc, witness, every = 10000, misses = 3 }) {
+  const wit = () => (typeof witness === 'function' ? witness() : witness);
+  const stats = { confirmed: 0, missed: 0, ok: false };
+  let prev = null, bad = 0, timer = null;
+  async function check() {
+    const w = wit();
+    if (!w) { stats.ok = false; bad = 0; }
+    else if (prev) {
+      let known = false; try { const b = (await w.getBlock({ hash: prev, includeTransactions: false })).block; known = !!(b && b.verboseData); } catch { /* never seen, or no answer */ }
+      if (known) { stats.confirmed++; bad = 0; stats.ok = true; } else { stats.missed++; if (++bad >= misses) stats.ok = false; }
+    }
+    try { prev = (await rpc.getSink()).sink; } catch { /* no answer */ }
+  }
+  return { stats, check, get ok() { return !!wit() && stats.ok; }, start() { if (!timer) { check(); timer = setInterval(check, every); } }, stop() { clearInterval(timer); timer = null; } };
+}
+
+/**
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null }) {   // show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null }) {   // show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
   // verified tip's is refused (a block anyone could mine). The hardest of both nodes' verified tips, refreshed every minute: a first node showing a
   // branch of its own could otherwise set an easy reference. So the page waits up to WITNESS_WAIT_MS for the second node before taking one, and
-  // does not start the lane without one (an order from outside the lane could not be judged).
+  // does not start the lane without one (an order from outside the lane could not be judged). Until the second node's tip is known, the build's
+  // reference header (`reference.floor`) bounds the first node's: it cannot set a reference easier than that (src/chain/reference.js says how generous).
   let refTarget = null;
+  const floor = reference && reference.floor !== undefined ? reference.floor : null;
   const wit = () => (typeof witness === 'function' ? witness() : witness);
+  const tipTarget = async n => { try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); return v.ok ? v.target : null; } catch { return null; } };
   const refreshTarget = async () => {
-    let best = null;
-    for (const n of [wit(), rpc].filter(Boolean)) {
-      try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); if (v.ok && (best === null || v.target < best)) best = v.target; } catch { /* the next */ }
-    }
-    if (best !== null) refTarget = best;
+    const w = wit(), t = referenceTarget({ node: await tipTarget(rpc), witness: w ? await tipTarget(w) : null, floor });
+    if (t !== null) refTarget = t;
   };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });
@@ -97,7 +119,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     post({ kb: KB, type: 'halt', why });
     onStatus({ ...stats });
   };
-  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness,
+  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor,
     onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
   // the history is proven again whenever any stretch's last block changes (a new stretch, or a block added to the newest one), not only when their
   // number does: a feed adding orders to a quiet lane's last stretch must meet a proof at its own new block
@@ -129,5 +151,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
+  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+    // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
+    get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

@@ -263,5 +263,16 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(page.includes(G.grantText()), 'the page\'s own text (before the script fills it in) states the same limits');
 }
 
+// ---- single-node mode signs nothing (protocol.js crossCheckRefusal: the loader refuses orders and Kasia messages, and says why)
+{
+  const { crossCheckRefusal } = await import('../src/browser/protocol.js');
+  const W = { url: 'wss://second' };
+  const looking = crossCheckRefusal({ witness: null, crossChecked: false }), none = crossCheckRefusal({ witness: false, crossChecked: false });
+  const confirming = crossCheckRefusal({ witness: W, crossChecked: false });
+  ok(/still being looked for/.test(looking) && /No second node was found/.test(none) && /confirming/.test(confirming), 'not cross-checked: refused while the second node is looked for, when none was found, and until it has confirmed the chain, saying which');
+  ok([looking, none, confirming].every(t => /nothing is signed/.test(t) && /possible once a second node confirms/.test(t)), '...each saying nothing is signed and that it will be possible once a second node confirms the chain');
+  ok(crossCheckRefusal({ witness: W, crossChecked: true }) === null && crossCheckRefusal({ witness: false, crossChecked: true }) !== null, 'signing only with a second node that has confirmed the chain');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

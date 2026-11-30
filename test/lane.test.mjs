@@ -63,5 +63,64 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(lies3.length === 1 && idx3.stretches.length === 0, 'a block dated before the app\'s own start is a lie');
 }
 
+// ---- the build's reference header (src/chain/reference.js): a floor on the difficulty one node alone can claim
+{
+  const { floorTarget, referenceTarget, checkReference, loadReference, FLOOR_DRIFT, FLOOR_DOUBLING_MS } = await import('../src/chain/reference.js');
+  const { createLaneCheck } = await import('../src/chain/lanefeed.js');
+  const ref = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/reference-header.json'), 'utf8'));
+  const when = Number(ref.header.timestamp);
+  const c = checkReference(k, ref, 'testnet-10', when);
+  ok(c.hash === ref.hash && c.target > 0n && c.floor === c.target * FLOOR_DRIFT, 'the shipped reference header hashes to its block and meets its proof of work; its floor is ' + FLOOR_DRIFT + ' times its target');
+  const bent = { ...ref, header: { ...ref.header, bits: ref.header.bits + 1 } };
+  ok(/does not hash/.test(throws(() => checkReference(k, bent, 'testnet-10'))), 'a reference header with an easier target written in does not hash to its block');
+  ok(/not testnet-11/.test(throws(() => checkReference(k, ref, 'testnet-11'))), 'a reference header of another network is refused');
+  ok(/could not be read/.test(await loadReference(k, 'testnet-10', { fetchImpl: async () => { throw new Error('404'); } }).catch(e => e.message)), 'without its reference header the page does not start a lane (fails closed)');
+  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, 2 * FLOOR_DOUBLING_MS) === 64000n && floorTarget(1000n, 5000, 0) === 16000n,
+    'the floor grows more generous with the header\'s age: x16, doubled every 30 days (a clock before the header counts as no age)');
+  ok(referenceTarget({ node: 9000n, floor: 4000n }) === 4000n && referenceTarget({ node: 3000n, floor: 4000n }) === 3000n,
+    'one node alone: an easy tip cannot set a reference easier than the floor; a harder one is taken as it is');
+  ok(referenceTarget({ node: 9000n, witness: 8000n, floor: 4000n }) === 8000n && referenceTarget({ node: 2000n, witness: 8000n, floor: 4000n }) === 2000n && referenceTarget({ witness: 8000n, floor: 4000n }) === 8000n,
+    'with the second node\'s tip known the floor is not used (the harder of both tips): an honest fall in difficulty never blocks the page then');
+  ok(referenceTarget({ floor: 4000n }) === null, 'no tip known: no reference yet (nothing is judged)');
+
+  // the lane check refuses a node's header that is far easier than the floor, before any proof of its own; with a generous floor it does not
+  const Z = '00'.repeat(32);
+  const mineHdr = (parent, bits = 0x207fffff) => {
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits, nonce, daaScore: 5000n, blueWork: '00', blueScore: 5000n, pruningPoint: Z };
+      const H = new k.Header(f), pow = new k.PoW(H), [work] = pow.checkWork(nonce);
+      if (work) return { hash: H.finalize(), target: pow.target, header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: '5000', blueScore: '5000' } };
+    }
+    throw new Error('could not mine a test header');
+  };
+  const parent = mineHdr(Z), tip = mineHdr(parent.hash);
+  const node = { getSink: async () => ({ sink: tip.hash }), getBlockDagInfo: async () => ({ virtualDaaScore: '5000' }), getSeqCommitLaneProof: async () => ({ junk: true }),
+    getBlock: async ({ hash }) => ({ block: hash === tip.hash ? { header: tip.header, verboseData: { selectedParentHash: parent.hash } } : { header: parent.header, verboseData: {} } }) };
+  const run = async floor => { const lies = []; const lc = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, floor, onLie: w => lies.push(w) }); await lc.check(); return lies[0] || ''; };
+  const hard = await run(c.floor), generous = await run(tip.target), none = await run(null);
+  ok(/far easier than the chain/.test(hard), 'single-node mode: a tip mined at an easy target of its own is refused against the build\'s floor at the first check');
+  ok(!/far easier/.test(generous) && !/far easier/.test(none), '...while a floor that allows it (or none: before this change) lets it on to the proof check');
+}
+
+// ---- a second node must confirm the first node's chain before anything is signed (src/browser/host.js createCrossCheck, used for Kasia)
+{
+  const { createCrossCheck } = await import('../src/browser/host.js');
+  let sinks = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+  const rpc1 = { getSink: async () => ({ sink: sinks.shift() }) };
+  const knows = set => ({ getBlock: async ({ hash }) => { if (!set.has(hash)) throw new Error('cannot find header'); return { block: { header: {}, verboseData: {} } }; } });
+  let w = knows(new Set(['a1', 'a2']));
+  const xc = createCrossCheck({ rpc: rpc1, witness: () => w });
+  await xc.check();
+  ok(!xc.ok, 'not cross-checked before the second node has confirmed a tip of the first');
+  await xc.check();
+  ok(xc.ok && xc.stats.confirmed === 1, 'cross-checked once the second node knows the first node\'s tip of the round before');
+  await xc.check(); await xc.check(); await xc.check();
+  ok(xc.ok && xc.stats.confirmed === 2 && xc.stats.missed === 2, '...and still after one or two misses (a block can be seconds from reaching it)');
+  await xc.check();
+  ok(!xc.ok, 'no longer after three misses in a row (a branch the second node never saw): signing stops again');
+  w = null;
+  ok(!xc.ok, 'and never without a second node');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane checks passed');
 process.exit(fails ? 1 : 0);

@@ -199,7 +199,8 @@ export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
  * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
  */
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
+// `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), used until the second node's targets are known.
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
   const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, witness: { checked: 0, skipped: 0, lag: null } };
@@ -208,9 +209,15 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
   // Targets (difficulty) seen on verified headers: from the second node's own tip when there is one (a reference the node cannot set), else from the
   // node's. A header whose target is more than EASY_FACTOR times easier than their median is refused: a branch mined at an easy target of its own.
+  // Without the second node's, the node's own are bounded by the build's floor (and the floor alone judges the first headers).
   const refTargets = [], ownTargets = [];
   const median = l => [...l].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))[l.length >> 1];
-  const tooEasy = t => { const ref = refTargets.length >= 3 ? refTargets : ownTargets.length >= 5 ? ownTargets : null; return !!ref && t > median(ref) * EASY_FACTOR; };
+  const tooEasy = t => {
+    if (refTargets.length >= 3) return t > median(refTargets) * EASY_FACTOR;
+    let ref = ownTargets.length >= 5 ? median(ownTargets) : null;
+    if (floor !== null && (ref === null || floor < ref)) ref = floor;
+    return ref !== null && t > ref * EASY_FACTOR;
+  };
   const keepTarget = (l, t) => { l.push(t); if (l.length > 50) l.shift(); };
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
   let pruned = { at: 0, daa: null };
