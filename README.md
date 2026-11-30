@@ -34,9 +34,9 @@ What this protects, and what it does not:
 
 ## How opening `canvas.kaspa` works
 
-1. **The name.** Names end in `.kaspa`. The browser never guesses at names from other Kaspa registries (KNS `.kas`, dotk.name `.k`): it says
-   which registry they belong to. Today names come from a fixed list served with the page (`public/names.json`). Next: a name registry that is
-   itself a lane app, keeping every version.
+1. **The name.** The browser's own names end in `.kaspa`, from a fixed list served with the page (`public/names.json`; next: a name registry
+   that is itself a lane app, keeping every version). Names ending in `.k` come from **dotK**, a second namespace (below). The bar always says
+   which: "name from the .kaspa list" or "name from dotK (.k)". KNS `.kas` names are not read: the browser says which registry they belong to.
 2. **The code.** The record names an Arweave item and its SHA-256. The browser fetches the item from any gateway in the record and runs it only
    if the hash matches. A gateway is not trusted (`src/browser/fetch.js`).
 3. **The box.** The app runs in an iframe with `sandbox="allow-scripts"` and no `allow-same-origin`: an opaque origin that cannot read the
@@ -68,6 +68,28 @@ What this protects, and what it does not:
    you choose, encrypted with your password). An app asks to send an order; the
    browser refuses anything that is not a short plain app order, shows you the order exactly as it will be signed, and signs it only into
    that app's own lane.
+
+### `.k` names (dotK, testnet-10)
+
+[dotK](https://github.com/supertypo/dotk-covenants) keeps names on Kaspa itself: each name is a covenant "deed" UTXO (one per name, enforced by
+consensus), and its records are a "card", a P2SH output at output 1 of the transaction that made the deed's current UTXO, committing to the hash of
+a CBOR record map. A `.k` name opens an app when its records hold **`kb.app`**: a text record holding a JSON app record with the same fields as a
+`names.json` record (`arweave`, `sha256`, `network` = `testnet-10`, optional `title`, `about`, `caps`, `gateways`, and `lane` with `subnetworkId`,
+`start`, `feeds`, plus `startHash` and `startDaa`). The app is then opened exactly as a listed one: its code is checked by its SHA-256.
+
+How a `.k` name is checked (`src/browser/dotk.js`):
+- dotK's API (`api-tn10.dotk.name`) is only asked where to look. The browser re-derives the deed's address from the name and owner (with the deed
+  covenant's own bytes, checked against their pinned template hash) and the card's address from the record blob's hash, and refuses an answer
+  for another registry, another name, or one that disagrees with itself.
+- Then the browser's own node must hold the deed under dotK's registry covenant id (`4a4ca31e...442c`) and the card as output 1 of the deed's
+  own transaction (the dotK SDK's reader rules). An API that lies about the owner or the records points at addresses that hold nothing, and the
+  name is not opened. The bar says "its deed and card checked on the node".
+- A node that cannot say (no UTXO index, no covenant ids) leaves the name on the API's word: the bar says **"unverified (dotK API)"**, and the
+  API's answer must still agree with itself (the blob must hash to its card).
+- A name held by a covenant (escrow), a subname (`bob.alice.k`) or a name without a `kb.app` record opens nothing, and the bar says why.
+- `.k` and `.kaspa` names never share anything: `canvas.k` is not `canvas.kaspa`, and the blocklist blocks them separately (`"name": "canvas.k"`).
+- The browser only reads dotK: it never registers a name or spends anything there. To publish an app under a `.k` name, its owner sets the
+  `kb.app` record with a dotK wallet.
 
 ## Apps
 
@@ -171,6 +193,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **The page you open from a website** could be changed by whoever serves it. Each version is also on Arweave under its own id (above);
   next: signing through a wallet extension instead of a key in the page.
 - The name list is fixed and served with the page. The registry that replaces it is drafted in `docs/names-registry.md`.
+- A `.k` name is checked against one node's UTXO set (not yet the second node), and the deed covenant's bytes come with the page. No `.k` name
+  held a `kb.app` record when this was written (30 Nov 2026), so opening an app by a `.k` name is tested with recorded dotK and node answers
+  (`test/fixtures/dotk-live.json`) and made-up chain state; `node tools/k-live.mjs <name>` checks a real name in a headless browser.
 - An app replays its lane from its start: fine for small apps; busy apps will need snapshots.
 - The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).
 - Items on Arweave's testnet may not be kept for ever.
@@ -194,4 +219,6 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 `src/chain/lanefeed.js`, `sigcheck.js`, `headers.js` and `sender.js` come from the engine of a larger project; some of their comments mention
 files that are not in this repository. The Kasia compatibility follows Kasia's protocol (K-Kluster/Kasia, ISC licence, copyright the Kasia authors); its cipher is reimplemented here
 with `@noble`, and its test fixtures were made with Kasia's own cipher code. `public/kaspa/` is a build of the Kaspa WASM SDK (ISC licence, see `public/kaspa/LICENSE`) that
-includes the lane-proof functions of rusty-kaspa pull request 1178.
+includes the lane-proof functions of rusty-kaspa pull request 1178. `src/browser/dotk-deed.js` (the dotK deed covenant's bytes) and
+`test/fixtures/dotk-vectors.json` come from the dotK SDK (supertypo/dotk-sdk, MIT licence); `src/browser/dotk.js` follows its address and
+card rules.

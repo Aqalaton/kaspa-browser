@@ -85,7 +85,7 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
 
 // ---- 6. names
 ok(parseAddress('canvas') === 'canvas' && parseAddress('Canvas.kaspa') === 'canvas' && parseAddress('https://evil.com') === null && parseAddress('') === null, 'names: "canvas" and "canvas.kaspa" open canvas; a web address does not');
-ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' && otherRegistry('canvas.k') === 'dotk.name', 'a KNS ".kas" or dotk ".k" name is never guessed at');
+ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' && parseAddress('canvas.k') === null, 'a KNS ".kas" name is never guessed at, nor a dotK ".k" one taken for a .kaspa name');
 
 // ---- 7. the blocklist: names, code hashes, senders; it fails closed
 {
@@ -106,6 +106,9 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     ok(threw, '  a blocklist with ' + what + ' is refused (the browser then opens nothing)');
   }
   const u = reportUrl({ name: 'canvas', sha256: H, arweave: 'A'.repeat(43) });
+  const bk = parseBlocklist({ version: 1, names: [{ name: 'evil.k', reason: 'a scam' }] });
+  ok(nameBlock(bk, 'evil.k') && !nameBlock(bk, 'evil') && !nameBlock(bl, 'evil.k') && decodeURIComponent(reportUrl({ name: 'evil.k' })).includes('App: evil.k\n'),
+    'a dotK name is blocked and reported under its own ending, apart from the .kaspa name it shares letters with');
   ok(u.startsWith('https://github.com/Aqalaton/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
 }
 
@@ -261,6 +264,88 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const fs = await import('node:fs');
   const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   ok(page.includes(G.grantText()), 'the page\'s own text (before the script fills it in) states the same limits');
+}
+
+// ---- `.k` names from dotK: the SDK's own vectors, real answers recorded from dotK's API and a node, and an API that lies (src/browser/dotk.js)
+{
+  const fs = await import('node:fs');
+  const K = await import('../src/browser/dotk.js');
+  const { blake3 } = await import('@noble/hashes/blake3');
+  const { fetchApp, sha256Hex } = await import('../src/browser/fetch.js');
+  const hx = b => Buffer.from(b).toString('hex'), unhex = h => Uint8Array.from(Buffer.from(h, 'hex'));
+  const canon = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+  const V = JSON.parse(fs.readFileSync(new URL('./fixtures/dotk-vectors.json', import.meta.url), 'utf8'));
+  ok(V.manifest.registryCovenantId === K.DOTK_REGISTRY && V.keyOf.every(v => hx(K.keyOf(v.name)) === v.key), 'name keys are blake3 of the name, as the SDK\'s vectors have them, for the registry 4a4ca31e...442c');
+  ok(V.deedAddress.length >= 20 && V.deedAddress.every(v => K.deedAddress(v.name, v.ownerType, unhex(v.owner)) === v.address),
+    'deed addresses rebuilt from the deed covenant\'s own bytes match all ' + V.deedAddress.length + ' of the SDK\'s testnet-10 vectors (every owner scheme)');
+  ok(V.card.every(v => hx(blake3(unhex(v.blob))) === v.recordsHash && hx(K.cardRedeem(K.keyOf(v.name), unhex(v.recordsHash), v.spenderType, unhex(v.spender))) === v.redeemScript
+    && K.cardAddress(K.keyOf(v.name), unhex(v.recordsHash), v.spenderType, unhex(v.spender)) === v.address && canon(K.decodeRecords(unhex(v.blob))) === canon(v.records)),
+    'cards: the redeem script, address and records of all ' + V.card.length + ' SDK vectors (schnorr and both ECDSA spenders)');
+  const rd = V.recordsDecode.map(v => { try { const r = K.decodeRecords(unhex(v.blob)); return !v.fault && canon(r) === canon(v.records); } catch (e) { return !!v.fault && e.message.includes(v.fault); } });
+  ok(rd.every(Boolean), 'the small CBOR reader reads all ' + rd.length + ' of the SDK\'s record-blob vectors as it does (' + V.recordsDecode.filter(v => v.fault).length + ' refused for the same reason)');
+  const { parseAddress, otherRegistry } = await import('../src/browser/fetch.js');
+  ok(K.parseKAddress(' Canvas.K ') === 'canvas' && K.parseKAddress('canvas') === null && K.parseKAddress('canvas.kaspa') === null && K.parseKAddress('bob.alice.k') === null
+    && K.parseKAddress('-a.k') === null && K.parseKAddress('a--b.k') === 'a--b' && K.parseKAddress('z'.repeat(33) + '.k') === null && parseAddress('canvas.k') === null,
+    '"name.k" is a dotK name (the covenant\'s own rule); a bare name stays a .kaspa name; subnames are not opened');
+  ok(otherRegistry('canvas.k') === null && otherRegistry('canvas.kas') === 'KNS', 'KNS ".kas" names are still refused; ".k" is now read from dotK');
+
+  // real answers, recorded: the API's, then what a public testnet-10 node held at the addresses this browser derives
+  const L = JSON.parse(fs.readFileSync(new URL('./fixtures/dotk-live.json', import.meta.url), 'utf8'));
+  const apiOf = (answers, seen = []) => async url => { const n = decodeURIComponent(url.split('/names/')[1]); seen.push(url); const j = answers[n] || { code: 'not_found', error: 'not registered' };
+    return { ok: !j.code, status: j.code ? 404 : 200, text: async () => JSON.stringify(j) }; };
+  const wasmLike = es => es.map(e => ({ address: { toString: () => e.address }, outpoint: e.outpoint, entry: { amount: BigInt(e.amount), covenantId: e.covenantId === null ? undefined : { toString: () => e.covenantId } } }));
+  const nodeOf = es => K.nodeOfRpc({ getUtxosByAddresses: async ({ addresses }) => ({ entries: wasmLike(es.filter(e => addresses.includes(e.address))) }) });
+  const allEntries = Object.values(L.node.names).flatMap(n => n.entries), realNode = nodeOf(allEntries);
+  const seen = [], kur = await K.lookupK('kurncy', { fetchFn: apiOf(L.api, seen), node: realNode });
+  ok(seen[0] === 'https://api-tn10.dotk.name/v1/names/kurncy' && kur.proof.how === 'node' && kur.records.url === 'https://kurncy.com' && kur.records.primary === true && kur.deed === L.api.kurncy.deedAddress,
+    'kurncy.k (recorded): the deed and card this browser derives are the ones the node held, under the registry\'s covenant id; its records read');
+  const km = await K.lookupK('kaspium-main', { fetchFn: apiOf(L.api), node: realNode });
+  ok(km.proof.how === 'node' && Object.keys(km.records).length === 13, 'kaspium-main.k (recorded): proven on the node, 13 records');
+  const refusal = async (name, o) => { try { await K.resolveK(name, { fetchFn: apiOf(L.api), node: realNode, ...o }); return null; } catch (e) { return e.message; } };
+  ok(/no "kb.app" record/.test(await refusal('kurncy')) && /no dotK card/.test(await refusal('art')) && /not registered in dotK/.test(await refusal('kbnosuchname')),
+    'a name with records but no "kb.app" names no app; a name without a card, or a free name, is said to be so');
+
+  // dotK's API lying, against the recorded node
+  const row = L.api.kurncy, other = '11'.repeat(32), tamper = f => { const j = JSON.parse(JSON.stringify(L.api)); f(j.kurncy); return apiOf(j); };
+  const lie = async (fetchFn, node = realNode) => { try { await K.lookupK('kurncy', { fetchFn, node }); return 'ACCEPTED'; } catch (e) { return e.message; } };
+  ok(/do not derive/.test(await lie(tamper(r => { r.owner = other; }))), 'an API naming another owner beside the real deed address is caught: the address does not derive');
+  ok(/does not hold kurncy.k's deed/.test(await lie(tamper(r => { r.owner = other; r.deedAddress = K.deedAddress('kurncy', 0, unhex(other)); }))),
+    'THE ATTACK: an API naming another owner with a deed address that matches it is refuted by the node (nothing is held there)');
+  const evil = '{"t":"evil"}', evilBlob = 'a1' + '66' + hx(new TextEncoder().encode('kb.app')) + '6c' + hx(new TextEncoder().encode(evil));
+  ok(/does not hash/.test(await lie(tamper(r => { r.card.blob = evilBlob; }))), 'records swapped under the card\'s hash are caught by the hash');
+  ok(/card as output 1/.test(await lie(tamper(r => { r.card.blob = evilBlob; delete r.card.recordsHash; delete r.card.cardAddress; }))),
+    'THE ATTACK: records swapped with a card that matches them are refuted by the node (no such card is held)');
+  ok(/another registry/.test(await lie(tamper(r => { r.registryCovenantId = '00'.repeat(32); }))) && /covenant/.test(await lie(tamper(r => { r.ownerType = 4; }))),
+    'an answer from another registry, or for a name held by a covenant (escrow), is refused');
+  const moved = allEntries.map(e => (e.address === row.card.cardAddress ? { ...e, outpoint: { ...e.outpoint, index: 2 } } : e));
+  ok(/card as output 1/.test(await lie(apiOf(L.api), nodeOf(moved))), 'a card that is not output 1 of the deed\'s own transaction (an old one) is refused');
+  const quiet = await K.lookupK('kurncy', { fetchFn: apiOf(L.api), node: { getUtxosByAddresses: async () => { throw new Error('no utxoindex'); } } });
+  const blind = await K.lookupK('kurncy', { fetchFn: apiOf(L.api), node: nodeOf(allEntries.map(e => ({ ...e, covenantId: null }))) });
+  const none = await K.lookupK('kurncy', { fetchFn: apiOf(L.api), node: null });
+  ok(quiet.proof.how === 'api' && /no utxoindex/.test(quiet.proof.why) && blind.proof.how === 'api' && /no covenant ids/.test(blind.proof.why) && none.proof.how === 'api',
+    'a node that cannot say (no UTXO index, no covenant ids, none at all): the name is taken on the API\'s word, marked so (the bar says "unverified")');
+  ok(/does not hash/.test(await lie(tamper(r => { r.card.blob = evilBlob; }), null)), 'and even then the API\'s answer must agree with itself: the blob must hash to its card');
+
+  // a name with an app: an app record on a card, the chain state as a node would hold it, opened like a names.json record
+  const code = new TextEncoder().encode('<!doctype html><p>k app</p><script>1</script>'), sha = await sha256Hex(code), arweave = 'B'.repeat(43);
+  const app = { title: 'K test', arweave, sha256: sha, network: 'testnet-10', startHash: 'ab'.repeat(32), startDaa: '635000000', mirrors: ['https://evil.example/x'],
+    lane: { subnetworkId: '7e57000000000000000000000000000000000000', start: null, feeds: ['https://feed.example'] } };
+  const cborText = s => { const b = new TextEncoder().encode(s), n = b.length; return hx([...(n < 24 ? [0x60 | n] : n < 256 ? [0x78, n] : [0x79, n >> 8, n & 255]), ...b]); };
+  const blob = 'a2' + cborText('url') + cborText('https://example.com') + cborText('kb.app') + cborText(JSON.stringify(app));
+  const owner = 'c4'.repeat(32), deedTx = 'dd'.repeat(32), name = 'kbtest';
+  const card = K.cardAddress(K.keyOf(name), blake3(unhex(blob)), 0, unhex(owner)), deed = K.deedAddress(name, 0, unhex(owner));
+  const answer = { name, ownerType: 0, owner, deedAddress: deed, registryCovenantId: K.DOTK_REGISTRY,
+    card: { key: hx(K.keyOf(name)), outpointTxid: deedTx, outpointIndex: 1, spenderType: 0, spender: owner, cardAddress: card, blob } };
+  const chain = [{ address: deed, outpoint: { transactionId: deedTx, index: 0 }, amount: '100000000', covenantId: K.DOTK_REGISTRY },
+    { address: card, outpoint: { transactionId: deedTx, index: 1 }, amount: '50000000', covenantId: null }];
+  const rec = await K.resolveK(name, { fetchFn: apiOf({ [name]: answer }), node: nodeOf(chain) });
+  const got = await fetchApp(rec, { fetchFn: async () => ({ ok: true, arrayBuffer: async () => code.buffer.slice(0) }) });
+  ok(rec.from === 'dotk' && rec.proof.how === 'node' && rec.arweave === arweave && rec.lane.subnetworkId === app.lane.subnetworkId && rec.startDaa === '635000000' && !('mirrors' in rec)
+    && got.text.includes('k app'), 'kbtest.k (made up, the chain state as a node would hold it): its "kb.app" record opens like a names.json record, the code checked by its SHA-256');
+  const bad = (f, re) => { const j = JSON.parse(JSON.stringify(app)); f(j); try { K.appRecordOf({ 'kb.app': JSON.stringify(j) }); return false; } catch (e) { return re.test(e.message); } };
+  ok(bad(j => { j.network = 'mainnet'; }, /testnet-10 apps only/) && bad(j => { delete j.sha256; }, /SHA-256/) && bad(j => { j.lane.feeds = ['http://plain.example']; }, /lane feeds/)
+    && bad(j => { j.gateways = ['javascript:alert(1)']; }, /gateways/) && bad(j => { delete j.startHash; }, /start block/) && !(() => { try { K.appRecordOf({ 'kb.app': true }); } catch { return false; } })(),
+    'an app record for another network, without its hash or start block, or with odd feeds or gateways, is refused; one that is not text too');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

@@ -1,5 +1,6 @@
 // THE KASPA BROWSER (browser.html; README.md): a web page that opens server-free apps by name, in any ordinary browser.
-//   1. the name -> the app's record (public/names.json today; a name registry on Kaspa later)
+//   1. the name -> the app's record: `name.kaspa` from public/names.json (a name registry on Kaspa later); `name.k` from dotK, a second
+//      namespace on Kaspa itself, checked on the browser's own node (dotk.js), and labelled as such in the bar
 //   2. the app's code from any Arweave gateway, checked against the SHA-256 in its record (the gateway is not trusted)
 //   3. run in a sandboxed frame: scripts only, an opaque origin (it cannot read this page, its storage or the key), and no network (a
 //      Content-Security-Policy this page puts in front of the app's own HTML)
@@ -14,6 +15,7 @@ import { KB, orderRefusal, secretInOrder, pageMarkup } from './protocol.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
+import { parseKAddress, resolveK, nodeOfRpc, K_END, DOTK_NETWORK } from './dotk.js';
 import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText } from './grant.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
@@ -41,10 +43,16 @@ function bar() {
   if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="dim">no second node found: not cross-checked</span>' : ', <span class="dim">looking for a second node: not yet cross-checked</span>'));
   $('status').innerHTML = asHtml(parts.join(' &middot; '));
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
-  const rec = current && names[current];
+  const rec = current && recOf(current);
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
 }
 
+// An app is known by its id: "canvas" for canvas.kaspa (the list's own names, as before), "canvas.k" for a dotK name. The two never share
+// anything (grants, abilities, stored data), so canvas.k cannot pass for canvas.kaspa.
+const isK = id => String(id).endsWith(K_END);
+const shown = id => (isK(id) ? id : id + NAME_END);
+const kRecs = new Map();              // id -> the record a .k name resolved to when it was last opened (looked up again on every open: owners change)
+const recOf = id => (isK(id) ? kRecs.get(id) : names[id]);
 let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
@@ -87,29 +95,60 @@ async function home() {
   current = null; stopApp();
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
-  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>');
+  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Names ending in .k are read from dotK (a name registry on Kaspa) when the name\'s records hold a "kb.app" app record; the bar says which list a name came from. Testnet only.</p>');
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
 }
 
+/** The blocklist's word on an app, before anything is fetched or run: a blocked name, or code with a blocked hash under any name. True if blocked. */
+function refuseBlocked(name, sha256) {
+  const blocked = nameBlock(blocklist, name) || (sha256 ? hashBlock(blocklist, sha256) : null);
+  if (!blocked) return false;
+  stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; kRecs.delete(name);
+  S.phase = '<span class="bad">' + esc(shown(name)) + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar();
+  return true;
+}
+/** Where an app's name came from, for the bar: the .kaspa list, or dotK, checked on the node or (when no node could say) on dotK's API's word. */
+const nameSource = rec => (rec.from !== 'dotk' ? 'name from the .kaspa list'
+  : 'name from dotK (.k), ' + (rec.proof.how === 'node' ? '<span class="ok">its deed and card checked on the node</span>'
+    : '<span class="bad">unverified (dotK API)</span> <span class="dim">(' + esc(rec.proof.why) + ')</span>'));
+/**
+ * A .k name's app record, looked up in dotK and checked on the browser's own node (dotk.js), or null (the bar says why). The node is the one the
+ * app's lane will be read from (testnet-10); without one, the name is taken on dotK's API's word, labelled so.
+ */
+async function lookupK(id) {
+  try {
+    if (!kaspa) { S.phase = 'loading the Kaspa SDK to check ' + esc(id) + '...'; bar(); kaspa = await loadKaspa(); }
+    if (!rpc) { S.phase = 'connecting to a ' + DOTK_NETWORK + ' node to check ' + esc(id) + '...'; bar(); rpc = await connectNode(kaspa, DOTK_NETWORK); S.node = new URL(rpc.url).host; }
+  } catch (e) { console.info('no node for dotK: ' + (e.message || e)); }
+  if (current !== id) return null;
+  S.phase = 'looking up ' + esc(id) + ' in dotK...'; bar();
+  try { const rec = await resolveK(id.slice(0, -K_END.length), { node: rpc ? nodeOfRpc(rpc) : null }); kRecs.set(id, rec); return rec; }
+  catch (e) { if (current === id) { S.phase = '<span class="bad">' + esc(id) + ': ' + esc(e.message || e) + '</span>'; bar(); } return null; }
+}
+
 async function open(name) {
-  const rec = names[name];
-  if (!rec) { S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
-  // the blocklist, before anything is fetched: a blocked name, or code with a blocked hash under any name, is not opened
-  const blocked = nameBlock(blocklist, name) || hashBlock(blocklist, rec.sha256);
-  if (blocked) { stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
+  let rec = isK(name) ? null : names[name];
+  if (!rec && !isK(name)) { S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
+  if (refuseBlocked(name, rec && rec.sha256)) return;
   stopApp();
-  current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
-  S.verify = S.lane = null; S.phase = 'fetching ' + esc(name) + ' from Arweave...'; bar();
+  current = name; $('home').hidden = true; $('addr').value = shown(name);
+  S.verify = S.lane = null;
+  if (isK(name)) {
+    kRecs.delete(name);                                             // nothing of an earlier lookup is used: the record is the one read now
+    rec = await lookupK(name);
+    if (!rec || current !== name || refuseBlocked(name, rec.sha256)) return;
+  }
+  S.phase = 'fetching ' + esc(shown(name)) + ' from Arweave...'; bar();
   let html;
   try {
     const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + esc(src) + '...'; bar(); } });
     html = got.text;
-    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source);
+    S.verify = nameSource(rec) + ' &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source);
   } catch (e) { S.phase = '<span class="bad">' + esc(e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;
   let sealedHtml;
-  try { sealedHtml = (await sealApp(html)).html; } catch (e) { S.phase = '<span class="bad">' + esc(name) + NAME_END + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
+  try { sealedHtml = (await sealApp(html)).html; } catch (e) { S.phase = '<span class="bad">' + esc(shown(name)) + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
   if (current !== name) return;
   frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');               // NOT allow-same-origin: an opaque origin, nothing of this page is reachable
@@ -117,7 +156,7 @@ async function open(name) {
   frame.title = rec.title || name;
   sealedNow = sealedHtml; frame.srcdoc = appHtml ? appHtml.createHTML(sealedHtml) : sealedHtml;
   $('view').append(frame);
-  S.phase = 'starting ' + esc(name); bar();
+  S.phase = 'starting ' + esc(shown(name)); bar();
 }
 
 // ---- the app's messages (only from its own frame)
@@ -126,7 +165,7 @@ window.addEventListener('message', async e => {
   const m = e.data; if (!m || m.kb !== KB) return;
   // Everything below may wait (a node, the person). The answer goes only to the frame that asked, and only while it is still the open app: after
   // the person moves on, a late result is stopped and dropped, never attached to the next app (whose frame is another).
-  const f = frame, name = current, rec = names[name];
+  const f = frame, name = current, rec = recOf(name);
   const live = () => frame === f && current === name;
   const post = msg => { if (live()) f.contentWindow.postMessage(msg, '*'); };
   if (m.type === 'ready') {
@@ -286,7 +325,7 @@ function askAbility(name, what) {
   confirming = true;
   return new Promise(resolve => {
     const d = $('perm');
-    $('p-app').textContent = name + NAME_END; $('p-what').textContent = what;
+    $('p-app').textContent = shown(name); $('p-what').textContent = what;
     const done = ok => { d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; confirming = false; resolve(ok); };
     $('p-ok').onclick = () => done(true); $('p-no').onclick = () => done(false); d.onclose = () => { confirming = false; resolve(false); };
     d.showModal();
@@ -296,7 +335,7 @@ function askAbility(name, what) {
 function confirmKasia(name, r) {
   return new Promise(resolve => {
     const d = $('kconfirm');
-    $('k-app').textContent = name + NAME_END; $('k-to').textContent = visible(r.to);
+    $('k-app').textContent = shown(name); $('k-to').textContent = visible(r.to);
     $('k-what').textContent = r.kind === 'handshake'
       ? (r.theirAlias ? 'Accept the conversation (a reply handshake).' : 'Start a conversation (a handshake).') + ' It pays them ' + Number(HANDSHAKE_SOMPI) / 1e8 + ' test KAS, as Kasia does.'
       : 'This encrypted message (only they can read it):';
@@ -310,7 +349,7 @@ function confirmKasia(name, r) {
 function confirmOrder(name, rec, order, secret = null, limit = null) {
   return new Promise(resolve => {
     const d = $('confirm');
-    $('c-app').textContent = name + NAME_END;
+    $('c-app').textContent = shown(name);
     $('c-lane').textContent = rec.lane.subnetworkId.slice(0, 8);
     $('c-order').textContent = visible(JSON.stringify(order, null, 1));
     $('c-kind').textContent = order.t;
@@ -335,14 +374,16 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
 }
 
 // ---- the address bar
-// An app's address is a path ending in its name: https://<site>/canvas.kaspa (the Arweave manifest's fallback and GitHub Pages' 404.html send any
-// path to this page). Moving between apps changes the path without reloading. Old #canvas links still open.
+// An app's address is a path ending in its name: https://<site>/canvas.kaspa, or https://<site>/name.k for a dotK name (the Arweave manifest's
+// fallback and GitHub Pages' 404.html send any path to this page). Moving between apps changes the path without reloading. Old #canvas links still open.
 const base = () => location.pathname.replace(/[^/]*$/, '');
-const fromPath = () => { const last = decodeURIComponent(location.pathname.split('/').pop() || ''); return /\.kaspa$/i.test(last) ? parseAddress(last) : null; };
-const goTo = n => { history.pushState(null, '', base() + (n ? n + NAME_END : '')); route(); };
+/** The app id a typed or linked name means: "canvas" (canvas.kaspa), "name.k" (a dotK name), or null. */
+const idOf = s => { const k = parseKAddress(s); return k ? k + K_END : parseAddress(s); };
+const fromPath = () => { const last = decodeURIComponent(location.pathname.split('/').pop() || ''); return /\.(kaspa|k)$/i.test(last) ? idOf(last) : null; };
+const goTo = n => { history.pushState(null, '', base() + (n ? shown(n) : '')); route(); };
 const go = () => {
-  const v = $('addr').value, other = otherRegistry(v), n = parseAddress(v);
-  if (other) { S.phase = '<span class="bad">' + esc(v.trim()) + ' is a ' + other + ' name: this browser opens ' + NAME_END + ' names (its own registry)</span>'; bar(); return; }
+  const v = $('addr').value, other = otherRegistry(v), n = idOf(v);
+  if (other) { S.phase = '<span class="bad">' + esc(v.trim()) + ' is a ' + other + ' name: this browser opens ' + NAME_END + ' names (its own list) and .k names (dotK)</span>'; bar(); return; }
   goTo(n);
 };
 $('go').addEventListener('click', go);
