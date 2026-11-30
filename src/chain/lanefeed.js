@@ -398,7 +398,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     const id = txIdOf(kaspa, t);
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
-    let sender = key ? outs.get(key) : null;
+    let sender = key ? outs.get(key) : null, minedBy = null;
     if (sender) {
       // a coin made by an earlier lane transaction (known here, so the feed need not name it): its spender must still have signed for it. An
       // unproven earlier transaction could have made a coin carrying anybody's script.
@@ -416,11 +416,13 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       // The coin is from outside the lane, named by the feed, and the signature too: the id covers neither. So the signatures must be the ones a
       // real block mined (txproof.js: the block's header and the merkle path to it). Then the signature is checked against the named coin.
       const why = minedProblem({ t, mined: e.mined, verify: (hd, h) => verifyHeader(kaspa, hd, h), targetOk });
+      if (why && targetOk(0n) === null) throw new Error('no difficulty to judge mined blocks against yet: reading again later');   // not the feed's fault
       if (why) throw lie('an order paid from a coin outside the lane is not proven mined (' + id.slice(0, 12) + '): ' + why);
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry0.amount), scriptPublicKey: spkHexOf(e.entry0.scriptPublicKey) } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r === 'bad') throw lie('the lane feed named a coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
       if (r === 'ok') { const spk = spkHexOf(e.entry0.scriptPublicKey); sender = { addr: addrOf(spk), spk }; }
+      minedBy = String(e.mined.block).toLowerCase();                  // must also turn out published (createMinedCheck)
     }
     // (rules version 14) a keep-alive renewal's second input is the renewer's coin (src/chain/indexer.js renewalOf): resolved like the first, from a lane
     // transaction already checked or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names neither (one older than rules
@@ -450,7 +452,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     // every input, and only a sender established above (a chained lane output, or a named coin whose signature checked) is put back.
     const bare = x => { const { verboseData: _unchecked, ...rest } = x; return rest; };
     return {
-      ...t, verboseData: { transactionId: id }, fromFeed: true,       // (its sender is checked here: the page's own signature check skips it)
+      ...t, verboseData: { transactionId: id }, fromFeed: true, minedBy,   // (its sender is checked here: the page's own signature check skips it)
       inputs: t.inputs.map((x, i) => (i === 0 && sender ? known(sender, bare(x)) : i === 1 && second ? known(second, bare(x)) : bare(x))),
     };
   }
@@ -484,6 +486,56 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       }
       if (held.length > 4000) held.splice(0, held.length - 4000);
       return { removedChainBlockHashes: removed, chainBlockAcceptedTransactions: blocks };
+    },
+  };
+}
+
+// ---- were the blocks that mined orders ever published?
+// A block's header and merkle path prove an order's signatures were mined (txproof.js), and its work is checked against the chain's difficulty; but work
+// alone does not show the block was published. A block kept private, at a target up to EASY_FACTOR times easier than the chain's, could carry
+// re-signed copies of many orders for a fraction of one block's work. So every block said to have mined an order paid from outside the lane must also be
+// known to a node other than the one it came from: the second node whenever there is one (a first node working with a feed cannot vouch for it), else,
+// for a feed's, the node; the node's own wait for the second node. Unknown to the node asked (it answers that it has no such header) while the block that accepted the order is recent (MINED_RECENT_DAA), it was never published, and
+// whoever sent it lied. Older blocks may already be pruned (nodes keep about a day and a half), so those are counted, not judged. A block just
+// accepted is given MINED_SETTLE_DAA to reach every node first. `daa`: the accepting chain block's DAA score (checked by the lane proofs), never the
+// mined header's own, which whoever made it chose.
+export const MINED_RECENT_DAA = 24 * 3600 * 10, MINED_SETTLE_DAA = 600;
+export function createMinedCheck({ node, witness = null, onLie = () => {}, recent = MINED_RECENT_DAA, settle = MINED_SETTLE_DAA }) {
+  const wit = () => (typeof witness === 'function' ? witness() : witness);
+  const pending = new Map(), done = new Set();
+  const stats = { confirmed: 0, old: 0, unchecked: 0, pending: 0 };
+  // true: it has the block; false: it says it has no such header; null: no answer (asked again later)
+  const knows = async (n, hash) => {
+    try { const r = await n.getBlock({ hash, includeTransactions: false }); return !!(r && r.block && r.block.header); }
+    catch (e) { return /cannot find|not found/i.test(String((e && e.message) || e)) ? false : null; }
+  };
+  return {
+    stats,
+    note(hash, daa, who) { const h = String(hash).toLowerCase(); if (!/^[0-9a-f]{64}$/.test(h) || done.has(h) || pending.has(h)) return; pending.set(h, { daa: Number(daa), who }); stats.pending = pending.size; },
+    async check() {
+      if (!pending.size) return;
+      const w = wit();
+      let now = null;
+      for (const n of [w, node].filter(Boolean)) { try { now = Number((await n.getBlockDagInfo()).virtualDaaScore); break; } catch { /* the next */ } }
+      if (now === null) return;
+      for (const [h, m] of [...pending]) {
+        const finish = k => { pending.delete(h); done.add(h); stats[k]++; };
+        if (now - m.daa < settle) continue;
+        const asked = w ? [w] : m.who === 'feed' ? [node] : [];                 // never the block's own source
+        if (!asked.length) { if (now - m.daa > recent) finish('unchecked'); continue; }   // the node's own, and no second node yet
+        let known = false, unknown = 0;
+        for (const n of asked) { const r = await knows(n, h); if (r === true) { known = true; break; } if (r === false) unknown++; }
+        if (known) finish('confirmed');
+        else if (unknown === asked.length) {
+          if (now - m.daa > recent) { finish('old'); continue; }
+          finish('unchecked');
+          onLie('the block said to have mined an order (' + h.slice(0, 12) + ') is unknown to ' + (w ? 'the second node' : 'the node')
+            + ': it was never published, so those signatures are not the ones the chain accepted', m.who);   // (a dishonest second node can cause this too, as with every check it joins)
+          return;
+        }
+      }
+      stats.pending = pending.size;
+      if (done.size > 20000) done.clear();
     },
   };
 }

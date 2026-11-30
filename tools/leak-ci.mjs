@@ -39,7 +39,20 @@ try {
       const r = await page.evaluate(() => window.__leaks);
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); if (mode === 'fix') result.fixAll = r.out;
     }
+    // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
+    // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)
+    await page.goto(DEV + '/'); await page.waitForTimeout(1500);
+    const pg = await page.evaluate(async () => {
+      let refused = false;
+      try { document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<script>parent.__sd = 1</script>"></iframe><img src="data:x" onerror="window.__h = 1">'); } catch { refused = true; }
+      await new Promise(r => setTimeout(r, 1500));
+      return { tt: typeof trustedTypes !== 'undefined', refused, srcdoc: window.__sd === 1, handler: window.__h === 1 };
+    });
     await browser.close();
+    const pageOk = !pg.srcdoc && !pg.handler;
+    if (!pageOk) failed++;
+    console.log((pageOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'the page: Trusted Types ' + (pg.tt ? 'on' : 'MISSING') + ', injected markup ' + (pg.refused ? 'refused' : 'written')
+      + ', srcdoc frame ' + (pg.srcdoc ? 'RAN SCRIPT' : 'ran nothing') + ', inline handler ' + (pg.handler ? 'RAN' : 'blocked'));
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;
     if (!controlOk || !fixOk) failed++;
     console.log((controlOk && fixOk ? 'ok   ' : 'FAIL ') + name.padEnd(9) + 'control leaked ' + result.control.length + ' (' + (result.control.join(', ') || 'none: the probes saw nothing, so this browser proves nothing') + '); '

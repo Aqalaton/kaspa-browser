@@ -2,6 +2,7 @@
 // orders an app may ask the browser to sign. The browser reads the lane with src/lane/replay.js, which keeps every order of the lane with the tick it
 // landed on; replaying those events (advance to e.t, apply e.o as e.a) gives the state the app's rules give.
 import { encodeOrder, payloadDepth, hasBadKey, MAX_DEPTH } from '../chain/sender.js';
+import { WORDS } from './bip39-english.js';
 
 const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && JSON.stringify(x.o) === JSON.stringify(y.o));
 export const DIFF_WINDOW = 2000;     // events compared from the end of what was sent (a reorganisation is never deeper than that many orders here)
@@ -52,3 +53,34 @@ export function orderRefusal(o) {
   if (hasBadKey(o)) return 'the order uses a reserved key';
   return null;
 }
+
+// ---- orders signed without being shown ("don't ask again")
+// An app can draw an imitation of the wallet inside its box, and anything the person types there can leave only inside an order. Orders the
+// person said not to be asked about are therefore still shown when they carry what looks like a secret: six or more secret-phrase words in a row
+// across its text fields (numbers, punctuation and words under 3 letters between them ignored), a 64-character hex string (a private key), or any unbroken run of 44 or more letters, digits
+// and + / _ - (a key, or a phrase written in base64 or the like; a Kaspa address is such a run, so an order naming an address is shown too).
+// This catches a secret copied as it is. An app built to smuggle one out in pieces or in a code of its own can still do it: the paper says so.
+const SEED_WORDS = new Set(WORDS);
+export const SECRET_RUN_WORDS = 6, SECRET_RUN_CHARS = 44;
+/** Why this order must be shown even if the person said not to ask again for its kind, or null. */
+export function secretInOrder(o) {
+  let text; try { text = JSON.stringify(o); } catch { return 'it cannot be written down'; }
+  if (/[0-9a-f]{64}/i.test(text)) return 'it contains a 64-character hex string, which is what a private key looks like';
+  if (new RegExp('[A-Za-z0-9+/_-]{' + SECRET_RUN_CHARS + ',}').test(text)) return 'it contains a long unbroken string, which could be a key or an encoded secret phrase';
+  const values = [], walk = v => { if (typeof v === 'string') values.push(v); else if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k]); };
+  walk(o);                                                           // the values only, in order: field names are the app's, not typed text
+  let run = 0;
+  for (const w of values.join(' ').toLowerCase().split(/[^a-z]+/)) {
+    if (w.length < 3) continue;                                      // every seed word has 3 letters or more: "a", "b" and numbers do not break a run
+    run = SEED_WORDS.has(w) ? run + 1 : 0;
+    if (run >= SECRET_RUN_WORDS) return 'it contains ' + SECRET_RUN_WORDS + ' or more secret-phrase words in a row';
+  }
+  return null;
+}
+
+// ---- the markup the browser page writes (loader.js, through its Trusted Types policy "kb-page")
+// Only markup is judged (inside a tag), never text, so an escaped node message that happens to read "on=" or "javascript:" passes. Markup that
+// could make a frame, a script, a handler or a link to script is written as escaped text instead, so it shows and runs nothing.
+export const UNSAFE_HTML = /<\s*\/?\s*(iframe|frame|script|object|embed|base|meta|link|form|style|svg|math|template)\b|<[^>]*(\son[a-z]+\s*=|javascript:|srcdoc)/i;
+const escText = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const pageMarkup = s => (UNSAFE_HTML.test(String(s)) ? escText(s) : String(s));

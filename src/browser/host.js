@@ -1,6 +1,6 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
-import { createLaneSource, createLaneCheck, laneKeyOf } from '../chain/lanefeed.js';
+import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf } from '../chain/lanefeed.js';
 import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { diffEvents, KB } from './protocol.js';
@@ -31,6 +31,8 @@ export async function connectWitness(kaspa, networkId, avoidUrl) {
   return null;
 }
 
+export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
+
 /**
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
@@ -39,15 +41,24 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
-  // verified tip's is refused (a block anyone could mine). The second node's tip when there is one, else the node's; refreshed every minute.
+  // verified tip's is refused (a block anyone could mine). The hardest of both nodes' verified tips, refreshed every minute: a first node showing a
+  // branch of its own could otherwise set an easy reference. So the page waits up to WITNESS_WAIT_MS for the second node before taking one, and
+  // does not start the lane without one (an order from outside the lane could not be judged).
   let refTarget = null;
+  const wit = () => (typeof witness === 'function' ? witness() : witness);
   const refreshTarget = async () => {
-    const w = typeof witness === 'function' ? witness() : witness;
-    for (const n of [w, rpc].filter(Boolean)) {
-      try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); if (v.ok) { refTarget = v.target; return; } } catch { /* the next */ }
+    let best = null;
+    for (const n of [wit(), rpc].filter(Boolean)) {
+      try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); if (v.ok && (best === null || v.target < best)) best = v.target; } catch { /* the next */ }
     }
+    if (best !== null) refTarget = best;
   };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  onStatus({ phase: 'finding a second node' });
+  for (let t = 0; t < WITNESS_WAIT_MS && (wit() === null || wit() === undefined); t += 500) await sleep(500);   // false: none was found
   await refreshTarget();
+  for (let i = 0; i < 20 && refTarget === null; i++) { await sleep(3000); await refreshTarget(); }
+  if (refTarget === null) throw new Error("no node gave a tip that checks out, so the chain's difficulty is unknown: reload to try other nodes");
   const targetTimer = setInterval(refreshTarget, 60000);
   const targetOk = t => (refTarget === null ? null : t <= refTarget * EASY_FACTOR);
   const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, log }) : rpc;
@@ -56,8 +67,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
   const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
+  // every block said to have mined an order from outside the lane must turn out to be published (lanefeed.js createMinedCheck)
+  const mc = createMinedCheck({ node: rpc, witness, onLie: (why, who) => lieSink(why, who) });
+  stats.mined = mc.stats;
   const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk,
-    onLie: why => lieSink(why, 'node'), log });
+    onLie: why => lieSink(why, 'node'), onMined: (h, daa, who) => mc.note(h, daa, who), log });
   const startTick = idx.world.tick;
   onStatus({ ...stats, phase: 'replaying the lane' });
   await idx.catchUp(n => onStatus({ ...stats, phase: 'replaying the lane: ' + n + ' blocks' }));
@@ -65,10 +79,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // must not show lane activity the feed has not sent; and each stretch of the lane's history is proven at its last block (src/chain/lanefeed.js)
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
   // (a reload) is the way on; the loader then skips the feed that failed.
-  let sent = [], stopped = false;
+  let sent = [], stopped = false, minedTimer = null;
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
-    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop();
+    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer);
     post({ kb: KB, type: 'halt', why });
     onStatus({ ...stats });
   };
@@ -82,9 +96,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   onStatus({ ...stats, phase: 'checking the lane against the chain' });
   await lc.check();                                                  // the tip first: the history check judges blocks against the verified tip
   await proveHistory();
+  await mc.check();
   lieSink = halt;
   if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();
+  minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
   const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
@@ -102,5 +118,5 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
+  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; } };
 }

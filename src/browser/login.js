@@ -1,6 +1,6 @@
 // The browser's login: a wallet panel that drops down on the right, under the wallet button (README.md). TESTNET ONLY.
 // The key stays in this page: kept in memory once unlocked, and saved only if the person chooses, encrypted with their password (PBKDF2-SHA256
-// 250,000 rounds -> AES-GCM; only the ciphertext and the address are stored). Nothing here is sent anywhere.
+// 600,000 rounds, the common recommendation for PBKDF2-SHA256 today -> AES-GCM; a wallet saved with fewer rounds opens and is saved again with 600,000; only the ciphertext and the address are stored). Nothing here is sent anywhere.
 // The real login always dims the whole page, the browser's own bar included: an app can only draw inside its box (and has no network).
 // Every field says what it needs under itself, as you type; a button is never silently greyed out: pressing it points at what is missing.
 // A wallet is a 24-word secret phrase (seed.js: the same words open the same address in other Kaspa wallets); a bare private key still works.
@@ -9,11 +9,33 @@ import { loadKaspa } from '../chain/sdk.js';
 import { phraseProblem, walletFromPhrase, newWallet, quizPositions, phraseWords, isSeedWord, suggestWord } from './seed.js';
 
 const VAULT = 'kb.vault', OLD_VAULT = 'pmmo.vault.main';          // OLD_VAULT: a login saved by the earlier full-page gate, still read
-const ITER = 250_000, FAUCET = 'https://faucet-tn10.kaspanet.io', PW_MIN = 8;
+const ITER = 600_000, FAUCET = 'https://faucet-tn10.kaspanet.io', PW_MIN = 8;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = u8 => btoa(String.fromCharCode(...u8)), unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } }, del: k => { try { localStorage.removeItem(k); } catch {} } };
 const short = a => a.slice(0, 16) + '...' + a.slice(-6);
+// A page whose web origin other people's pages share could have a saved wallet read by any of them, so such a copy saves none: GitHub Pages (one
+// origin per account), and a gateway serving Arweave data by path (<gateway>/<43-character id>/..., as arweave.net does), whose origin serves
+// everything on Arweave. Gateways that move each id to a sandbox subdomain of its own (52 base32 letters, as turbo-gateway.com and ar.io do), and
+// Arweave names, which have their own subdomain, are not shared.
+export const sharedOrigin = (host, path = '/') => /\.github\.io$/i.test(String(host))
+  || (/^\/[A-Za-z0-9_-]{43}(\/|$)/.test(String(path)) && !/^[a-z2-7]{52}\./i.test(String(host)));
+const SHARED_ORIGIN = typeof location !== 'undefined' && sharedOrigin(location.hostname, location.pathname);
+/** An Arweave id's sandbox subdomain label, as ar.io gateways name it: the id's 32 bytes in lower-case base32, no padding (52 letters). */
+export function sandboxOf(id) {
+  const b = Uint8Array.from(atob(String(id).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const A = 'abcdefghijklmnopqrstuvwxyz234567';
+  let bits = 0, v = 0, out = '';
+  for (const x of b) { v = ((v << 8) | x) & 0xffff; bits += 8; while (bits >= 5) { out += A[(v >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += A[(v << (5 - bits)) & 31];
+  return out;
+}
+/** Where a copy opened by path at a gateway should move to: the same address on its id's own sandbox subdomain; null if it is not such a copy. */
+export function sandboxAddress(loc) {
+  const m = String(loc.pathname).match(/^\/([A-Za-z0-9_-]{43})(\/|$)/);
+  if (!m || loc.protocol !== 'https:' || /\.github\.io$/i.test(loc.hostname) || /^[a-z2-7]{52}\./i.test(loc.hostname)) return null;
+  return 'https://' + sandboxOf(m[1]) + '.' + loc.host + loc.pathname + loc.search + loc.hash;
+}
 
 async function deriveKey(password, salt, iter) {
   const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
@@ -25,8 +47,8 @@ async function saveVault(privateKeyHex, address, password, phrase = null) {     
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(password, salt, ITER), enc.encode(JSON.stringify(phrase ? { k: privateKeyHex, m: phrase } : { k: privateKeyHex }))));
   return store.set(VAULT, JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), iter: ITER, address }));
 }
-async function openVault(v, password) {
-  try { return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.iv) }, await deriveKey(password, unb64(v.salt), v.iter), unb64(v.ct)))).k; }
+async function openVaultAll(v, password) {
+  try { return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.iv) }, await deriveKey(password, unb64(v.salt), v.iter), unb64(v.ct)))); }
   catch { throw new Error('Wrong password.'); }                     // AES-GCM refuses anything not encrypted with this password
 }
 const forget = () => { store.del(VAULT); store.del(OLD_VAULT); };
@@ -169,9 +191,9 @@ export function showLogin(network = 'testnet-10') {
         if (performance.now() < waitUntil) return;
         busy(btn, true, 'Unlocking...'); pw.say('');
         try {
-          const hex = await openVault(v, pw.input.value), address = await addressOf(hex);   // worked out from the key: the stored address is only a label
+          const all = await openVaultAll(v, pw.input.value), hex = all.k, address = await addressOf(hex);   // worked out from the key: the stored address is only a label
           if (address !== v.address) throw new Error('This saved login does not match its own key (it was changed). Use "Forget this login", then your words.');
-          if (v.key === OLD_VAULT) { await saveVault(hex, address, pw.input.value); store.del(OLD_VAULT); }
+          if (v.key === OLD_VAULT || !(v.iter >= ITER)) { await saveVault(hex, address, pw.input.value, all.m || null); if (v.key === OLD_VAULT) store.del(OLD_VAULT); }
           finish({ privateKeyHex: hex, address });
         }
         catch (e) {
@@ -328,6 +350,13 @@ export function showLogin(network = 'testnet-10') {
 
     // step 2 (both ways): remember this wallet on this device with a password, or not
     function passwordView(hex, address, back, step, phrase = null) {
+      if (SHARED_ORIGIN) {                     // a page here shares its storage with every other page of the same account: nothing is saved
+        show(head('Log in for this tab', 'This copy of the browser is served from ' + location.hostname + ', where pages other people publish share its storage and could read what is saved. So it does not save wallets: you will type your words again next time. A copy opened through its own subdomain or an Arweave name can save it.', step),
+          h('div', { class: 'mono addr', title: address }, short(address)),
+          h('button', { class: 'main', onclick: () => { made = null; finish({ privateKeyHex: hex, address }); } }, 'Log in without saving'),
+          h('div', { class: 'links' }, h('button', { class: 'link', onclick: back }, 'Back')));
+        return;
+      }
       const pw1 = field('New password', h('input', { type: 'password', autocomplete: 'new-password' }), 'At least ' + PW_MIN + ' characters.');
       const pw2 = field('Confirm password', h('input', { type: 'password', autocomplete: 'new-password' }));
       const banner = h('div', { class: 'banner', role: 'alert' }), btn = h('button', { class: 'main' }, 'Save and log in');

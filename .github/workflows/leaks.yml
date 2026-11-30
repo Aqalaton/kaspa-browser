@@ -19,6 +19,7 @@ jobs:
         with:
           node-version: 20
       - run: npm install
-      - run: npm i --no-save playwright@1.65.1
+      # the newest Playwright each run, so its browsers are this week's: a pinned version would keep testing old browsers
+      - run: npm i --no-save playwright@latest
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: node tools/leak-ci.mjs

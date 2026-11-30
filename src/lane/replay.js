@@ -33,7 +33,9 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
  */
-export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, log = () => {} }) {
+// `onMined(blockHash, daa, who)`: each block said to have mined an order paid from outside the lane, with the DAA score of the chain block that
+// accepted it and who sent it ('feed' or 'node'), for the check that it was published (lanefeed.js createMinedCheck).
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
@@ -71,6 +73,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
         // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
         else if (PLAIN_SIG.test(String(t.inputs[0] && t.inputs[0].signatureScript || ''))) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
       }
+      if (a && t.minedBy) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
       a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;
       list.push({ o, a });
@@ -130,7 +133,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (!isLaneTx(t, sub) || t.fromFeed) continue;
       const bh = t.verboseData && t.verboseData.blockHash;
       const m = bh ? await minedBlock(String(bh).toLowerCase()) : { why: 'the node did not say which block mined it' };
-      if (m.hashes && m.hashes.has(txHash(t))) t.minedOk = true; else { t.minedOk = false; t.minedWhy = m.why || 'that block did not mine these signatures'; }
+      if (m.hashes && m.hashes.has(txHash(t))) { t.minedOk = true; t.minedBy = String(bh).toLowerCase(); } else { t.minedOk = false; t.minedWhy = m.why || 'that block did not mine these signatures'; }
     }
   }
 

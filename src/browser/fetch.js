@@ -25,7 +25,12 @@ export async function sha256Hex(bytes) {
 const RTC_NAMES = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate', 'RTCRtpSender', 'RTCRtpReceiver',
   'RTCRtpTransceiver', 'RTCDtlsTransport', 'RTCIceTransport', 'RTCSctpTransport', 'RTCCertificate', 'RTCDTMFSender', 'RTCEncodedAudioFrame', 'RTCEncodedVideoFrame',
   'RTCRtpScriptTransform', 'RTCPeerConnectionIceEvent', 'RTCDataChannelEvent', 'RTCTrackEvent', 'RTCError', 'RTCErrorEvent', 'RTCStatsReport'];
-export const NO_WEBRTC = RTC_NAMES.map(n => 'delete window.' + n + ';').join('') + '\n';
+// Then, where the browser has Trusted Types: the browser's page requires them (index.html), and the app's frame inherits that, so an app could
+// write no HTML from a string. A pass-through default policy, made inside the box, gives the app back innerHTML and the like. It loosens nothing
+// that guards the box (the app's own policy still allows no script but its one, and no network). An app that replaces `trustedTypes` with a
+// function of its own only stops its own HTML writes; the removal above has already run, and this line cannot throw.
+const TT_PASS = 'try{if(window.trustedTypes&&!window.trustedTypes.defaultPolicy)window.trustedTypes.createPolicy("default",{createHTML:function(s){return s}})}catch(e){}';
+export const NO_WEBRTC = RTC_NAMES.map(n => 'delete window.' + n + ';').join('') + TT_PASS + '\n';
 
 /** The policy for an app whose one script has this SHA-256 (base64): nothing from the network, and no script but that one. */
 export const appCsp = scriptHashB64 => "default-src 'none'; script-src 'sha256-" + scriptHashB64 + "'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";

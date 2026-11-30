@@ -57,8 +57,9 @@ async function viaFeed(entries, targetOk = anyTarget) {
   const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk, fetchImpl: async () => ({ ok: true, text: async () => body }) });
   let first = true;
   const src = { getVirtualChainFromBlockV2: async a => (first ? (first = false, feed.getVirtualChainFromBlockV2(a)) : empty) };
-  const idx = createLaneReplay({ rpc: src, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET });
-  try { await idx.catchUp(); return { senders: idx.world.ev.map(e => e.a) }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
+  const notes = [];
+  const idx = createLaneReplay({ rpc: src, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, onMined: (h, d, w) => notes.push([h, d, w]) });
+  try { await idx.catchUp(); return { senders: idx.world.ev.map(e => e.a), notes }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
 }
 const entry = (t, extra = {}) => ({ transactionId: TXID, mergeIndex: 1, tx: t, entry0: victim.entry, mined: proofOf(minedBlock, 1), ...extra });
 const honest = await viaFeed([entry(tx)]);
@@ -132,6 +133,54 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const idx = createLaneReplay({ rpc: node, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => lies.push(w) });
   await idx.catchUp();
   ok(idx.world.ev.length === 0 && lies.length === 1 && /do not hash to its id/.test(lies[0]), 'a node that rewrites an order\'s payload under its real id is caught, and the rewritten order is not played');
+}
+
+// ---- a proven order's mining block must turn out published: known to a node other than its source (lanefeed.js createMinedCheck)
+{
+  ok(honest.notes && honest.notes.length === 1 && honest.notes[0][0] === minedBlock.hash.toLowerCase() && honest.notes[0][1] === 5005 && honest.notes[0][2] === 'feed',
+    "a feed's proven order reports the block that mined it, with the DAA score of the block that accepted it (not the mined header's own)");
+  const noRef = await viaFeed([entry(tx)], () => null);
+  ok(noRef.why && !noRef.lie && /no difficulty/.test(noRef.why), "with no difficulty to judge against yet, a feed's proof is not called a lie (it is read again later)");
+  const { createMinedCheck } = await import('../src/chain/lanefeed.js');
+  const H = 'ab'.repeat(32), NOW = 10_000_000;
+  const nodeOf = (has, now = NOW) => ({ getBlockDagInfo: async () => ({ virtualDaaScore: String(now) }),
+    getBlock: async ({ hash }) => { if (has === 'down') throw new Error('timeout'); if (has.includes(hash)) return { block: { header: {} } }; throw new Error('RPC Server (remote error) -> cannot find header ' + hash); } });
+  const run = async (who, daa, node, witness = null) => { const lies = []; const mc = createMinedCheck({ node, witness, onLie: (w, by) => lies.push([w, by]) }); mc.note(H, daa, who); await mc.check(); return { lies, st: { ...mc.stats } }; };
+  let r = await run('feed', NOW - 5000, nodeOf([H]));
+  ok(r.lies.length === 0 && r.st.confirmed === 1, 'a mining block the node knows is confirmed published');
+  r = await run('feed', NOW - 5000, nodeOf([]));
+  ok(r.lies.length === 1 && r.lies[0][1] === 'feed' && /never published/.test(r.lies[0][0]), "THE ATTACK: a recent mining block no node knows (a header with enough work, kept private) is caught as the feed's lie");
+  r = await run('feed', NOW - 5000, nodeOf([]), nodeOf([H]));
+  ok(r.lies.length === 0 && r.st.confirmed === 1, 'known to the second node though not the first: published');
+  r = await run('feed', NOW - 5000, nodeOf([H]), nodeOf([]));
+  ok(r.lies.length === 1, "a first node vouching for a feed's private block does not help once a second node is there: it is the second node that is asked");
+  r = await run('feed', NOW - 30 * 3600 * 10, nodeOf([]));
+  ok(r.lies.length === 0 && r.st.old === 1, 'a block older than nodes keep is counted as too old to judge, not called a lie');
+  r = await run('feed', NOW - 100, nodeOf([]));
+  ok(r.lies.length === 0 && r.st.pending === 1, 'a block accepted moments ago is given time to reach the nodes');
+  r = await run('feed', NOW - 5000, nodeOf('down'));
+  ok(r.lies.length === 0 && r.st.pending === 1, 'a node that does not answer is asked again later, not believed either way');
+  r = await run('node', NOW - 5000, nodeOf([]));
+  ok(r.lies.length === 0 && r.st.pending === 1, "a block the node itself served is not checked against that same node: it waits for the second node");
+  r = await run('node', NOW - 5000, nodeOf([H]), nodeOf([]));
+  ok(r.lies.length === 1 && r.lies[0][1] === 'node', "a block the node served that the second node does not know is the node's lie");
+}
+
+// ---- the hashing against real blocks: every transaction's full hash and every block's merkle root, as a testnet-10 node gave them (recorded)
+{
+  const fs = await import('node:fs');
+  const { txHash, merkleRoot, merklePath, merkleRootFromPath } = await import('../src/chain/txproof.js');
+  const real = JSON.parse(fs.readFileSync(new URL('./fixtures/real-blocks.json', import.meta.url), 'utf8'));
+  let txs = 0, txOk = 0, rootOk = 0, pathOk = 0;
+  for (const b of real.blocks) {
+    const hs = b.transactions.map(t => txHash(t));
+    b.transactions.forEach((t, i) => { txs++; if (hs[i] === t.verboseData.hash) txOk++; });
+    if (merkleRoot(hs) === b.header.hashMerkleRoot) rootOk++;
+    if (hs.every((h, i) => merkleRootFromPath(h, i, merklePath(hs, i)) === b.header.hashMerkleRoot)) pathOk++;
+  }
+  const versions = new Set(real.blocks.flatMap(b => b.transactions.map(t => t.version)));
+  ok(txs > 40 && txOk === txs && rootOk === real.blocks.length && pathOk === real.blocks.length && versions.size === 2,
+    'real blocks: ' + txOk + ' of ' + txs + ' full hashes (versions ' + [...versions].join(', ') + ') and ' + rootOk + ' of ' + real.blocks.length + ' merkle roots come out as the node\'s');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');

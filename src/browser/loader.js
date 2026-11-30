@@ -8,22 +8,37 @@
 //      app wrote) before signing it, into the app's own lane only.
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
-import { showLogin } from './login.js';
+import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane } from './host.js';
-import { KB, orderRefusal } from './protocol.js';
+import { KB, orderRefusal, secretInOrder, pageMarkup } from './protocol.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, visibleEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 
+// A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
+// which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
+// gateway, as turbo-gateway.com and ar.io do by themselves (login.js sandboxAddress).
+{ const to = typeof location !== 'undefined' ? sandboxAddress(location) : null; if (to) { location.replace(to); throw new Error('moving to this version\'s own subdomain: ' + to); } }
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Trusted Types, where the browser has them (index.html's policy requires them for every HTML sink): the page writes markup in two places only, both
+// built from escaped text (esc), and the app's sealed HTML into its frame. Markup that slipped past escaping and would make a frame, a script, a
+// handler or a link to script is refused rather than written: a srcdoc frame it made would be of this page's origin and could run script, because
+// the page's script policy must allow inline scripts (every app's frame inherits it). Without Trusted Types, escaping is the only guard.
+// Only markup is judged (inside a tag), never text, so an escaped node message that happens to read "on=" or "javascript:" passes; markup that is
+// refused is shown as escaped text instead, so the bar never breaks.
+const TT = typeof trustedTypes !== 'undefined' ? trustedTypes : null;
+let sealedNow = null;                                                // the one app HTML the app policy lets into a frame
+const pageHtml = TT ? TT.createPolicy('kb-page', { createHTML: pageMarkup }) : null;
+const appHtml = TT ? TT.createPolicy('kb-app', { createHTML: s => { if (s !== sealedNow) throw new Error('refused: not the sealed app'); return s; } }) : null;
+const asHtml = s => (pageHtml ? pageHtml.createHTML(s) : s);
 const S = { phase: 'starting', node: null, verify: null, lane: null, me: null };
 function bar() {
   const parts = [S.phase];
   if (S.verify) parts.push(S.verify);
   if (S.lane) parts.push(S.lane);
-  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="dim">no second node found: not cross-checked</span>' : ''));
-  $('status').innerHTML = parts.join(' &middot; ');
+  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="dim">no second node found: not cross-checked</span>' : ', <span class="dim">looking for a second node: not yet cross-checked</span>'));
+  $('status').innerHTML = asHtml(parts.join(' &middot; '));
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
   const rec = current && names[current];
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
@@ -73,7 +88,7 @@ async function home() {
   current = null; stopApp();
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
-  $('home').innerHTML = '<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>';
+  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>');
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
 }
@@ -101,7 +116,7 @@ async function open(name) {
   frame.setAttribute('sandbox', 'allow-scripts');               // NOT allow-same-origin: an opaque origin, nothing of this page is reachable
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = rec.title || name;
-  frame.srcdoc = sealedHtml;
+  sealedNow = sealedHtml; frame.srcdoc = appHtml ? appHtml.createHTML(sealedHtml) : sealedHtml;
   $('view').append(frame);
   S.phase = 'starting ' + esc(name); bar();
 }
@@ -125,8 +140,9 @@ window.addEventListener('message', async e => {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network); S.node = new URL(rpc.url).host; }
       if (!live()) return;
-      // a second, independent node for the lane check, found in the background (opening the app never waits for it)
-      if (!witnessAsked) { witnessAsked = true; connectWitness(kaspa, rec.network, rpc.url).then(w => { witness = w; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { S.witness = false; bar(); }); }
+      // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
+      // null while it is being found, false if none was
+      if (!witnessAsked) { witnessAsked = true; connectWitness(kaspa, rec.network, rpc.url).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); }); }
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
       const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => visibleEvents(blocklist, ev), witness: () => witness, onStatus: s => {
@@ -138,6 +154,8 @@ window.addEventListener('message', async e => {
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks)</span>' : '');
         S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
+        if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
         bar();
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
@@ -161,10 +179,12 @@ window.addEventListener('message', async e => {
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     const order = JSON.parse(JSON.stringify(m.order));            // exactly what is shown is what is signed
     const times = (autoSent.get(name) || []).filter(t => Date.now() - t < 60000), total = autoSent.get(name + ':n') || 0;
-    const auto = allowed.has(name + ':' + order.t) && times.length < AUTO_PER_MIN && total < AUTO_PER_TAB;
+    // "don't ask again" never covers an order that looks like it carries a secret (protocol.js secretInOrder): that one is shown, saying why
+    const secret = allowed.has(name + ':' + order.t) ? secretInOrder(order) : null;
+    const auto = allowed.has(name + ':' + order.t) && !secret && times.length < AUTO_PER_MIN && total < AUTO_PER_TAB;
     if (!auto) {
       confirming = true;
-      let ok = false; try { ok = await confirmOrder(name, rec, order); } finally { confirming = false; }
+      let ok = false; try { ok = await confirmOrder(name, rec, order, secret); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
     } else { times.push(Date.now()); autoSent.set(name, times); autoSent.set(name + ':n', total + 1); }
     if (!live() || !host || host.halted) { reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
@@ -286,7 +306,7 @@ function confirmKasia(name, r) {
     d.showModal();
   });
 }
-function confirmOrder(name, rec, order) {
+function confirmOrder(name, rec, order, secret = null) {
   return new Promise(resolve => {
     const d = $('confirm');
     $('c-app').textContent = name + NAME_END;
@@ -294,6 +314,8 @@ function confirmOrder(name, rec, order) {
     $('c-order').textContent = visible(JSON.stringify(order, null, 1));
     $('c-kind').textContent = order.t;
     $('c-again').checked = false;
+    $('c-secret').textContent = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : '';
+    $('c-secret').hidden = !secret;
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
     const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allowed.add(name + ':' + order.t); resolve(ok); };

@@ -194,5 +194,39 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(/Paste your private key/.test(keyProblem('   ')), 'an empty key asks for one');
 }
 
+// ---- "don't ask again" never covers an order that looks like it carries a secret; GitHub Pages copies save no wallet
+{
+  const { secretInOrder } = await import('../src/browser/protocol.js');
+  const { sharedOrigin } = await import('../src/browser/login.js');
+  const vec = 'hunt bitter praise lift buyer topic crane leopard uniform network inquiry over';
+  ok(secretInOrder({ t: 'paint', x: 3, y: 4, c: 2 }) === null && secretInOrder({ t: 'say', text: 'see you at the north gate after dinner' }) === null,
+    'ordinary orders and ordinary text are signed without asking, as the person chose');
+  ok(/secret-phrase words/.test(secretInOrder({ t: 'say', text: vec })) && /secret-phrase words/.test(secretInOrder({ t: 'say', text: '1. hunt 2. bitter 3. praise 4. lift 5. buyer 6. topic' }))
+    && /secret-phrase words/.test(secretInOrder({ t: 'say', a: 'HUNT', b: 'bitter', c: 'praise', d: 'lift', e: 'buyer', f: 'topic' })),
+    'six or more secret-phrase words in a row are shown, numbered, in capitals or spread over fields');
+  ok(/hex/.test(secretInOrder({ t: 'say', k: '22'.repeat(32) })) && /long unbroken/.test(secretInOrder({ t: 'say', k: Buffer.from(vec).toString('base64') })),
+    'a private key in hex, or a phrase in base64, is shown');
+  ok(secretInOrder({ t: 'msg', text: 'hunt bitter praise lift buyer' }) === null, 'five seed words are not enough to stop it (ordinary text uses them)');
+  ok(sharedOrigin('aqalaton.github.io') && sharedOrigin('AQALATON.GITHUB.IO') && !sharedOrigin('abc.arweave.net') && !sharedOrigin('localhost'),
+    'a copy served from github.io offers no saving; Arweave and local copies do');
+  ok(sharedOrigin('arweave.net', '/V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w/canvas.kaspa') && !sharedOrigin('kaspabrowser.ar.io', '/canvas.kaspa')
+    && !sharedOrigin('k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.turbo-gateway.com', '/V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w/canvas.kaspa'),
+    'a gateway serving Arweave by path (one origin for everything) offers no saving; a sandbox subdomain of its own, or an Arweave name, does');
+  const { pageMarkup } = await import('../src/browser/protocol.js');
+  const own = 'live, tick 5 &middot; <span class="ok">lane proofs ok</span> &middot; <a href="canvas.kaspa" data-app="canvas">canvas</a>';
+  ok(pageMarkup(own) === own && pageMarkup('node error: on=1, javascript: is just text here') === 'node error: on=1, javascript: is just text here',
+    "the page's own markup, and text that merely reads like a handler or a script link, are written as they are");
+  const bad = ['<iframe srcdoc="<script>parent.x=1</script>"></iframe>', '<img src=x onerror=alert(1)>', '<a href="javascript:alert(1)">x</a>', '<SCRIPT>x</SCRIPT>',
+    '<svg onload=alert(1)>', '<span data-x="srcdoc">y</span>', '< iframe src=x>'];
+  ok(bad.every(b => !/</.test(pageMarkup(b))), 'markup that could make a frame, a script, a handler or a script link is written as escaped text (' + bad.length + ' cases)');
+  const { sandboxOf, sandboxAddress } = await import('../src/browser/login.js');
+  const ID = 'V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w', loc = (u => { const x = new URL(u); return { protocol: x.protocol, hostname: x.hostname, host: x.host, pathname: x.pathname, search: x.search, hash: x.hash }; });
+  ok(sandboxOf(ID) === 'k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa', 'an id\'s sandbox subdomain is named as the gateways name it (the one turbo-gateway.com redirects to)');
+  ok(sandboxAddress(loc('https://arweave.net/' + ID + '/canvas.kaspa?x=1#y')) === 'https://k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.arweave.net/' + ID + '/canvas.kaspa?x=1#y'
+    && sandboxAddress(loc('https://k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.arweave.net/' + ID + '/canvas.kaspa')) === null
+    && sandboxAddress(loc('https://aqalaton.github.io/kaspa-browser/canvas.kaspa')) === null && sandboxAddress(loc('http://127.0.0.1:5197/canvas.kaspa')) === null,
+    'a copy opened by path at a gateway moves to its own subdomain, keeping the address; one already there, GitHub Pages and local copies stay');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);
