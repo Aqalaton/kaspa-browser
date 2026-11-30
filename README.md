@@ -74,9 +74,11 @@ What this protects, and what it does not:
    or it has not confirmed yet), the page signs no order, Kasia message or anything else for an app: it says why, that signing will be possible
    once a second node confirms the chain, and offers to look again. Reading still works. Each build also ships a recent header of the chain
    (`public/reference-header.json`, written by `npm run build` from a node; its hash and proof of work are checked by the page): until the second
-   node's tip is known, the first node cannot claim a difficulty easier than that header's, made generous (16 times, doubled for every month of
-   the header's age: Kaspa's difficulty follows the hash rate, and a build may be opened long after), so a branch of its own must still be mined
-   at a real fraction of the chain's work (`src/chain/reference.js`).
+   node's tip is known, and always after, neither node nor both together can claim a difficulty easier than that header's, made generous
+   (16 times in the header's first 30 days, 32 times up to 60: Kaspa's difficulty follows the hash rate), so a branch of their own must still
+   be mined at a real fraction of the chain's work (`src/chain/reference.js`). A build whose header is more than 60 days old reads no lanes: it
+   says "this version is too old to verify difficulty". Headers are checked one at a time, not as a chain, so that fraction is all a branch
+   costs, per header the page asks for; signing also waits while the verified chain tip has not moved for a minute.
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
    Kaspa path m/44'/111111'/0'/0/0, so the same words open the same wallet in Kaspium, Kasware or Kaspa NG (checked against rusty-kaspa's own
