@@ -61,6 +61,11 @@ What this protects, and what it does not:
    order's sender: only senders the browser checked count. `src/lane/replay.js` keeps every order in the lane with the tick
    it landed on, and undoes reorganisations. The app gets that list and replays it with its own rules.
 
+   **Signing waits for a check that covers what the app shows.** Activity the chain does not show halts the app only after three checks in a
+   row (a block can be seconds from reaching a node), so an app could run on added orders for about 30 s. Nothing is signed for it then: a
+   request to sign waits (up to 30 s, starting a check at once) until the latest check proved the very lane entry the app's state reflects,
+   or proved the lane quiet, with no suspicion pending. On a lane that moves faster than a check takes, signing may wait.
+
    **Single-node mode signs nothing.** Until a second node has confirmed the first node's chain (it is still being looked for, none was found,
    or it has not confirmed yet), the page signs no order, Kasia message or anything else for an app: it says why, that signing will be possible
    once a second node confirms the chain, and offers to look again. Reading still works. Each build also ships a recent header of the chain

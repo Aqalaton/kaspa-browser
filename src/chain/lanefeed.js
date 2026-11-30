@@ -210,13 +210,17 @@ export function checkReferenceOf({ refTargets = [], ownTargets = [], floor = nul
   return ref;
 }
 // `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), applied always, with or without a second node.
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000 }) {
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
-  const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, witness: { checked: 0, skipped: 0, lag: null } };
+  // stats.covered: what the LATEST check vouched for, for signing (src/browser/host.js signable): { tip } of the page's newest lane entry that
+  // check proved (null tip: the page had no entry, or only one older than the finality depth while the chain shows the lane quiet), or null when
+  // the latest check proved nothing or left a suspicion pending (activity the chain does not show, a block off the second node's chain, a tip the
+  // second node never saw). A halt needs HIDE_CHECKS of those in a row (about 30 s); signing need not wait for the halt, only for a clean check.
+  const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, covered: null, rounds: 0, witness: { checked: 0, skipped: 0, lag: null } };
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
-  let timer = null, busy = false, behind = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
+  let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
   // Targets (difficulty) seen on verified headers: from the second node's own tip when there is one, else from the node's. A header whose target is
   // more than EASY_FACTOR times easier than their median is refused: a branch mined at an easy target of its own. The build's floor bounds that
   // reference ALWAYS (src/chain/reference.js): both nodes come from one public list and could both be an attacker's, so neither alone nor the two
@@ -257,7 +261,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
       keepTarget(node === rpc ? ownTargets : refTargets, hv.target);
-      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), end: checkProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
     // Not on the chain: no node could prove the block (none has it, or none has it on its chain), though it is old enough to have settled everywhere
@@ -275,8 +279,10 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const fail = (why, who) => { stats.bad++; onLie(why, who); return false; };
   async function check() {
     if (busy) return null; busy = true;
+    let cover;                                                         // what this check vouches for (stats.covered), if it ends clean
     try {
       let why = null, proved = false;
+      stats.covered = null;                                            // until this check ends clean, nothing is vouched for
       // 1. a block the page played (from the feed): the tips must match
       const at = current();
       if (at && at.hash) {
@@ -288,6 +294,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
           if (why) return fail('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed');
           proved = true;
+          if (at.lane) cover = { tip: at.lane.tip };
           // the second node: if it knows the block, it must be on its chain too (an old block it has pruned says nothing)
           if (wit()) {
             let w = null; try { w = (await wit().getBlock({ hash: at.hash, includeTransactions: false })).block; } catch { /* pruned, or never seen */ }
@@ -308,12 +315,15 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
           // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
-          let odd = null;
+          let odd = null, added = false;
           if (e.active && mine && e.blueScore === BigInt(mine.blue)) {
             if (e.tip !== mine.tip) return fail('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to', 'feed');
+            cover = { tip: mine.tip };                                 // the page's newest entry, proven at the chain's tip
           } else if (e.active && (!mine || e.blueScore > BigInt(mine.blue))) odd = 'the lane moved at blue score ' + e.blueScore + ', but the feed has not sent it (behind or hiding orders)';
-          else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show';
+          else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) { odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show'; added = true; }
+          else cover = { tip: mine ? mine.tip : null };               // quiet: no entry, or only one older than the finality depth, as the chain shows
           behind = odd ? behind + 1 : 0;
+          extra = added ? extra + 1 : 0;                               // possibly added orders: nothing is signed until a check is clean again
           stats.tip = { hash: sink, active: e.active, behind };
           if (behind >= HIDE_CHECKS) return fail(odd, 'feed');
           if (!odd) proved = true;
@@ -367,8 +377,11 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       // 5. nothing proven this round
       if (proved) { stats.proofs++; unchecked = 0; } else unchecked++;
       if (unchecked >= UNCHECKED_MAX) return fail('no node has given a proof that could be checked for ' + UNCHECKED_MAX + ' checks: the lane cannot be checked', 'node');
+      // 6. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
+      //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one)
+      if (proved && cover && !extra && !offAt && !offChain) stats.covered = cover;
       return true;
-    } finally { busy = false; }
+    } finally { busy = false; stats.rounds++; }
   }
   /**
    * The lane's history, stretch by stretch: a proof at a stretch's last block commits to every block of that stretch (each tip includes the one before),

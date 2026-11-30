@@ -57,6 +57,8 @@ function findWitness(network, again = false) {
   witnessAsked = true; witness = null; S.witness = undefined; bar();
   connectWitness(kaspa, network, rpc.url).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
 }
+const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
+const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
@@ -190,6 +192,9 @@ window.addEventListener('message', async e => {
     const solo = crossCheckRefusal({ witness, crossChecked: host.crossChecked });
     if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); showXcheck(name, rec, solo); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
+    // the state the app shows must be covered by a clean lane check before the person is asked (host.js waitSignable): orders a feed added
+    // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
+    if (!(await host.waitSignable(LANE_WAIT_MS))) { reply({ ok: false, error: NOT_COVERED }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
     if (!live()) return;
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
@@ -212,6 +217,7 @@ window.addEventListener('message', async e => {
     const go = sendLine.then(async () => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
+      if (!(await host.waitSignable(LANE_WAIT_MS))) throw new Error(NOT_COVERED);
       return (await senderFor(rec)).sendOrder(order);
     });
     sendLine = go.catch(() => {});

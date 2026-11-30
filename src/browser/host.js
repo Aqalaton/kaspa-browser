@@ -113,7 +113,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // must not show lane activity the feed has not sent; and each stretch of the lane's history is proven at its last block (src/chain/lanefeed.js)
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
   // (a reload) is the way on; the loader then skips the feed that failed.
-  let sent = [], stopped = false, minedTimer = null;
+  let sent = [], stopped = false, minedTimer = null, shown = null;   // shown: the lane entry the app's state reflects (what it was last sent)
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
     stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer);
@@ -135,7 +135,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();
   minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
-  const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const sendAll = () => { if (stats.lie) return; const ev = show(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
     while (!stopped) {
@@ -146,13 +146,29 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });
+      shown = idx.world.lane;
       stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length + ev.filter(e => e.h).length; stats.laneCheck = lc.stats;
       stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));
     }
   })();
-  return { stats, resend: sendAll, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+  // Signing waits for a clean check that covers what the app was shown. A check that finds activity the chain does not show halts the app only after
+  // three in a row (about 30 s: a block can be seconds from reaching a node), so an app could run on added orders that long. Nothing is signed for
+  // it meanwhile: only when the latest check proved the very lane entry the app's state reflects (or proved the lane quiet), with no suspicion
+  // pending (src/chain/lanefeed.js createLaneCheck stats.covered).
+  const signable = () => !stats.lie && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
+  async function waitSignable(ms = 30000) {
+    const end = Date.now() + ms;
+    while (!stats.lie && !signable() && Date.now() < end) {
+      const r = lc.stats.rounds;
+      lc.check().catch(() => {});                                      // one now (none if one is running), rather than waiting for the timer
+      while (lc.stats.rounds === r && !stats.lie && Date.now() < end) await sleep(200);
+      if (!signable()) await sleep(450);                               // the app may be one poll behind the check: let it catch up
+    }
+    return signable();
+  }
+  return { stats, resend: sendAll, waitSignable, get signable() { return signable(); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

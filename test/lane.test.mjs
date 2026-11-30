@@ -107,6 +107,32 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   const hard = await run(c.floor), generous = await run(tip.target), none = await run(null);
   ok(/far easier than the chain/.test(hard), 'single-node mode: a tip mined at an easy target of its own is refused against the build\'s floor at the first check');
   ok(!/far easier/.test(generous) && !/far easier/.test(none), '...while a floor that allows it (or none: before this change) lets it on to the proof check');
+
+  // signing waits for a clean check covering what the app shows (lanefeed.js stats.covered, host.js waitSignable). The proof itself is stubbed
+  // (verifyProof): what is tested is what the check does with its answer.
+  {
+    let chain = { active: true, tip: 'T1', blueScore: 5000n };
+    let mine = { tip: 'T1', blue: '5000' };
+    const lies = [];
+    const lc = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, latest: () => mine, floor: null, onLie: w => lies.push(w), verifyProof: () => chain });
+    await lc.check();
+    ok(lc.stats.covered && lc.stats.covered.tip === 'T1' && !lies.length, 'a check that proves the page\'s newest lane entry at the chain tip vouches for it: signing may go on');
+    mine = { tip: 'T2', blue: '5000' };                               // a feed added an order the chain does not have (same blue, its own tip)
+    await lc.check();
+    ok(lies.length === 1 && /not the one the feed/.test(lies[0]), 'an added order at the chain\'s own lane block is caught at once');
+    lies.length = 0;
+    const lc2 = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, latest: () => mine, floor: null, onLie: w => lies.push(w), verifyProof: () => chain });
+    mine = { tip: 'T1', blue: '5000' }; await lc2.check();
+    mine = { tip: 'T3', blue: '5100' };                               // a feed added a block of its own after the chain's last lane entry
+    await lc2.check();
+    ok(!lies.length && lc2.stats.proofs >= 1 && lc2.stats.covered === null,
+      'activity the chain does not show is not yet a halt (one check), and nothing is vouched for meanwhile (before: "checked" stayed true, so it could be signed)');
+    await lc2.check(); await lc2.check();
+    ok(lies.length === 1 && /does not show/.test(lies[0]), '...three in a row halt the app, about 30 s later');
+    const lc3 = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, latest: () => null, floor: null, verifyProof: () => ({ active: false }) });
+    await lc3.check();
+    ok(lc3.stats.covered && lc3.stats.covered.tip === null, 'a quiet lane the chain shows quiet is vouched for as quiet');
+  }
 }
 
 // ---- a second node must confirm the first node's chain before anything is signed (src/browser/host.js createCrossCheck, used for Kasia)
