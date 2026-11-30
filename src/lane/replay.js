@@ -114,6 +114,9 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
   // Node data: the node gives each transaction's signatures, which its id does not cover (txproof.js). So each lane transaction must be in the block
   // the node says mined it: that block's header must hash to it, meet a real target (targetOk), and its merkle root must cover exactly the
   // transactions the node gives for it, this one included. Each block is fetched once. (A feed's transactions carry their proof: lanefeed.js.)
+  // A feed can do better: it sends the previous transaction that made the coin, whose id proves the coin (lanefeed.js coinFromPrev), and a re-signed
+  // copy fails even if a miner mined it. A node cannot be asked for that: it keeps no index of transactions by id (getBlock needs the hash of the
+  // block holding it), so reading from a node the mining proof stays, with its limit (a miner's block holding a re-signed copy).
   const mined = new Map();                                             // block hash -> { hashes: Set, why } (kept for the last MINED_KEEP blocks)
   async function minedBlock(hash) {
     if (mined.has(hash)) return mined.get(hash);

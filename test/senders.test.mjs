@@ -75,6 +75,69 @@ ok(easy.lie && /far easier/.test(easy.why), 'a feed whose "mining" block has a t
 const badPath = await viaFeed([entry(tx, { mined: { ...proofOf(minedBlock, 1), index: 0 } })]);
 ok(badPath.lie && /not the ones that block mined/.test(badPath.why), 'a merkle path that does not lead from the order to the block\'s root is caught');
 
+// ---- the PREVIOUS transaction: the one that made the coin an order spends. Its id covers its outputs' values and scripts (not signature scripts), and
+// the order's input names that id, so a previous transaction that hashes to it shows the coin's real script and amount (lanefeed.js coinFromPrev).
+// The order's signature is checked against THAT coin: a re-signed copy fails with no mining proof at all, and even when a miner mined it.
+{
+  const { coinFromPrev } = await import('../src/chain/lanefeed.js');
+  const OTHER = { transactionId: '44'.repeat(32), index: 3 };
+  const prevOf = (version, outputs) => (version === 0
+    ? { version: 0, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs,
+      inputs: [{ previousOutpoint: OTHER, signatureScript: '41' + 'ab'.repeat(64) + '01', sequence: '0', sigOpCount: 1 }] }
+    : { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: 'beef', outputs,
+      inputs: [{ previousOutpoint: OTHER, signatureScript: '41' + 'cd'.repeat(64) + '01', sequence: '0', computeBudget: 11 }] });
+  for (const v of [0, 1]) {
+    // the victim's coin is output 1 of a version-v transaction; output 0 is somebody else's
+    const prev = prevOf(v, [{ value: '777', scriptPublicKey: attacker.spk }, { value: '500000', scriptPublicKey: victim.spk }]), pid = txIdOf(k, prev);
+    const order = orderTx({ t: 'paint', x: 5, y: 5, c: 2 }, victim, { transactionId: pid, index: 1 }), oid = txIdOf(k, order);
+    const ent = (t, extra = {}) => ({ transactionId: oid, mergeIndex: 1, tx: t, prev0: prev, ...extra });
+    const good = await viaFeed([ent(order)]);
+    ok(good.senders && good.senders.length === 1 && good.senders[0] === victim.addr && good.notes.length === 0,
+      'v' + v + ' previous transaction: an order whose feed sends the transaction that made its coin (no named coin, no mining proof) counts for the key that signed it, and needs no mining block');
+    const stolen = await viaFeed([ent(resign(order, attacker))]);
+    ok(stolen.lie && /re-signed copy/.test(stolen.why), 'v' + v + ' THE ATTACK, refused by the previous transaction alone: an order re-signed by another key (same id) does not match the coin the previous transaction made');
+    const rs = resign(order, attacker), minedRs = mine([rs]);
+    const minerHelps = await viaFeed([ent(rs, { entry0: attacker.entry, mined: proofOf(minedRs, 0) })]);
+    ok(minerHelps.lie && /not the one its previous transaction made/.test(minerHelps.why), 'v' + v + ' ...even with a real block that mined the re-signed copy and the attacker\'s coin named: the previous transaction decides the coin');
+    const minerHelps2 = await viaFeed([ent(rs, { mined: proofOf(minedRs, 0) })]);
+    ok(minerHelps2.lie && /re-signed copy/.test(minerHelps2.why), 'v' + v + ' ...and with that mining proof but no named coin');
+    const doctored = { ...prev, outputs: [prev.outputs[0], { value: '500000', scriptPublicKey: attacker.spk }] };
+    const fake = await viaFeed([ent(rs, { prev0: doctored })]);
+    ok(fake.lie && /does not hash to the id/.test(fake.why), 'v' + v + ' a previous transaction doctored to show the attacker\'s coin does not hash to the id the order names');
+    const noOut = orderTx({ t: 'paint', x: 5, y: 5, c: 2 }, victim, { transactionId: pid, index: 5 });
+    const r5 = await viaFeed([{ ...ent(noOut), transactionId: txIdOf(k, noOut) }]);
+    ok(r5.lie && /no output 5/.test(r5.why), 'v' + v + ' an index the previous transaction has no output at is refused');
+    const idx0 = orderTx({ t: 'paint', x: 5, y: 5, c: 2 }, victim, { transactionId: pid, index: 0 });   // signed as if it were the victim's coin
+    const r0 = await viaFeed([{ ...ent(idx0), transactionId: txIdOf(k, idx0) }]);
+    ok(r0.lie && /re-signed copy/.test(r0.why), 'v' + v + ' the coin is read at the input\'s own index: output 0 is not the victim\'s, so the victim\'s signature for it is refused');
+    const wrongTx = await viaFeed([ent(order, { prev0: prevOf(v, [{ value: '500000', scriptPublicKey: victim.spk }]) })]);
+    ok(wrongTx.lie && /does not hash to the id/.test(wrongTx.why), 'v' + v + ' another transaction (a different maker) is refused even when it pays the same coin');
+    const mismatch = await viaFeed([ent(order, { entry0: { amount: '1', scriptPublicKey: victim.spk } })]);
+    ok(mismatch.lie && /not the one its previous transaction made/.test(mismatch.why), 'v' + v + ' a named coin that differs from the previous transaction\'s (here its amount) is a lie');
+    ok(coinFromPrev(k, prev, { transactionId: pid.toUpperCase(), index: 1 }).spk === victim.spk, 'v' + v + ' coinFromPrev reads the coin at the index (ids compared in lower case)');
+  }
+  // a renewal's second input (rules version 14): its coin from `prev1`. Without it, a named coin's signature is checked but not proven mined.
+  const prev = prevOf(1, [{ value: '500000', scriptPublicKey: victim.spk }]), pid = txIdOf(k, prev);
+  const renewal = { version: 1, lockTime: '0', subnetworkId: SUB, gas: '0', payload: hex(encodeOrder({ t: 'renew' })), storageMass: '1500',
+    inputs: [{ previousOutpoint: { transactionId: '55'.repeat(32), index: 0 }, signatureScript: '00', sequence: '0', computeBudget: 11 },
+      { previousOutpoint: { transactionId: pid, index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }], outputs: [{ value: '100000', scriptPublicKey: victim.spk }] };
+  const sign1 = (t, who) => { const u = { ...t, inputs: [t.inputs[0], { ...t.inputs[1] }] };
+    u.inputs[1].signatureScript = '41' + hex(schnorr.sign(sighashAll({ ...u, inputs: [u.inputs[0], { ...u.inputs[1], verboseData: { utxoEntry: who.entry } }] }, 1), who.priv)) + '01'; return u; };
+  const feedTxs = async entries => {
+    const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', parentTimestamp: '1700000000000', parentSeqCommit: 'dd'.repeat(32), txs: entries }] });
+    const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+    try { return { txs: (await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) })).chainBlockAcceptedTransactions[0].acceptedTransactions }; } catch (e) { return { lie: !!e.lie, why: e.message }; }
+  };
+  const renewer = r => { const v = r.txs && r.txs[0].inputs[1].verboseData; return v && v.utxoEntry.verboseData.scriptPublicKeyAddress; };
+  const honestR = sign1(renewal, victim), forgedR = sign1(renewal, attacker), rid = txIdOf(k, honestR);
+  const r1 = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: honestR, prev1: prev }]);
+  ok(renewer(r1) === victim.addr, 'a renewal\'s second coin from its previous transaction: the renewer is the key that signed it');
+  const before = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, entry1: attacker.entry }]);
+  ok(renewer(before) === attacker.addr, 'CONTROL: without the previous transaction, a renewal re-signed for the attacker\'s named coin counts for the attacker (the gap)');
+  const after = await feedTxs([{ transactionId: rid, mergeIndex: 1, tx: forgedR, prev1: prev }]);
+  ok(after.lie && /does not match|second coin whose key did not sign/.test(after.why), '...with the previous transaction it is refused');
+}
+
 // ---- a node: it says which block mined each lane transaction; the browser fetches that block and checks it
 async function viaNode(t, { blk = minedBlock, label = null, coin = victim.entry } = {}) {
   const block = { chainBlockHeader: { hash: 'cc'.repeat(32), blueScore: '5000', daaScore: '5005', timestamp: '1700000000100', acceptedIdMerkleRoot: 'ab'.repeat(32) },
@@ -181,6 +244,20 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const versions = new Set(real.blocks.flatMap(b => b.transactions.map(t => t.version)));
   ok(txs > 40 && txOk === txs && rootOk === real.blocks.length && pathOk === real.blocks.length && versions.size === 2,
     'real blocks: ' + txOk + ' of ' + txs + ' full hashes (versions ' + [...versions].join(', ') + ') and ' + rootOk + ' of ' + real.blocks.length + ' merkle roots come out as the node\'s');
+  // the ids, as the previous-transaction check computes them (txIdOf): every real transaction, of both versions, coinbases included, hashes to the
+  // id the node gave it; and read as a previous transaction it gives the coin at each index, while a changed value or script no longer hashes to it
+  const { coinFromPrev } = await import('../src/chain/lanefeed.js');
+  let idOk = 0, coinOk = 0, outs = 0, tamperOk = 0;
+  const byVersion = {};
+  for (const b of real.blocks) for (const t of b.transactions) {
+    const id = t.verboseData.transactionId;
+    if (txIdOf(k, t) === id) { idOk++; byVersion[t.version] = (byVersion[t.version] || 0) + 1; }
+    t.outputs.forEach((o, i) => { outs++; const c = coinFromPrev(k, t, { transactionId: id, index: i }); if (c.spk === o.scriptPublicKey.toLowerCase() && c.amount === String(o.value)) coinOk++; });
+    const bumped = { ...t, outputs: t.outputs.map((o, i) => (i ? o : { ...o, value: String(BigInt(o.value) + 1n) })) };
+    try { coinFromPrev(k, bumped, { transactionId: id, index: 0 }); } catch (e) { if (/does not hash/.test(e.message)) tamperOk++; }
+  }
+  ok(idOk === txs && coinOk === outs && tamperOk === txs && Object.keys(byVersion).length === 2,
+    'real blocks: ' + idOk + ' of ' + txs + ' ids recomputed (' + Object.entries(byVersion).map(([v, n]) => n + ' of version ' + v).join(', ') + '), ' + coinOk + ' of ' + outs + ' coins read from them, and every changed amount refused');
 }
 
 // ---- an app's order pays nobody: the one output is the change back to the wallet, so what leaves it is the fee (src/browser/grant.js counts it)

@@ -46,6 +46,22 @@ export function txIdOf(kaspa, t) {
     outputs: t.outputs.map(o => ({ value: BigInt(o.value), scriptPublicKey: o.scriptPublicKey, ...(o.covenant ? { covenant: o.covenant } : {}) })),
   }).id;
 }
+/**
+ * The coin an input spends, read from the full PREVIOUS transaction (`prev`, as a node sends a transaction), which made it: { spk, amount } (spk as
+ * "vvvv" + script hex), or throws why not. Kaspa's id covers each output's value and script (rusty-kaspa consensus/core/src/hashing/tx.rs write_output,
+ * for both id versions: id_v0 and id_v1's rest digest), and the UTXO set keys every coin by its maker's id and index (consensus/core/src/utxo/utxo_diff.rs
+ * add_transaction). So a transaction that hashes to the outpoint's id holds, at the outpoint's index, the coin's real script and amount: what the
+ * spender's signature hash commits to (sigcheck.js). Signature scripts are left out of the id, so the previous transaction's own signatures do not matter.
+ */
+export function coinFromPrev(kaspa, prev, outpoint) {
+  if (!prev || typeof prev !== 'object' || !Array.isArray(prev.inputs) || !Array.isArray(prev.outputs)) throw new Error('a malformed previous transaction');
+  let id = null; try { id = txIdOf(kaspa, prev); } catch { /* below */ }
+  if (!id) throw new Error('a previous transaction that cannot be read');
+  if (id !== String(outpoint && outpoint.transactionId || '').toLowerCase()) throw new Error('a previous transaction that does not hash to the id the input names');
+  const i = Number(outpoint.index), o = Number.isInteger(i) && i >= 0 ? prev.outputs[i] : undefined;
+  if (!o) throw new Error('a previous transaction with no output ' + outpoint.index);
+  return { spk: spkHexOf(o.scriptPublicKey), amount: String(o.value) };
+}
 /** A plain single-key coin, Schnorr or ECDSA: the coins whose signature this page can check itself (sigcheck.js checkInput). */
 export const isPlainCoin = spk => typeof spk === 'string' && (P2PK.test(spk.toLowerCase()) || P2PK_ECDSA.test(spk.toLowerCase()));
 /** A signature script that is one Schnorr signature with SIGHASH_ALL: how a plain pay-to-public-key coin is spent (sigcheck.js checkInput). */
@@ -377,8 +393,11 @@ export const addressOfSpk = (kaspa, s, network) => { try { const a = kaspa.addre
  * feed (tools/kaspa/lane-feed.mjs, or anyone serving the same answers) for the chain blocks after the newest it holds, and checks what it can at once:
  *   - every transaction is in the lane, and its id, recomputed from its contents, is the id the feed names (so its payload is the one Kaspa accepted);
  *   - its sender: the coin its first input spends. If that coin is an output of a lane transaction already checked, its address is known; otherwise
- *     (a coin from outside the lane) the feed names the coin, and the first input's signature is checked against it (Kaspa's signature hash commits to the
- *     coin's script and amount, so a feed cannot name another coin).
+ *     (a coin from outside the lane) the feed sends the full transaction that made the coin (`prev0`): it must hash to the id the input names, and the
+ *     coin at the input's index is the real one (coinFromPrev), so the signature is checked against it and a re-signed copy fails. A feed that cannot
+ *     send it (the previous transaction is older than its node keeps) names the coin (`entry0`) and proves the signatures were mined (`mined`,
+ *     txproof.js), and the signature is checked against the named coin (Kaspa's signature hash commits to the coin's script and amount). A renewal's
+ *     second input likewise (`prev1`, else `entry1`).
  * What it cannot check at once (that no lane transaction was left out or added) is the lane tip, rebuilt by the indexer and compared with proofs
  * (createLaneCheck). Throws on a lie.
  * `start` ({ hash, daa }): where this reader starts, when that may be older than the feed still holds (src/chain/laneserve.js): until the first answer,
@@ -389,7 +408,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
-  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, polls: 0 };
+  const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, polls: 0, prevChecks: 0 };
   const addrOf = spk => { const a = kaspa.addressFromScriptPublicKey(spk, network); return a ? a.toString() : null; };
 
   function checkTx(e) {
@@ -399,6 +418,18 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
     const in0 = t.inputs[0], key = in0 ? in0.previousOutpoint.transactionId + ':' + in0.previousOutpoint.index : null;
     let sender = key ? outs.get(key) : null, minedBy = null;
+    // the coin input `n` spends, from the previous transaction the feed sent (`prev0`, `prev1`): null when it sent none. A feed that also names the coin
+    // (`entry0`, `entry1`) must name that one.
+    const prevCoin = (n, input) => {
+      const p = e['prev' + n];
+      if (p === undefined || p === null) return null;
+      let c; try { c = coinFromPrev(kaspa, p, input.previousOutpoint); } catch (x) { throw lie('the lane feed sent a previous transaction that does not prove the coin input ' + n + ' spends (' + id.slice(0, 12) + '): ' + x.message); }
+      const named = e['entry' + n];
+      if (named && (spkHexOf(named.scriptPublicKey) !== c.spk || String(named.amount) !== c.amount)) throw lie('the lane feed named a coin for input ' + n + ' that is not the one its previous transaction made (' + id.slice(0, 12) + ')');
+      stats.prevChecks++;
+      return c;
+    };
+    const coin0 = !sender && in0 ? prevCoin(0, in0) : null;
     if (sender) {
       // a coin made by an earlier lane transaction (known here, so the feed need not name it): its spender must still have signed for it. An
       // unproven earlier transaction could have made a coin carrying anybody's script.
@@ -407,14 +438,26 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       const r = checkInput(tx, 0); stats.sigChecks++;
       if (r !== 'ok') throw lie('an order spends a coin of an earlier lane transaction without a valid signature for it (' + id.slice(0, 12) + ')');
     }
+    else if (coin0) {
+      // The coin is from outside the lane, and the feed sent the transaction that made it: its id proves the coin's real script and amount (coinFromPrev),
+      // so the signature is checked against THAT coin. A re-signed copy (someone else's signature for a coin they claim) fails here, whoever mined it, so
+      // no mining proof is needed. A coin that is not a plain one counts for nobody, as on the node's full data (laneSenderOf).
+      if (isPlainCoin(coin0.spk)) {
+        const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: coin0.amount, scriptPublicKey: coin0.spk } } })) };
+        const r = checkInput(tx, 0); stats.sigChecks++;
+        if (r === 'bad') throw lie('an order\'s signature does not match the coin its previous transaction made (' + id.slice(0, 12) + '): a re-signed copy');
+        if (r === 'ok') sender = { addr: addrOf(coin0.spk), spk: coin0.spk };
+      }
+    }
     else if (in0 && PLAIN_SIG.test(String(in0.signatureScript || '')) && !(e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey)))) {
       // signed like a plain single-key coin, but the feed names no such coin: without it the order would silently count for nobody, and the lane tip
       // (ids, versions, positions) would not show it. That is censorship by omission, so it is a lie.
       throw lie('the lane feed did not name the plain coin an order spends (' + id.slice(0, 12) + '): it would have dropped that order');
     }
     else if (in0 && e.entry0 && isPlainCoin(spkHexOf(e.entry0.scriptPublicKey))) {
-      // The coin is from outside the lane, named by the feed, and the signature too: the id covers neither. So the signatures must be the ones a
-      // real block mined (txproof.js: the block's header and the merkle path to it). Then the signature is checked against the named coin.
+      // The coin is from outside the lane, named by the feed with no previous transaction, and the signature too: the id covers neither. So the
+      // signatures must be the ones a real block mined (txproof.js: the block's header and the merkle path to it). Then the signature is checked against
+      // the named coin. (Weaker than the previous transaction: a miner who mines a re-signed copy could still mislead.)
       const why = minedProblem({ t, mined: e.mined, verify: (hd, h) => verifyHeader(kaspa, hd, h), targetOk });
       if (why && targetOk(0n) === null) throw new Error('no difficulty to judge mined blocks against yet: reading again later');   // not the feed's fault
       if (why) throw lie('an order paid from a coin outside the lane is not proven mined (' + id.slice(0, 12) + '): ' + why);
@@ -425,18 +468,22 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
       minedBy = String(e.mined.block).toLowerCase();                  // must also turn out published (createMinedCheck)
     }
     // (rules version 14) a keep-alive renewal's second input is the renewer's coin (src/chain/indexer.js renewalOf): resolved like the first, from a lane
-    // transaction already checked or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names neither (one older than rules
+    // transaction already checked, from its previous transaction (`prev1`) or from the coin the feed names (`entry1`), whose signature is then checked. A feed that names none (one older than rules
     // 14) cannot be played: the page reads the node's full data instead, rather than count the renewal differently from it.
     let second = null;
     const in1 = t.inputs[1];
     if (t.inputs.length === 2 && /^00/.test(String(in0 && in0.signatureScript || '').toLowerCase())) {
       const key1 = in1.previousOutpoint.transactionId + ':' + in1.previousOutpoint.index;
       second = outs.get(key1) || null;
+      // the second coin from outside the lane: from its previous transaction when the feed sends one (`prev1`, which decides it), else as the feed names it
+      // (`entry1`, whose signature is checked but, unlike the first input's, not proven mined: the previous transaction closes that)
+      const coin1 = second ? null : prevCoin(1, in1);
+      const named1 = coin1 ? { amount: coin1.amount, scriptPublicKey: coin1.spk } : e.entry1;
       if (second) { outs.delete(key1); stats.chained++; }
-      else if (e.entry1) {
-        const spk1 = spkHexOf(e.entry1.scriptPublicKey);
+      else if (named1) {
+        const spk1 = spkHexOf(named1.scriptPublicKey);
         if (isP2pk(spk1)) {
-          const tx = { ...t, inputs: t.inputs.map((x, i) => (i !== 1 ? x : { ...x, verboseData: { utxoEntry: { amount: String(e.entry1.amount), scriptPublicKey: spk1 } } })) };
+          const tx = { ...t, inputs: t.inputs.map((x, i) => (i !== 1 ? x : { ...x, verboseData: { utxoEntry: { amount: String(named1.amount), scriptPublicKey: spk1 } } })) };
           const r = checkInput(tx, 1); stats.sigChecks++;
           if (r === 'bad') throw lie('the lane feed named a second coin whose key did not sign the transaction (' + id.slice(0, 12) + ')');
           if (r === 'ok') second = { addr: addrOf(spk1), spk: spk1 };

@@ -182,10 +182,13 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
   checked against a list served with it. On GitHub Pages the page, and its saved wallet, share an origin with every other Pages site of the account.
 - Kasia messages are read from one node's data, without a lane proof or a signature check: a dishonest node could hide one or forge its sender.
-- **Who sent an order paid from a coin outside the lane**: Kaspa's transaction ids do not cover signatures, so the browser also checks that the
-  signatures were MINED: the feed sends the mining block's header and the merkle path to the order's full hash (`src/chain/txproof.js`); reading
-  from a node, the browser fetches that block itself. The header must meet the chain's real difficulty. What remains: a miner who mines a real
-  block holding a re-signed copy (never accepted) could still mislead; Kaspa does not record which copy was accepted.
+- **Who sent an order paid from a coin outside the lane**: Kaspa's transaction ids do not cover signatures, so a re-signed copy (someone else's
+  signature, for a coin they claim) has the same id. The feed sends the **previous transaction**, the one that made the coin: its id covers its
+  outputs, and the order names that id, so the browser reads the coin's real script and amount from it and checks the signature against that coin
+  (`src/chain/lanefeed.js` coinFromPrev). A re-signed copy fails, even one a miner mined. When the previous transaction is too old for the feed's
+  node, and always when reading from a node (which cannot be asked for a transaction by id), the browser falls back to checking that the
+  signatures were MINED: the mining block's header and the merkle path to the order's full hash (`src/chain/txproof.js`), at the chain's real
+  difficulty. There a miner who mines a real block holding a re-signed copy (never accepted) could still mislead.
 - Lane history older than the nodes keep cannot be proven (the bar says so). The two nodes come from one public list, and headers are not yet
   checked as a full light client would (difficulty and total work).
 
