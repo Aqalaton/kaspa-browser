@@ -4,6 +4,7 @@ import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf } from '
 import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
 import { referenceTarget } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
+import { createArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
 import { diffEvents, KB } from './protocol.js';
 
 /**
@@ -95,9 +96,13 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   if (refTarget === null) throw new Error("no node gave a tip that checks out, so the chain's difficulty is unknown: reload to try other nodes");
   const targetTimer = setInterval(refreshTarget, 60000);
   const targetOk = t => (refTarget === null ? null : t <= refTarget * EASY_FACTOR);
-  const src = feeds.length ? createLaneSource({ kaspa, node: rpc, feeds, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, log }) : rpc;
-  // where the lane is read from NOW: a feed, or the node (after every feed failed or lied: createLaneSource falls back by itself)
-  const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : 'feed');
+  // after the feeds, the lane archives on Arweave the record lists (src/chain/lanearchive.js): read as feeds, checked as feeds, for a history older than
+  // the feeds and the nodes remember. Then the node.
+  const archives = archivesOf(rec).map(a => createArchiveReader({ kaspa, gateway: a.gateway, game: a.game, app: a.app, sub, trusted: a.trusted, kaspaVerify: kaspaVerifier(kaspa), targetOk, log }));
+  const sources = [...feeds, ...archives.map(r => ({ url: r.url, fetchImpl: r.fetchImpl }))];
+  const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, log }) : rpc;
+  // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
+  const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
   const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
   const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)

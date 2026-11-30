@@ -1,0 +1,218 @@
+// A LANE ARCHIVE READER: a lane's history kept on Arweave, read as one more lane source after the record's feeds (host.js), untrusted like a feed.
+// Kaspa's nodes keep blocks for about thirty hours, and a lane feed knows only what it has seen since it started, so an application whose start is older
+// than both can be replayed only from somewhere that kept the whole history. An archive is such a place: the lane's blocks, exactly as a feed sends them,
+// posted to Arweave as a chain of signed items, each ending on a lane proof at its last block with that block's header and its selected parent's.
+//
+// The format is KaspaVerse's (its writer runs beside that game's feed); this is a port of its READER only. Nothing here is trusted because of who signed
+// it: the signature (by a Kaspa key the application's record names) only picks out which items to read among anything anyone posts with these tags. Each
+// item is checked here (its end: headers with real proof of work near the chain's difficulty, a lane proof, and the lane tip its blocks rebuild to; its
+// link to the item before: no gap, no other start), and every block it gives is then checked by createLaneFeedRpc (lanefeed.js) exactly as a feed's is:
+// identifiers, senders, mining proofs. Afterwards the lane checks (createLaneCheck) prove each stretch of the history at its last block as usual, which an
+// archive cannot pass by leaving out a stretch any better than a feed can (and a stretch older than the nodes keep is no better proven by an archive).
+//
+// An item's data is gzipped JSON { t: 'arlane', content, by, sig }: `content` is the exact JSON text signed (by its SHA-256, in archiveMessage) with a Kaspa
+// key; content: { v, game, sub, n, prev, after: { hash, daa }, startLane, blocks, mh, end, lane }. Tags: App-Name, Kind=lane-archive, Game, Lane, Seq,
+// Prev, After-Hash, After-Daa, First-Hash, Last-Hash, Last-Daa, Tip, By, and one Day tag (DAA score / 864,000) per day an item's range touches.
+// A record lists its archives as lane.archives: [{ gateway, by: [Kaspa addresses], world?: the Game tag (default: the record's `created`),
+// app?: the App-Name tag (default 'KaspaVerse', the format's) }].
+import { sha256 } from '@noble/hashes/sha2';
+import { checkProof, laneNext, laneKeyOf, LANE_FINALITY_DEPTH } from './lanefeed.js';
+import { verifyHeader } from './headers.js';
+
+export const ARCHIVE_KIND = 'lane-archive', ARCHIVE_APP = 'KaspaVerse';
+export const ARCHIVE_DAY_DAA = 864000;                  // the Day tags: DAA scores in a day at 10 blocks a second
+const MAX_ITEM = 5 * 1024 * 1024;
+const MAX_ANSWER = 400;                                 // lane blocks per answer, as a feed
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+const hexOf = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+const err = (m, status, lie = false) => Object.assign(new Error(m), status ? { status } : {}, lie ? { lie: true } : {});
+const gunzip = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+
+/** Undo the archive's JSON tags for big numbers and bytes: { $n } -> bigint, { $b: hex } -> Uint8Array. */
+export function fromPlain(v) {
+  if (Array.isArray(v)) return v.map(fromPlain);
+  if (v && typeof v === 'object') {
+    if (typeof v.$n === 'string' && Object.keys(v).length === 1) return BigInt(v.$n);
+    if (typeof v.$b === 'string' && Object.keys(v).length === 1) return Uint8Array.from(v.$b.match(/../g) || [], h => parseInt(h, 16));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fromPlain(x)]));
+  }
+  return v;
+}
+
+/** What the archive's Kaspa key signs: the world, the lane, the item's place in the chain, its range, the tip it ends on and its content's SHA-256. */
+export const archiveMessage = ({ game, sub, n, prev, afterHash, lastHash, lastDaa, tip, contentHash }) =>
+  ['KaspaVerse lane archive', game, sub, n, prev || '', afterHash, lastHash, lastDaa, tip || '', contentHash].join('|');
+
+const laneCtxOf = b => ({ blueScore: String(b.blueScore), daaScore: String(b.daaScore), parentTimestamp: String(b.parentTimestamp), parentSeqCommit: b.parentSeqCommit,
+  txs: b.txs.map(e => ({ transactionId: e.transactionId, version: Number(e.tx.version), mergeIndex: Number(e.mergeIndex) })) });
+const sameLaneState = (a, b) => (!a && !b) || (!!a && !!b && a.tip === b.tip && String(a.blue) === String(b.blue));
+
+/** The lane state after `blocks` from `start`. Throws when the lane restarts anywhere but at the first block: a proof at the end would then say nothing
+ * about the blocks before the restart. */
+export function rebuildArchive(kaspa, laneKey, start, blocks, finalityDepth = LANE_FINALITY_DEPTH) {
+  let cur = start || null, lastBlue = -1n;
+  blocks.forEach((b, i) => {
+    const blue = BigInt(b.blueScore);
+    if (blue <= lastBlue) throw err('archive blocks out of order at ' + b.hash, 0, true);
+    if (!b.txs || !b.txs.length) throw err('archive block ' + b.hash + ' has no transactions of the lane', 0, true);
+    if (i > 0 && !(cur && BigInt(cur.blue) >= blue - BigInt(finalityDepth))) throw err('the lane restarts inside an archive item (at ' + b.hash + ')', 0, true);
+    lastBlue = blue;
+    cur = laneNext(kaspa, laneKey, cur, laneCtxOf(b), finalityDepth);
+  });
+  return cur;
+}
+
+/** An item's end: its last block's header and its selected parent's (hash, proof of work, a target near the chain's: `targetOk`), and the lane proof
+ * there; the lane rebuilt over the item's blocks must be the proof's. Returns { tip, blue } or throws (`lie`: the item is false; else not judged yet). */
+export function checkArchiveEnd(kaspa, { laneKey, startLane, blocks, end, targetOk = () => null, finalityDepth = LANE_FINALITY_DEPTH }) {
+  const last = blocks[blocks.length - 1];
+  if (!end || end.hash !== last.hash) throw err('the archive item does not end on a proof at its last block', 0, true);
+  const hv = verifyHeader(kaspa, end.header, end.hash);
+  if (!hv.ok) throw err('the archive item\'s last block: ' + hv.why, 0, true);
+  const pv = verifyHeader(kaspa, end.parentHeader, end.parentHash);
+  if (!pv.ok) throw err('the archive item\'s last block\'s parent: ' + pv.why, 0, true);
+  if (!((end.header.parentsByLevel && end.header.parentsByLevel[0]) || []).includes(end.parentHash)) throw err('the archive item\'s end names a parent its block does not have', 0, true);
+  if (String(end.header.daaScore) !== String(last.daaScore) || String(end.header.blueScore) !== String(last.blueScore)) throw err('the archive item\'s last block is not the header it ends on', 0, true);
+  if (String(end.parentHeader.timestamp) !== String(last.parentTimestamp) || String(end.parentHeader.acceptedIdMerkleRoot) !== String(last.parentSeqCommit)) throw err('the archive item\'s last block names another parent context', 0, true);
+  for (const t of [hv.target, pv.target]) {
+    const k = targetOk(t);
+    if (k === false) throw err('the archive item\'s end block is far easier to mine than the chain', 0, true);
+    if (k === null) throw err('no chain difficulty known yet to judge an archive item: asking again');
+  }
+  const p = checkProof(kaspa, { proof: end.proof, laneKey, blockHash: end.hash, header: end.header, parentHeader: end.parentHeader });
+  const lane = rebuildArchive(kaspa, laneKey, startLane, blocks, finalityDepth);
+  if (!p.active) throw err('the lane has no entry at the archive item\'s last block, yet the item shows activity', 0, true);
+  if (BigInt(lane.blue) !== p.blueScore || lane.tip !== p.tip) throw err('the archive item\'s transactions do not hash to the lane tip in its proof', 0, true);
+  return { tip: lane.tip, blue: String(lane.blue) };
+}
+
+/** Does item `c` follow item `prev`? null, or what is wrong (a wrong link, out of sequence, a gap, another lane state). */
+export function linkProblem(prev, c) {
+  if (c.prev !== prev.id) return 'an archive item that does not link to the one before it';
+  if (c.n !== prev.n + 1) return 'an archive item out of sequence';
+  if (c.after.hash !== prev.last.hash || String(c.after.daa) !== String(prev.last.daaScore)) return 'an archive item that does not start where the one before it ended (a gap)';
+  if (!sameLaneState(c.startLane, prev.lane)) return 'an archive item that does not start from the lane state the one before it ended on';
+  return null;
+}
+
+/** Open an item's data and check it: { id, n, prev, after, startLane, blocks (as a feed sends them), last, lane, by }, or throws (`lie`: false). */
+export async function openArchiveItem(bytes, { id, kaspa, game, sub, trusted, kaspaVerify, targetOk, expect = null, finalityDepth = LANE_FINALITY_DEPTH }) {
+  let o, c;
+  try { o = JSON.parse(dec.decode(await gunzip(bytes))); c = JSON.parse(o.content); } catch { throw err('an archive item that is not one', 0, true); }
+  if (!o || o.t !== 'arlane' || typeof o.content !== 'string' || !c || c.v !== 1) throw err('an archive item that is not one', 0, true);
+  if (c.game !== game || c.sub !== String(sub).toLowerCase()) throw err('an archive item of another application', 0, true);
+  if (!trusted.includes(o.by)) throw err('an archive item signed by a key the record does not name (' + String(o.by).slice(0, 24) + ')', 0, true);
+  if (!Array.isArray(c.blocks) || !c.blocks.length || !c.after || !c.end) throw err('an archive item with no blocks', 0, true);
+  const last = c.blocks[c.blocks.length - 1];
+  const msg = archiveMessage({ game, sub: c.sub, n: c.n, prev: c.prev, afterHash: c.after.hash, lastHash: last.hash, lastDaa: String(last.daaScore), tip: c.lane && c.lane.tip, contentHash: hexOf(sha256(enc.encode(o.content))) });
+  if (!kaspaVerify({ message: msg, signature: o.sig, address: o.by })) throw err('an archive item whose signature does not check', 0, true);
+  if (expect) { const why = linkProblem(expect, c); if (why) throw err(why, 0, true); }
+  let d = Number(c.after.daa);
+  for (const b of c.blocks) { if (!(Number(b.daaScore) > d)) throw err('archive blocks out of order', 0, true); d = Number(b.daaScore); }
+  const withHeader = ({ block, ...rest }) => ({ block, header: c.mh[block], ...rest });         // as a feed sends a mining proof
+  const blocks = c.blocks.map(b => ({ ...b, txs: b.txs.map(e => (e.mined && !e.mined.header && c.mh && c.mh[e.mined.block] ? { ...e, mined: withHeader(e.mined) } : e)) }));
+  const lane = checkArchiveEnd(kaspa, { laneKey: laneKeyOf(kaspa, c.sub), startLane: c.startLane, blocks, end: fromPlain(c.end), targetOk, finalityDepth });
+  if (!sameLaneState(lane, c.lane)) throw err('an archive item that names another lane tip than its blocks give', 0, true);
+  return { id, n: c.n, prev: c.prev, after: c.after, startLane: c.startLane, blocks, last, lane, by: o.by };
+}
+
+/** A gateway's GraphQL: items with these tags, newest first ([{ id, tags }]). */
+async function findItems({ gateway, tags, first = 50, fetchFn }) {
+  const q = 'query($tags: [TagFilter!], $first: Int) { transactions(tags: $tags, first: $first, sort: HEIGHT_DESC) { edges { node { id tags { name value } } } } }';
+  const r = await fetchFn(gateway + '/graphql', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: q, variables: { tags: tags.map(t => ({ name: t.name, values: [String(t.value)] })), first } }) });
+  if (!r.ok) throw new Error('gateway search refused: ' + r.status);
+  const j = await r.json();
+  return ((j.data && j.data.transactions && j.data.transactions.edges) || []).map(e => ({ id: e.node.id, tags: e.node.tags }));
+}
+async function fetchData({ gateway, id, fetchFn }) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(id))) throw new Error('not an item id');
+  const r = await fetchFn(gateway + '/raw/' + id);
+  if (!r.ok) throw new Error('gateway refused: ' + r.status);
+  const b = new Uint8Array(await r.arrayBuffer());
+  if (b.length > MAX_ITEM) throw new Error('item too big');
+  return b;
+}
+
+/**
+ * An archive read as a lane feed: answer(have, daa) as a feed answers ({ removed, blocks }, or throws with a status), from the items of `game` signed by a
+ * key in `trusted`, found on `gateway`. Items that fail their checks are passed over (anyone can post items with these tags); the next item is the first
+ * that links to the one before and checks. `fetchImpl` is shaped like fetch() for createLaneFeedRpc (its `url` is a name, not fetched).
+ */
+export function createArchiveReader({ kaspa, gateway, game, sub, trusted, kaspaVerify, app = ARCHIVE_APP, targetOk = () => null, fetchFn = (...a) => fetch(...a), finalityDepth = LANE_FINALITY_DEPTH, log = () => {} }) {
+  gateway = String(gateway).replace(/\/$/, '');
+  const items = new Map(), next = new Map(), byHash = new Map(), refused = new Set();
+  const stats = { items: 0, refused: 0, searches: 0, bytes: 0 };
+  const base = [{ name: 'App-Name', value: app }, { name: 'Kind', value: ARCHIVE_KIND }, { name: 'Game', value: game }, { name: 'Lane', value: String(sub).toLowerCase() }];
+  const tagOf = (it, n) => { const t = (it.tags || []).find(x => x.name === n); return t ? t.value : null; };
+  const search = async tags => { stats.searches++; return (await findItems({ gateway, fetchFn, first: 50, tags: [...base, ...tags] })).filter(it => trusted.includes(tagOf(it, 'By'))); };
+  async function open(id, expect) {
+    if (items.has(id)) return items.get(id);
+    if (refused.has(id)) return null;
+    let it;
+    try {
+      const bytes = await fetchData({ gateway, id, fetchFn }); stats.bytes += bytes.length;
+      it = await openArchiveItem(bytes, { id, kaspa, game, sub, trusted, kaspaVerify, targetOk, expect, finalityDepth });
+    } catch (e) {
+      if (e && e.lie) { refused.add(id); stats.refused++; log('lane archive: item ' + id + ' refused: ' + e.message); return null; }
+      throw e;                                                       // not judged (no difficulty yet, the gateway down): asked again later
+    }
+    items.set(id, it); stats.items++;
+    it.blocks.forEach((b, i) => byHash.set(b.hash, { it, i }));
+    if (!byHash.has(it.after.hash)) byHash.set(it.after.hash, { it, i: -1 });
+    return it;
+  }
+  async function nextOf(it) {
+    if (next.has(it.id)) return next.get(it.id);
+    for (const c of await search([{ name: 'Prev', value: it.id }])) {
+      const n = await open(c.id, it), why = n && linkProblem(it, n);
+      if (why) { log('lane archive: item ' + c.id + ': ' + why); continue; }
+      if (n) { next.set(it.id, n); return n; }
+    }
+    return null;
+  }
+  async function atDaa(daa) {
+    for (const c of await search([{ name: 'Day', value: String(Math.floor(daa / ARCHIVE_DAY_DAA)) }])) {
+      if (!(Number(tagOf(c, 'After-Daa')) <= daa && daa < Number(tagOf(c, 'Last-Daa')))) continue;
+      const it = await open(c.id, null);
+      if (it && Number(it.after.daa) <= daa && daa < Number(it.last.daaScore)) { let i = -1; it.blocks.forEach((b, k) => { if (Number(b.daaScore) <= daa) i = k; }); return { it, i }; }
+    }
+    return null;
+  }
+  async function answer(have, daa = null) {
+    let at = null, removed = [];
+    for (let i = have.length - 1; i >= 0; i--) if (byHash.has(have[i])) { at = byHash.get(have[i]); removed = have.slice(i + 1); break; }
+    if (!at && daa !== null && Number.isFinite(daa)) at = await atDaa(daa);
+    if (!at) throw err('none of those blocks is in this archive', 409);
+    const blocks = [];
+    let it = at.it, k = at.i + 1;
+    while (blocks.length < MAX_ANSWER) {
+      if (k >= it.blocks.length) { const n = await nextOf(it); if (!n) break; it = n; k = 0; continue; }
+      blocks.push(it.blocks[k++]);
+    }
+    if (!blocks.length) throw err('the archive ends here (nothing archived after that block yet)', 404);
+    return { removed, blocks };
+  }
+  async function fetchImpl(url) {
+    const k = String(url).indexOf('/lane?'), q = new URLSearchParams(k >= 0 ? String(url).slice(k + 6) : '');
+    const have = (q.get('have') || '').split(',').filter(h => /^[0-9a-f]{64}$/.test(h)), daa = q.has('daa') ? Number(q.get('daa')) : null;
+    let status = 200, body;
+    try { body = await answer(have, daa); } catch (e) { status = e.status || 503; body = { error: String((e && e.message) || e) }; }
+    const text = JSON.stringify(body);
+    return { ok: status === 200, status, text: async () => text };
+  }
+  return { stats, answer, fetchImpl, url: 'arweave:' + gateway };
+}
+
+/** A Kaspa message-signature check by address (a plain Schnorr address: its key is in its script), for openArchiveItem. */
+export const kaspaVerifier = kaspa => ({ message, signature, address }) => {
+  try { return kaspa.verifyMessage({ message, signature, publicKey: kaspa.payToAddressScript(address).script.slice(2, 66) }); } catch { return false; }
+};
+
+/** The archives an application's record lists (lane.archives), as reader options; malformed entries are left out. */
+export function archivesOf(rec) {
+  const list = rec && rec.lane && Array.isArray(rec.lane.archives) ? rec.lane.archives : [];
+  return list.filter(a => a && typeof a.gateway === 'string' && /^https:\/\/[^\s/]+\/?$/.test(a.gateway) && Array.isArray(a.by) && a.by.length
+    && a.by.every(x => typeof x === 'string' && /^kaspa(test)?:[a-z0-9]{61,63}$/.test(x)))
+    .map(a => ({ gateway: a.gateway, trusted: a.by.slice(), game: typeof a.world === 'string' ? a.world : rec.created, app: typeof a.app === 'string' ? a.app : ARCHIVE_APP }));
+}

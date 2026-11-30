@@ -51,7 +51,8 @@ What this protects, and what it does not:
 
    `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
    through WebRTC, a nested frame, a new script and a navigation. Resource hints (prefetch, preload, modulepreload, preconnect, dns-prefetch, in
-   markup and from script) and deferred requests (fetchLater, sendBeacon) are probed too; a third run with no policy at all shows which of them
+   markup and from script), deferred requests (fetchLater, sendBeacon), workers (dedicated, shared, an AudioWorklet), WebTransport, a link's
+   `ping`, fullscreen and pointer lock are probed too (the box's frame has no `allowfullscreen` and no `allow-pointer-lock`); a third run with no policy at all shows which of them
    reach the logger when nothing stops them. A preconnect sends no request and a dns-prefetch only a DNS lookup: the logger counts connections
    on a bare port for the first, and nothing here can observe the second. Removing WebRTC is a denylist of constructors: a new network API in
    a browser would need adding to it.
@@ -198,10 +199,20 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **The page you open from a website** could be changed by whoever serves it. Each version is also on Arweave under its own id (above);
   next: signing through a wallet extension instead of a key in the page.
 - The name list is fixed and served with the page. The registry that replaces it is drafted in `docs/names-registry.md`.
-- An app replays its lane from its start: fine for small apps; busy apps will need snapshots.
-- The canvas's lane feed is a quick tunnel from one machine; when it is down, the browser reads every block from a node (slower).
+- An app replays its lane from its start: fine for small apps; busy apps will need snapshots. There are none.
+- **Data availability.** Nodes keep about thirty hours of blocks, so an app whose start is older can be rebuilt only from a source that kept its
+  whole history: a lane feed that has run since the start, or a **lane archive** on Arweave that the record lists (`lane.archives`:
+  `[{ gateway, by: [Kaspa addresses] }]`; `src/chain/lanearchive.js`, the reader of KaspaVerse's archive format, read after the feeds and checked
+  exactly as a feed). The canvas has no archive yet, and its only feed is a quick tunnel on one machine: when it is down, the browser reads from a
+  node, which no longer has the canvas's start (older than thirty hours), so the canvas cannot be rebuilt from its start.
 - Items on Arweave's testnet may not be kept for ever.
 
+- **The box and the key may share a process.** Desktop Chromium (from version 127) runs a sandboxed frame without `allow-same-origin` in a process
+  of its own; Firefox and Safari (WebKit, every browser on iPhone and iPad) run it in the page's process, which holds the key, and Chrome on Android
+  may. There the wallet stays, with a warning in the wallet panel (before any login or unlock) and in every signing dialog: a hostile app could try
+  hardware timing attacks; use a desktop Chromium browser for anything valuable. The engine is told by feature tests (`src/browser/engine.js`:
+  `navigator.userAgentData` exists only in Chromium, `window.mozInnerScreenX` only in Gecko), and anything not shown to be desktop Chromium 127 or
+  later is warned. The long-term fix is a key outside the page: a wallet extension, or a signer on a site of its own.
 - The box is tested automatically in Chromium, Firefox and WebKit on every change and every week (`tools/leak-ci.mjs`,
   `.github/workflows/leaks.yml`), and was tested by hand in Chrome, Firefox 161 and WebKit (29 Nov 2026). Not in Safari itself: run
   `test/leaks.html` there before trusting it (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then

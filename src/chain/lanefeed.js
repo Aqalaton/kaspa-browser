@@ -625,9 +625,13 @@ export function createMinedCheck({ node, witness = null, onLie = () => {}, recen
  * the node calls an indexer makes. A feed that fails is left alone for `retryMs` and tried again later; a feed caught lying (a transaction that does not hash
  * to its id, a sender that did not sign) is never asked again (`ban` does the same for one the lane check caught). Switching between a feed and the node is
  * seamless: the indexer plays both with the same rules. stats.using: the feed's URL, or 'node'.
+ * A feed may also be given as { url, fetchImpl }: a lane archive on Arweave (lanearchive.js) answers that way, as a feed, and is checked as one.
  */
 export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, log = () => {} }) {
-  const list = feeds.map(url => ({ url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(targetOk ? { targetOk } : {}), ...(fetchImpl ? { fetchImpl } : {}) }), downUntil: 0, banned: false }));
+  const list = feeds.map(f => {
+    const url = typeof f === 'string' ? f : f.url, fi = typeof f === 'string' ? fetchImpl : f.fetchImpl;
+    return { url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, ...(targetOk ? { targetOk } : {}), ...(fi ? { fetchImpl: fi } : {}) }), downUntil: 0, banned: false };
+  });
   const stats = { using: null, fails: 0, lies: 0, switches: 0, feeds: list.map(c => c.rpc.stats), bytes: 0 };
   const use = u => { if (stats.using !== u) { if (stats.using !== null) stats.switches++; log('lane world: reading from ' + u); stats.using = u; } };
   return {
