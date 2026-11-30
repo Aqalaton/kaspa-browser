@@ -12,8 +12,7 @@ so nobody (the project included) can take or edit someone else's name; the proje
 - 3 to 32 characters: `a`-`z`, `0`-`9` and single hyphens. No hyphen first or last, no `--`.
 - ASCII only: no lookalike letters from other alphabets.
 - The browser warns when a name is one edit away from a well-known one (`kasla` / `kasia`).
-- A name is always shown with its source ("from the .kaspa list", later "from the .kaspa registry"), so it is never confused with KNS (`.kas`)
-  names or with dotK (`.k`) names, which the browser reads as a second namespace and labels "from dotK (.k)" (README.md).
+- A name is always shown with its source ("from the .kaspa registry"), so it is never confused with KNS (`.kas`) or dotk.name (`.k`) names.
 
 ## 2. Getting and keeping a name
 

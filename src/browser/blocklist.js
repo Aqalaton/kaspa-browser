@@ -19,7 +19,7 @@ export function parseBlocklist(j) {
     return m;
   };
   return {
-    names: list('names', 'name', s => /^[a-z0-9][a-z0-9-]{0,31}(\.k)?$/i.test(s)),   // "canvas" (.kaspa) or "canvas.k" (dotK): blocked separately
+    names: list('names', 'name', s => /^[a-z0-9][a-z0-9-]{0,31}$/i.test(s)),
     hashes: list('hashes', 'sha256', s => /^[0-9a-f]{64}$/i.test(s)),
     senders: list('senders', 'address', s => /^kaspa(test)?:[a-z0-9]{40,90}$/i.test(s)),
     updated: String(j.updated || ''),
@@ -37,9 +37,8 @@ export const visibleEvents = (bl, ev) => (bl && bl.senders.size ? ev.filter(e =>
 /** Where to report an app: a new issue on the browser's repository, filled in with what is being reported (nothing about the reporter). */
 export const REPORT_REPO = 'https://github.com/Aqalaton/kaspa-browser';
 export function reportUrl({ name = '', sha256 = '', arweave = '' } = {}) {
-  const shown = /\.k$/.test(name) ? name : name + '.kaspa';          // a dotK name keeps its own ending
-  const body = 'App: ' + (name ? shown : '(none)') + '\nCode SHA-256: ' + (sha256 || '-') + '\nArweave item: ' + (arweave || '-') +
+  const body = 'App: ' + (name ? name + '.kaspa' : '(none)') + '\nCode SHA-256: ' + (sha256 || '-') + '\nArweave item: ' + (arweave || '-') +
     '\n\nWhat is wrong (where in the app, which sender address if you know it):\n\n' +
     '(Do NOT post illegal material or links to it here. For child sexual abuse material, report it to the authorities, in the US to NCMEC: report.cybertip.org, and use this repository\'s private "Report a vulnerability" form instead of a public issue.)\n';
-  return REPORT_REPO + '/issues/new?labels=report&title=' + encodeURIComponent('Report: ' + (name ? shown : 'content')) + '&body=' + encodeURIComponent(body);
+  return REPORT_REPO + '/issues/new?labels=report&title=' + encodeURIComponent('Report: ' + (name ? name + '.kaspa' : 'content')) + '&body=' + encodeURIComponent(body);
 }

@@ -83,13 +83,12 @@ export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = (
   throw new Error('could not get the app: ' + why.join('; '));
 }
 
-/** This browser's own names end in NAME_END (decided 29 Nov 2026). dotK's `.k` names are a second namespace, read from dotK itself and labelled so
- * (dotk.js). KNS owns `.kas`: that registry is never guessed at. */
+/** This browser's names end in NAME_END (decided 29 Nov 2026). KNS owns `.kas` and dotk.name `.k`: those are other registries, never guessed at. */
 export const NAME_END = '.kaspa';
 /** "canvas" or "canvas.kaspa" -> "canvas"; anything else (a web address, a KNS `.kas` name) -> null. */
 export function parseAddress(s) {
   const m = String(s || '').trim().toLowerCase().replace(/\/+$/, '').match(/^([a-z0-9][a-z0-9-]{0,31})(\.kaspa)?$/);
   return m ? m[1] : null;
 }
-/** Is this a name from a Kaspa registry this browser does not read (KNS `.kas`)? The browser says so instead of looking it up. */
-export const otherRegistry = s => (/^[a-z0-9-]+\.kas$/i.test(String(s || '').trim()) ? 'KNS' : null);
+/** Is this a name from another Kaspa registry (KNS `.kas`, dotk `.k`)? The browser says so instead of looking it up. */
+export const otherRegistry = s => /^[a-z0-9-]+\.(kas|k)$/i.test(String(s || '').trim()) ? (/\.kas$/i.test(String(s).trim()) ? 'KNS' : 'dotk.name') : null;
