@@ -15,7 +15,7 @@ Try it: **https://aqalaton.github.io/kaspa-browser/canvas.kaspa**, a shared pixe
 Every version of the browser itself can be stored on Arweave (`tools/publish-site.mjs`): each file as an item, tied into one site by an
 Arweave path manifest, so that version lives at one address that never changes. The versions are listed in `site-versions.json`.
 
-- **Newest on Arweave mainnet:** https://turbo-gateway.com/iz_aK9rXE4OdqxZ1fd7overHiDZvKiynyxK2_sFHmw4/canvas.kaspa (cf3d149, 1 Dec 2026; also at
+- **Newest on Arweave mainnet:** https://turbo-gateway.com/XhlMaFJEvg03Vb_fxD08O_pWC_Gh4L3nj3KJHpB26wQ/canvas.kaspa (339f86a, 1 Dec 2026; also at
   `https://arweave.net/<the same id>/` once arweave.net has indexed it; every version is in `site-versions.json`). Uploaded through ArDrive
   Turbo's free tier: the SDK is gzipped into pieces under 105 KiB, and a new version uploads only the files that changed (`site-items.json`).
 - **Apps by path:** an app opens at `<site>/canvas.kaspa`. The manifest's fallback (and GitHub Pages' `404.html`) send any path to the

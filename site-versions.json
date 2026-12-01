@@ -90,6 +90,17 @@
    "uploaded": 4,
    "reused": 60,
    "at": "2026-12-01"
+  },
+  {
+   "manifest": "XhlMaFJEvg03Vb_fxD08O_pWC_Gh4L3nj3KJHpB26wQ",
+   "url": "https://arweave.net/XhlMaFJEvg03Vb_fxD08O_pWC_Gh4L3nj3KJHpB26wQ/",
+   "network": "arweave-mainnet",
+   "version": "0.1.0",
+   "commit": "339f86a",
+   "files": 64,
+   "uploaded": 4,
+   "reused": 60,
+   "at": "2026-12-01"
   }
  ]
 }
