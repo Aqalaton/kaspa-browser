@@ -1,6 +1,6 @@
 # The key outside the page
 
-Until now the Kaspa Browser kept the wallet key in the page that also hosts every app's sandboxed frame. The sandbox keeps an app out of the page by
+Until now the Kasweave Browser kept the wallet key in the page that also hosts every app's sandboxed frame. The sandbox keeps an app out of the page by
 the browser's rules, but on Firefox and Safari the app's frame runs in the **same operating-system process** as the page (`src/browser/engine.js`),
 so a timing attack or a renderer bug could read the key. This change moves the key out of that page, to one of two places:
 

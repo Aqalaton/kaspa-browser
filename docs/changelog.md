@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
+What changed in the Kasweave Browser (called the Kaspa Browser until 1 December 2026) between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
 ## Round 25 (1 Dec 2026): `85c244d` and the commit adding this entry

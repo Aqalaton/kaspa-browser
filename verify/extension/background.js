@@ -29,8 +29,8 @@ function show(tabId) {
   const s = stateOf(tabId), b = BADGE[s.status === 'verified' && s.older ? 'older' : s.status] || BADGE.none;
   api.action.setBadgeText({ tabId, text: b[0] }).catch(() => {});
   api.action.setBadgeBackgroundColor({ tabId, color: b[1] }).catch(() => {});
-  const title = s.status === 'verified' ? 'VERIFIED: Kaspa Browser ' + s.version + ' (' + s.commit + '), ' + s.files + ' files match the signed release' + (s.older ? '. An OLDER release than one you opened before.' : '')
-    : s.status === 'blocked' ? 'NOT VERIFIED, blocked: ' + s.problem : s.status === 'off' ? 'NOT VERIFIED: checking was switched off for this tab' : 'Kaspa Browser Page Verify';
+  const title = s.status === 'verified' ? 'VERIFIED: Kasweave Browser ' + s.version + ' (' + s.commit + '), ' + s.files + ' files match the signed release' + (s.older ? '. An OLDER release than one you opened before.' : '')
+    : s.status === 'blocked' ? 'NOT VERIFIED, blocked: ' + s.problem : s.status === 'off' ? 'NOT VERIFIED: checking was switched off for this tab' : 'Kasweave Browser Page Verify';
   api.action.setTitle({ tabId, title }).catch(() => {});
   api.storage.session.set({ ['tab:' + tabId]: s }).catch(() => {});
 }
@@ -69,7 +69,7 @@ async function judge(tabId, url, isDoc, bytes) {
   if (place.outside) {                                                // at the release's own origin, but not part of it: a page there is blocked
     if (isDoc) tabs.set(tabId, Object.assign(stateOf(tabId), { status: 'checking', prefix: place.origin + '/', url, files: 0, unlisted: 0, problem: null }));
     else { s.unlisted++; show(tabId); }
-    return { deliver: false, problem: 'a page at the Kaspa Browser\'s own origin that is not part of its release: ' + url, tampered: isDoc };
+    return { deliver: false, problem: 'a page at the Kasweave Browser\'s own origin that is not part of its release: ' + url, tampered: isDoc };
   }
   if (isDoc) { tabs.set(tabId, Object.assign(stateOf(tabId), { status: 'checking', prefix: place.prefix, url, files: 0, unlisted: 0, problem: null })); show(tabId); }
   else if (s.status === 'blocked' || s.status === 'off') return { deliver: false, problem: s.problem || 'this tab is not verified', tampered: false };

@@ -1,4 +1,4 @@
-# A header light client for the Kaspa Browser
+# A header light client for the Kasweave Browser
 
 In `main` since 1 Dec 2026 (merged from branch `light-client`), wired into the lane check (`host.js`, `loader.js`). Not yet deployed: the live site
 runs an earlier build.

@@ -47,7 +47,7 @@ export function sandboxAddress(loc) {
 export function oldSharedVault({ get = store.get, del = store.del, ask = null, host = '' } = {}) {
   const found = [VAULT, OLD_VAULT].map(k => { try { const v = JSON.parse(get(k)); return v && typeof v === 'object' && v.address ? { key: k, address: String(v.address) } : null; } catch { return null; } }).filter(Boolean);
   if (!found.length) return { found, removed: false };
-  const msg = 'A wallet saved by an old version of the Kaspa Browser (before 1299f63) is stored at ' + (host || 'this address') + ', which every page '
+  const msg = 'A wallet saved by an old version of the Kasweave Browser (before 1299f63) is stored at ' + (host || 'this address') + ', which every page '
     + 'uploaded to Arweave shares: any of them, opened here, could have copied it and can try passwords offline. Treat the key of '
     + found.map(f => f.address).join(' and ') + ' as exposed. It is a testnet key; if you used its recovery phrase anywhere else, move those funds now.\n\n'
     + 'OK removes the saved copy from this shared address, so pages opened later cannot take it (have your phrase or key written down: this cannot be undone). Cancel leaves it.';
@@ -265,7 +265,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
       } }, 'Copy');
       const dlBtn = h('button', { class: 'small', onclick: () => {
         if (!made.seen) { say('Show the words first.', 'bad'); return; }
-        const text = 'Kaspa TESTNET wallet (Kaspa Browser)\nAddress: ' + made.address + '\n\nSecret phrase (24 words, in order):\n' + words.map((w, i) => String(i + 1).padStart(2) + '. ' + w).join('\n') +
+        const text = 'Kaspa TESTNET wallet (Kasweave Browser)\nAddress: ' + made.address + '\n\nSecret phrase (24 words, in order):\n' + words.map((w, i) => String(i + 1).padStart(2) + '. ' + w).join('\n') +
           "\n\nKeep this safe. Whoever has these words controls the wallet. Path m/44'/111111'/0'/0/0 (the standard Kaspa wallet path).\n";
         h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: 'kaspa-testnet-wallet.txt' }).click();
         say('Downloaded kaspa-testnet-wallet.txt. Keep that file safe.', 'good');

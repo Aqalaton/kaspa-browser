@@ -18,7 +18,7 @@ export function framed(win) {
 export function refuseFramed(win, doc) {
   if (!framed(win)) return false;
   const p = doc.createElement('p');
-  p.textContent = 'The Kaspa Browser does not run inside another page: a page around it could lay its own picture over the buttons that sign. ';
+  p.textContent = 'The Kasweave Browser does not run inside another page: a page around it could lay its own picture over the buttons that sign. ';
   const a = doc.createElement('a');
   a.textContent = 'Open this page directly';
   a.href = String(win.location && win.location.href || '');
@@ -62,7 +62,7 @@ export function refuseOpened(win, doc) {
   if (!opened(win)) return false;
   try { win.opener = null; } catch { /* a getter-only opener: the refusal below is the defence anyway */ }
   const p = doc.createElement('p');
-  p.textContent = 'This window was opened by another page, which can send it to a lookalike page at any moment, for example after you log in, so the Kaspa Browser does not run here. Open this page directly, from a link you typed or bookmarked. Never type your recovery phrase into a window another page opened. ';
+  p.textContent = 'This window was opened by another page, which can send it to a lookalike page at any moment, for example after you log in, so the Kasweave Browser does not run here. Open this page directly, from a link you typed or bookmarked. Never type your recovery phrase into a window another page opened. ';
   const a = doc.createElement('a');
   a.textContent = 'Open it in a new tab, away from the page that opened this one';
   a.href = String(win.location && win.location.href || '');

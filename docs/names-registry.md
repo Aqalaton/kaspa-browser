@@ -1,6 +1,6 @@
 # The `.kaspa` name registry (draft, 29 Nov 2026; commit-reveal and paid commits 30 Nov)
 
-How names that the Kaspa browser opens (`canvas.kaspa`) are registered, kept and moderated. Today the browser reads a fixed list
+How names that the Kasweave Browser opens (`canvas.kaspa`) are registered, kept and moderated. Today the browser reads a fixed list
 (`public/names.json`). This registry replaces it: it is itself an app in a Kaspa lane, so anybody can register and publish, and every browser
 reads the same names, checked with lane proofs, with no server to trust.
 

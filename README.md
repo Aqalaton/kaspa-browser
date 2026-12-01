@@ -1,4 +1,7 @@
-# Kaspa Browser
+# Kasweave Browser
+
+Kasweave Browser — a decentralised browser for web apps on Arweave and Kaspa. Kasweave is an independent project built on
+Arweave and Kaspa.
 
 A web page that opens **server-free apps by name**, in any ordinary browser. Nothing to install.
 
