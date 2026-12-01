@@ -11,7 +11,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const k = await import(pathToFileURL(path.join(ROOT, 'public/kaspa/kaspa.js')).href);
 k.initSync({ module: fs.readFileSync(path.join(ROOT, 'public/kaspa/kaspa_bg.wasm')) });
 const { readLaneTx, takeSignatures, parseSafeTx } = await import('../src/signer/txcheck.js');
-const { withSignatures, signWith, onOtherWindowMessage } = await import('../src/browser/outside.js');
+const { withSignatures, signWith } = await import('../src/browser/outside.js');
 const { findExtensions, extensionWallet } = await import('../src/browser/extsigner.js');
 const { createSender, encodeOrder, FEE_MAX } = await import('../src/chain/sender.js');
 const { signerWindow } = await import('../src/browser/popsigner.js');
@@ -146,8 +146,7 @@ const signerSigns = json => { readLaneTx(json, { spk: MY_SPK, lane: LANE }); ret
   throws(() => signerWindow({ url: 'https://kb.example/signer/', win }), /another site/, 'a signer at the page\'s own origin is refused');
   throws(() => signerWindow({ url: 'http://signer.example/', win }), /https/, 'a signer over plain http (not this machine) is refused');
   const w = signerWindow({ url: 'https://signer.example/s/', win });
-  const fire = (data, source = pop, origin = 'https://signer.example') => { let stopped = false; for (const l of listeners) if (l.t === 'message') l.f({ data, source, origin, stopImmediatePropagation: () => { stopped = true; } }); return stopped; };
-  ok(listeners.length === 1 && listeners[0].cap === true, 'the page listens for other windows in the capture phase (before any extension\'s content script)');
+  const fire = (data, source = pop, origin = 'https://signer.example') => { for (const l of listeners) if (l.t === 'message') l.f({ data, source, origin }); };
   const p = w.connect();
   ok(pop.url === 'https://signer.example/s/#from=' + encodeURIComponent('https://kb.example') && pop.name === 'kb-signer', 'the signer window is opened at its address, told which origin opened it');
   fire({ kbs: 1, type: 'ready' }, pop, 'https://evil.example');
@@ -167,14 +166,17 @@ const signerSigns = json => { readLaneTx(json, { spk: MY_SPK, lane: LANE }); ret
   ok(posted[1].m.type === 'sign' && posted[1].m.tx === '{"tx":1}' && posted[1].m.lane === LANE && posted[1].o === 'https://signer.example', 'an order goes to the signer\'s origin only');
   fire({ kbs: 1, type: 'signed', id: posted[1].m.id, error: 'you cancelled it' });
   await rejects(sp, /cancelled/, 'the person cancelling in the signer window reaches the page as a refusal');
-  const fromApp = fire({ kb: 1, type: 'send' }, { appFrame: true }, 'null');
-  ok(fromApp, 'a message from any other window (an app\'s frame) is stopped after the page\'s handlers, so no extension\'s content script sees it');
-  ok(!fire({ x: 1 }, win, 'https://kb.example'), '  a message the page posts to itself (an extension\'s own provider) is left alone');
   pop.closed = true;
   await new Promise(r => setTimeout(r, 600));
   await rejects(w.signTx('{}'), /not open/, 'with the signer window closed, nothing is asked: the page must get a click to open it again');
   ok(!w.isOpen(), '  and the wallet says it is not open');
-  void onOtherWindowMessage;
+}
+
+// ---- 6. where the signer window has a process of its own (engine.js signerWindowWarning): desktop Chromium and desktop Firefox; not WebKit
+{
+  const { signerWindowWarning } = await import('../src/browser/engine.js');
+  ok(signerWindowWarning({ engine: 'chromium', version: 140 }) === null && signerWindowWarning({ engine: 'gecko' }, 'Mozilla/5.0 (Windows NT 10.0) Gecko/20100101 Firefox/161.0') === null, 'desktop Chromium and desktop Firefox: no warning on the signer window');
+  ok(/Safari/.test(signerWindowWarning({ engine: 'webkit' }, '')) && /Firefox for Android/.test(signerWindowWarning({ engine: 'gecko' }, 'Mozilla/5.0 (Android 14; Mobile) Firefox/140.0')) && !!signerWindowWarning({ engine: 'chromium-android', version: 140 }), 'WebKit, Firefox for Android and Chrome on Android: warned');
 }
 
 if (fails) { console.log(fails + ' FAILED'); process.exit(1); }

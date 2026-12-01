@@ -8,6 +8,7 @@ const allow = process.env.KB_SIGNER_ALLOW ? process.env.KB_SIGNER_ALLOW.split(',
   : JSON.parse(fs.readFileSync(path.resolve('signer/allow.json'), 'utf8')).origins;
 for (const o of allow) if (new URL(o).origin !== o) throw new Error('signer/allow.json: not an origin: ' + o);
 const SDK = path.resolve('public/kaspa');
+let outDir = path.resolve('dist-signer');
 const copySdk = {
   name: 'kb-signer-sdk',
   configureServer(server) {                     // dev: /kaspa/* from public/kaspa
@@ -18,7 +19,8 @@ const copySdk = {
       fs.createReadStream(path.join(SDK, m[1])).pipe(res);
     });
   },
-  closeBundle() { fs.cpSync(SDK, path.resolve('dist-signer/kaspa'), { recursive: true }); },
+  configResolved(c) { outDir = c.build.outDir; },
+  closeBundle() { fs.cpSync(SDK, path.join(outDir, 'kaspa'), { recursive: true }); },
 };
 export default {
   root: 'signer',

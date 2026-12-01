@@ -266,7 +266,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box
-  in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer.
+  in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer. Both are built
+  (`docs/signer.md`): a signer window on a site of its own (`signer/`), and Kastle or KasWare; the signer window is not published yet, and on
+  Safari it shares the page's process.
 
 ## Notes
 

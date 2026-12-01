@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Kaspa Browser test: mock wallet extension",
+  "version": "1.0",
+  "description": "For tools/ext-frames.mjs only, in a throwaway profile. Injected the way KasWare's and Kastle's content scripts are (30 Nov 2026): a provider object in the page, and a relay that forwards window messages without checking which window posted them.",
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["provider.js"], "run_at": "document_start", "all_frames": true, "world": "MAIN" },
+    { "matches": ["<all_urls>"], "js": ["relay.js"], "run_at": "document_start", "all_frames": true }
+  ]
+}

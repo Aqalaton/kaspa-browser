@@ -5,7 +5,6 @@
 // whose origin is the signer's; it posts only to the signer's origin. A window must be opened from a click (pop-up blockers), so connect() is
 // called from one; signTx() throws { code: 'closed' } when the window is gone, and the caller asks for a click to open it again.
 import { SIGNER_PROTOCOL } from '../signer/txcheck.js';
-import { onOtherWindowMessage } from './outside.js';
 
 export const SIGNER_ANSWER_MS = 10 * 60000;          // the person may take their time over an order; then the request is given up
 export const SIGNER_READY_MS = 60000;                // the signer page (and its Kaspa SDK) must load within this
@@ -22,7 +21,7 @@ export function signerWindow({ url, network = 'testnet-10', win = window, featur
   const failAll = why => { for (const [, w] of waiting) w.reject(closed(why)); waiting.clear(); };
   // the window logged out or closed: every request waiting fails, and the page is told (onGone) if it was logged in through it
   const gone = why => { const was = address; address = null; readyOk = null; ready = null; failAll(why); clearInterval(watch); watch = 0; if (was) onGone(why); };
-  onOtherWindowMessage(e => {
+  win.addEventListener('message', e => {
     if (!pop || e.source !== pop || e.origin !== origin) return;      // only the window this page opened, at the signer's origin
     const m = e.data;
     if (!m || typeof m !== 'object' || m.kbs !== SIGNER_PROTOCOL) return;
@@ -33,7 +32,7 @@ export function signerWindow({ url, network = 'testnet-10', win = window, featur
     waiting.delete(m.id);
     if (m.error) w.reject(Object.assign(new Error(String(m.error).slice(0, 300)), { code: m.code === 'closed' ? 'closed' : 'refused' }));
     else w.resolve(m);
-  }, win);
+  });
   const ask = (type, body) => new Promise((resolve, reject) => {
     const id = ++seq;
     const t = setTimeout(() => { if (waiting.delete(id)) reject(new Error('the signer window did not answer')); }, SIGNER_ANSWER_MS);

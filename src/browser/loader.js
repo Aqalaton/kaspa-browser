@@ -17,8 +17,8 @@ import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetc
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
-import { processWarning } from './engine.js';
-import { onOtherWindowMessage, signWith } from './outside.js';
+import { processWarning, signerWindowWarning } from './engine.js';
+import { signWith } from './outside.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet } from './extsigner.js';
 
@@ -143,8 +143,7 @@ async function open(name) {
 }
 
 // ---- the app's messages (only from its own frame)
-// (onOtherWindowMessage: in the capture phase, and stopped after this page's handlers, so no wallet extension's content script sees an app's messages)
-onOtherWindowMessage(async e => {
+window.addEventListener('message', async e => {
   if (!frame || e.source !== frame.contentWindow) return;
   const m = e.data; if (!m || m.kb !== KB) return;
   // Everything below may wait (a node, the person). The answer goes only to the frame that asked, and only while it is still the open app: after
@@ -308,8 +307,11 @@ const walletGone = () => { if (!outside || outside.isOpen()) return; outside = n
 /** The places a key can be, other than this page: the signer window (if this build has one) and the wallet extensions found. */
 function outsideChoices() {
   const list = [];
-  if (signerUrl) list.push({ id: 'window', title: 'Signer window', text: 'Your key stays in a window of its own, on another site (' + new URL(signerUrl).host + '). Apps and this page never see it.' });
-  for (const x of findExtensions(window)) list.push({ id: x.kind, title: x.label + ' extension', text: 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.', ext: x });
+  const sw = signerWindowWarning();
+  if (signerUrl) list.push({ id: 'window', title: 'Signer window', text: 'Your key stays in a window of its own, on another site (' + new URL(signerUrl).host + '). Apps and this page never see it.' + (sw ? ' ' + sw : '') });
+  // KasWare first: Kastle also passes on wallet requests an app's frame posts to this page, and asks the person about them (extsigner.js)
+  for (const x of findExtensions(window).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension', ext: x,
+    text: 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.' + (x.kind === 'kastle' ? ' An app can make Kastle ask you too: approve in Kastle only an order you have just asked for here.' : '') });
   return list;
 }
 /** Ask where the key should be. Resolves { w, address } (an outside wallet, connected), 'page', or null (closed). Each choice is a click, which the
@@ -319,13 +321,15 @@ function chooseWallet(list) {
   return new Promise(resolve => {
     const d = $('wchoose'), box = $('w-list'), msg = $('w-msg');
     msg.textContent = '';
-    const done = v => { d.onclose = null; d.close(); confirming = false; resolve(v); };
+    let settled = false;                                                // (a window still logging in when another choice is made is ignored)
+    const done = v => { if (settled) return; settled = true; d.onclose = null; d.close(); confirming = false; resolve(v); };
     const btn = (title, text, onclick) => { const b = document.createElement('button'); b.className = 'big'; const t = document.createElement('b'); t.textContent = title; const sp = document.createElement('span'); sp.textContent = text; b.append(t, sp); b.onclick = onclick; return b; };
     box.replaceChildren(...list.map(c => btn(c.title, c.text, async () => {
       try {
         const w = c.id === 'window' ? (signerWin = signerWin || signerWindow({ url: signerUrl, network: 'testnet-10', onGone: walletGone })) : extensionWallet(c.ext.kind, c.ext.provider, 'testnet-10');
         msg.textContent = c.id === 'window' ? 'Log in in the signer window...' : 'Answer ' + c.ext.label + '...';
         const address = await w.connect();                              // (the signer window opens at once, inside this click)
+        if (settled) { if (w.kind !== 'window') w.close(); return; }
         done({ w, address });
       } catch (e) { msg.textContent = String((e && e.message) || e); }
     })), btn('Key in this page', SHARED_WARNING ? 'Not recommended on this browser. ' + SHARED_WARNING : 'The wallet panel of this page: your key is kept in this page.', () => done('page')));

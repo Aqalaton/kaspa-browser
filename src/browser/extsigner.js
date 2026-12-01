@@ -7,9 +7,12 @@
 //     'kaspa_testnet_10'), signPskt({ txJsonString }) -> signed safe JSON, without broadcasting. Its bundled Kaspa SDK is not in its public source,
 //     so whether it keeps a version-1 lane transaction intact is unverified; this page checks what comes back either way.
 //   - Kaspire (0.5.34) refuses any transaction outside the native subnetwork: not offered.
-// The extension's object is used only here, in this page: it is never handed to an app (an app's frame is a sandboxed srcdoc, into which these
-// extensions do not inject: KasWare's content script runs in all frames but without match_about_blank, Kastle's in the top frame only), and messages
-// an app's frame posts to this window are stopped before an extension's content script sees them (outside.js onOtherWindowMessage).
+// The extension's object is used only here, in this page: it is never handed to an app, and an app's frame (a sandboxed srcdoc) does not get one of
+// its own (KasWare's content script runs in all frames but without match_about_blank, Kastle's in the top frame only: tools/ext-frames.mjs).
+// What this page cannot stop (docs/signer.md): Kastle's content script relays every wallet-shaped message posted to this window to the wallet as this
+// page's request, without asking which window posted it, so an app's frame can post one too; Kastle then shows its own approval for it. A listener
+// here cannot stop that: an extension's content script, in its own world, gets the message whatever this page's listeners do (measured, Edge 134).
+// KasWare's page script talks to its content script over a BroadcastChannel with a random name, which an app's opaque-origin frame cannot join.
 const NETS = { kastle: { 'testnet-10': 'testnet-10', mainnet: 'mainnet' }, kasware: { 'testnet-10': 'kaspa_testnet_10', mainnet: 'kaspa_mainnet' } };
 export const EXTENSIONS = [
   { kind: 'kastle', label: 'Kastle', global: 'kastle', has: p => typeof p.signTx === 'function' && typeof p.getAccount === 'function' },

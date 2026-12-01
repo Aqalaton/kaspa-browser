@@ -28,25 +28,3 @@ export const signWith = (kaspa, wallet, meta) => async (tx, { fee }) => {
   const signed = await wallet.signTx(json, { ...meta, fee: String(fee) });
   return kaspa.Transaction.deserializeFromSafeJSON(withSignatures(json, takeSignatures(json, signed)));
 };
-
-/**
- * Messages from other windows (an app's frame, the signer window) reach only this page's own handlers. Some wallet extensions' content scripts
- * relay every message posted to the page's window to the wallet, without asking which window posted it (Kastle's, 30 Nov 2026), so an app's frame
- * could post a wallet request "as" this page. A listener in the capture phase on the window runs before them (capture listeners at the target run
- * first) and stops the event once this page's handlers have had it. Messages the page posts to itself (an extension's own provider and content
- * script talk that way) are left alone.
- */
-const handlers = new Set();
-let installed = false;
-export function onOtherWindowMessage(fn, win = window) {
-  handlers.add(fn);
-  if (!installed) {
-    installed = true;
-    win.addEventListener('message', e => {
-      if (e.source === win) return;
-      e.stopImmediatePropagation();
-      for (const h of handlers) { try { h(e); } catch (err) { console.error(err); } }
-    }, true);
-  }
-  return () => handlers.delete(fn);
-}
