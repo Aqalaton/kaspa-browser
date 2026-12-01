@@ -834,7 +834,8 @@ export const addressOfSpk = (kaspa, s, network) => { try { const a = kaspa.addre
 // `workSenders`: the app's record accepts senders proven by a mining header's own work alone (`lane.senders: "work"`, an app that grants nothing by
 // sender, such as the canvas). Otherwise an order whose signatures need a mining proof and that has no parent path is not believed from the feed.
 // Each transaction passed on carries `senderProof`: how its first input's coin, and so its sender, was proven (README "proof levels").
-export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null, targetOk = () => null, linkOf = null, workSenders = false }) {
+// `olderThanKept(daa)`: is a block at that DAA score older than every honest node keeps (createPruneJudge)? Then a missing parent path is excused (settleLink).
+export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl = (...a) => fetch(...a), keep = 40, start = null, targetOk = () => null, linkOf = null, workSenders = false, olderThanKept = null }) {
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
@@ -995,6 +996,14 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     let links = null; if (linkOf) try { links = await linkOf(w.accepting.hash, w.mined); } catch { links = null; }
     if (links && !parentPathProblem(kaspa, { accepting: w.accepting, minedHash: w.mined, links, targetOk })) { stats.linkedByNode++; if (named === 'named') t.senderProof = 'linked'; return t; }
     if (workSenders) { stats.workOnly++; return t; }
+    // HISTORY OLDER THAN NODES KEEP (1 Dec 2026). "Reading the node instead" is no way on for a block no node keeps any more: the node cannot list the
+    // chain from there either, so an app whose lane started more than about 30 hours ago never opened ("cannot find header"). When the accepting
+    // block is older than every honest node keeps (`olderThanKept`: createPruneJudge, below, by the verified tip and both nodes' pruning points) the
+    // order is taken as the feed gives it, its sender proven by the mining header's work alone (senderProof 'mined', stats.unlinked, t.unlinked).
+    // That is the trust an unproven stretch already rests on (a feed can leave such orders out or add its own): the page marks it so, and signing
+    // waits on it unless the record tolerates unproven history (src/browser/host.js historyHold). A block nodes still keep needs its path, as before.
+    let old = false; if (olderThanKept) try { old = await olderThanKept(w.accepting.daaScore); } catch { old = false; }
+    if (old === true) { stats.unlinked = (stats.unlinked || 0) + 1; t.unlinked = true; return t; }
     throw new Error('the lane feed sent no parent path from the chain block that accepted an order (' + String(t.verboseData.transactionId).slice(0, 12) + ') to the block that mined it, and no node gave one: not believed (reading the node instead)');
   }
 
@@ -1094,17 +1103,48 @@ export function createMinedCheck({ node, witness = null, onLie = () => {}, recen
 }
 
 /**
+ * IS A BLOCK OLDER THAN NODES KEEP? (1 Dec 2026) createPruneJudge({ nodes, verifiedTipDaa }) -> async daa => true only when no rule says every honest
+ * node still keeps a block at that DAA score (WHO SAYS A BLOCK IS PRUNED, above, the other way round): not younger than PRUNING_DEPTH_DAA by the
+ * verified tip (`verifiedTipDaa()`, the light client's, or null), not newer than any node's own pruning point by PRUNE_MARGIN_DAA, and at least one
+ * of them placing it below. Either node's pruning point can only make a block count as kept: a node naming a recent one widens nothing while the
+ * other node or the verified tip says otherwise, and one naming an old one only makes the page insist on a path (liveness, not safety).
+ * `nodes`: the nodes, or a function giving them (null entries skipped).
+ */
+export function createPruneJudge({ nodes, verifiedTipDaa = () => null, margin = PRUNE_MARGIN_DAA, cacheMs = 60000 }) {
+  const seen = new WeakMap();                                         // node -> { at, daa } of its pruning point (asked once a minute)
+  const pointOf = async n => {
+    const c = seen.get(n); if (c && Date.now() - c.at < cacheMs) return c.daa;
+    try { const pp = (await n.getBlockDagInfo()).pruningPointHash; const daa = BigInt((await n.getBlock({ hash: pp, includeTransactions: false })).block.header.daaScore); seen.set(n, { at: Date.now(), daa }); return daa; }
+    catch { return c ? c.daa : null; }
+  };
+  return async daa => {
+    let d; try { d = BigInt(daa); } catch { return false; }
+    const tip = verifiedTipDaa();
+    let below = false;
+    if (tip !== null && tip !== undefined) { if (d > BigInt(tip) - PRUNING_DEPTH_DAA + margin) return false; below = true; }
+    for (const n of (typeof nodes === 'function' ? nodes() : nodes || []).filter(Boolean)) {
+      const pd = await pointOf(n);
+      if (pd === null) continue;
+      if (d > pd + margin) return false;
+      below = true;
+    }
+    return below;
+  };
+}
+
+/**
  * Where a lane world's page reads its world: the lane feeds it knows (`feeds`: URLs, tried in order), and the node's full data when none answers. Shaped like
  * the node calls an indexer makes. A feed that fails is left alone for `retryMs` and tried again later; a feed caught lying (a transaction that does not hash
  * to its id, a sender that did not sign) is never asked again (`ban` does the same for one the lane check caught). Switching between a feed and the node is
  * seamless: the indexer plays both with the same rules. stats.using: the feed's URL, or 'node'.
  * A feed may also be given as { url, fetchImpl }: a lane archive on Arweave (lanearchive.js) answers that way, as a feed, and is checked as one.
  */
-export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, workSenders = false, log = () => {} }) {
+// `olderThanKept(daa)` (createPruneJudge): for the feeds, so a block older than every node keeps needs no parent path (settleLink)
+export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fetchImpl, retryMs = 120000, start = null, targetOk, workSenders = false, olderThanKept = null, log = () => {} }) {
   const linkOf = (a, m) => fetchParentPath(node, a, m);            // a parent path the feed did not send, from the node while it keeps those blocks
   const list = feeds.map(f => {
     const url = typeof f === 'string' ? f : f.url, fi = typeof f === 'string' ? fetchImpl : f.fetchImpl;
-    return { url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, linkOf, workSenders, ...(targetOk ? { targetOk } : {}), ...(fi ? { fetchImpl: fi } : {}) }), downUntil: 0, banned: false };
+    return { url, rpc: createLaneFeedRpc({ kaspa, url, subnetworkId, network, start, linkOf, workSenders, olderThanKept, ...(targetOk ? { targetOk } : {}), ...(fi ? { fetchImpl: fi } : {}) }), downUntil: 0, banned: false };
   });
   const stats = { using: null, fails: 0, lies: 0, switches: 0, feeds: list.map(c => c.rpc.stats), bytes: 0 };
   const use = u => { if (stats.using !== u) { if (stats.using !== null) stats.switches++; log('lane world: reading from ' + u); stats.using = u; } };
@@ -1117,16 +1157,29 @@ export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fe
     // the blocks the feed in use sent with headers and a lane proof of their own (feedConflict); [] while the node is read
     evidence() { const c = list.find(x => x.url === stats.using); return c ? c.rpc.evidence() : []; },
     async getVirtualChainFromBlockV2(args) {
-      for (const c of list) {
-        if (c.banned || Date.now() < c.downUntil) continue;
-        try { const r = await c.rpc.getVirtualChainFromBlockV2(args); use(c.url); stats.bytes = list.reduce((a, x) => a + x.rpc.stats.bytes, 0); return r; }
+      const ask = async c => {
+        try { const r = await c.rpc.getVirtualChainFromBlockV2(args); c.downUntil = 0; use(c.url); stats.bytes = list.reduce((a, x) => a + x.rpc.stats.bytes, 0); return r; }
         catch (e) {
           if (e && e.lie) { c.banned = true; stats.lies++; log('lane feed ' + c.url + ' lied: ' + e.message); }
           else { c.downUntil = Date.now() + retryMs; stats.fails++; log('lane feed ' + c.url + ' did not answer: ' + String((e && e.message) || e).slice(0, 100)); }
+          return null;
         }
+      };
+      for (const c of list) {
+        if (c.banned || Date.now() < c.downUntil) continue;
+        const r = await ask(c); if (r) return r;
       }
       use('node');
-      return node.getVirtualChainFromBlockV2({ ...args, dataVerbosityLevel: 'Full' });
+      try { return await node.getVirtualChainFromBlockV2({ ...args, dataVerbosityLevel: 'Full' }); }
+      catch (e) {
+        // OLDER THAN NODES KEEP (1 Dec 2026): the node no longer has the block the lane is read from (an app's start, or a lane block, more than about
+        // 30 hours old). It never will again, so every feed and archive not caught lying is asked once more at once, resting after a failure or not,
+        // rather than failing the app
+        const why = String((e && e.message) || e);
+        if (!/cannot find|not found/i.test(why)) throw e;
+        for (const c of list) { if (c.banned) continue; const r = await ask(c); if (r) return r; }
+        throw new Error('the node no longer keeps block ' + String(args && args.startHash || '').slice(0, 12) + ' (nodes keep about 30 hours), where this lane is read from, and no feed or archive of the lane answered: reload to try again (' + why.slice(0, 100) + ')');
+      }
     },
   };
 }

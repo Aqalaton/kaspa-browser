@@ -10,7 +10,7 @@
     "build-app": "node tools/build-app.mjs",
     "reference-header": "node tools/reference-header.mjs",
     "lightclient-bench": "node tools/lightclient-bench.mjs --follow 60 --dense 300 --deep",
-    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/archive.test.mjs && node verify/test/core.test.mjs && node test/signer.test.mjs && node test/lightclient.test.mjs",
+    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/pruned.test.mjs && node test/archive.test.mjs && node verify/test/core.test.mjs && node test/signer.test.mjs && node test/lightclient.test.mjs",
     "release-manifest": "node tools/release-manifest.mjs",
     "verify-site": "node tools/verify-site.mjs",
     "test-verify-extension": "node verify/test/extension.test.mjs"

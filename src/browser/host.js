@@ -1,6 +1,6 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
-import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf, feedConflict, FRESH_MS, FRESH_DAA, PRUNING_DEPTH_DAA, PRUNE_MARGIN_DAA } from '../chain/lanefeed.js';
+import { createLaneSource, createLaneCheck, createMinedCheck, createPruneJudge, laneKeyOf, feedConflict, FRESH_MS, FRESH_DAA, PRUNING_DEPTH_DAA, PRUNE_MARGIN_DAA } from '../chain/lanefeed.js';
 import { EASY_FACTOR } from '../chain/headers.js';
 import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
@@ -353,6 +353,9 @@ export function markUnproven(ev, stretches, states) {
   return ev.map(e => { const i = stretches.findIndex((x, j) => e.t >= x.firstTick && e.t < until[j]); return i >= 0 && states[i] === 'gone' ? { ...e, p: 'unproven' } : e; });
 }
 
+/** The bar's word on where the lane is read from: 'lane via feed' (or archive, node), or, before the lane is read at all, 'lane not read yet'. */
+export const laneVia = s => (s && s.source ? 'lane via ' + s.source : 'lane not read yet');
+
 /**
  * UNPROVEN HISTORY HOLDS SIGNING (thirteenth review, 1 Dec 2026). An app's state comes from its whole lane, and a stretch no node could prove
  * (lanefeed.js checkStretches 'gone') rests on its source alone: a feed can leave one out or make one up whole, its orders signed by its own keys,
@@ -364,12 +367,15 @@ export function markUnproven(ev, stretches, states) {
 export const TOLERATES_UNPROVEN = rec => !!(rec && rec.lane && rec.lane.unprovenHistory === 'tolerate');
 // EVERY STRETCH ACCOUNTED FOR (sixteenth review): a quiet spell between stretches that no node could read (lanefeed.js checkStretches `gaps`
 // 'gone') holds signing the same way: a whole stretch could be missing there.
+// HISTORY OLDER THAN NODES KEEP (lanefeed.js settleLink): orders whose senders rest on a mining header's work alone, because no node keeps the blocks
+// that would tie it to the chain (`history.unlinked`), hold signing the same way.
 export function historyHold(rec, history, confirmed = false) {
-  const gaps = history && history.gapsUnproven > 0 ? history.gapsUnproven : 0;
-  if (!history || !(history.gone > 0 || gaps) || TOLERATES_UNPROVEN(rec) || confirmed) return null;
+  const gaps = history && history.gapsUnproven > 0 ? history.gapsUnproven : 0, unlinked = history && history.unlinked > 0 ? history.unlinked : 0;
+  if (!history || !(history.gone > 0 || gaps || unlinked) || TOLERATES_UNPROVEN(rec) || confirmed) return null;
   const parts = [];
   if (history.gone > 0) parts.push(history.gone + ' of the ' + history.stretches + ' stretches of this app\'s history are older than nodes keep, so nothing ties them to the chain');
   if (gaps) parts.push(gaps + ' quiet spell' + (gaps > 1 ? 's' : '') + ' between stretches could not be read from a node, so a whole stretch could be missing there');
+  if (unlinked) parts.push(unlinked + ' order' + (unlinked > 1 ? 's' : '') + ' older than nodes keep name' + (unlinked > 1 ? '' : 's') + ' a sender proven by a mining header\'s work alone, with nothing tying that header to the chain');
   return parts.join('; and ') + ': whoever served them could have left orders out or made some up, and the state this app shows is built on them';
 }
 
@@ -566,7 +572,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // rules start a cooldown by sender) takes senders proven by a mining header's work alone
   // where no parent path can be had (lanefeed.js parentPathProblem); every other app is not shown such an order from a feed
   const workSenders = rec.lane.senders === 'work';
-  const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, log }) : rpc;
+  // HISTORY OLDER THAN NODES KEEP (lanefeed.js settleLink, createPruneJudge): a block older than every node keeps needs no parent path from a node, by
+  // the light client's verified tip and both nodes' pruning points
+  const olderThanKept = createPruneJudge({ nodes: () => [rpc, wit() || null], verifiedTipDaa: () => { try { const t = lightClient && lightClient.ready ? lightClient.status().tip : null; return t && t.daa !== undefined ? t.daa : null; } catch { return null; } } });
+  const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, olderThanKept, log }) : rpc;
+  const unlinkedNow = () => (src.stats && src.stats.feeds ? src.stats.feeds.reduce((n, f) => n + (f.unlinked || 0), 0) : 0);
   // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
   const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
   const stats = { readerRules: { version: rr.version, pinned: rr.pinned, warn: rr.warn || null, old: rr.old || null }, onThrow: onThrowOf(rec), skipped: 0, source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
@@ -588,7 +598,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     onDeep: why => lieSink(why + '. Reload to replay it from the feeds and archives of the lane', 'node') });   // not the feed's fault: it is not skipped
   const startTick = idx.world.tick;
   onStatus({ ...stats, phase: 'replaying the lane' });
-  await idx.catchUp(n => onStatus({ ...stats, phase: 'replaying the lane: ' + n + ' blocks' }));
+  await idx.catchUp(n => onStatus({ ...stats, source: source(), phase: 'replaying the lane: ' + n + ' blocks' }));
+  stats.source = source(); stats.unlinked = unlinkedNow();
   // every 10 s the lane tip the indexer rebuilt must match a node's lane proof, checked against a header the browser verified, and the chain's tip
   // must not show lane activity the feed has not sent; and each stretch of the lane's history is proven at its last block (src/chain/lanefeed.js)
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
@@ -663,7 +674,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       else if (!wd.pending) toApp({ kb: KB, type: 'tick', tick });      // (a tick waits while the box is still busy: they would only queue up)
       shown = idx.world.lane;
       stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length + ev.filter(e => e.h).length; stats.laneCheck = lc.stats;
-      stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
+      stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0; stats.unlinked = unlinkedNow();  // a feed caught lying on a transaction is dropped (lanefeed.js)
       if (lightClient) {                                               // the light client follows the chain; a rule broken later halts the app too
         const ls = lightClient.status();
         stats.chain = { state: ls.state, why: ls.why, anchorFrom: ls.anchorFrom, followed: ls.followed, retryInS: ls.nextCheckMs && ls.state !== 'verified' ? Math.round(ls.nextCheckMs / 1000) : null };
@@ -680,7 +691,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // ... and while the light client could verify the chain but has not now, signing waits for it (chainHoldsSigning, above)
   // ... and while an unproven stretch feeds the app's state, unless its record tolerates that or the person said to go on (historyHold, above)
   let historyConfirmed = false;
-  const histHold = () => historyHold(rec, stats.history, historyConfirmed);
+  const histHold = () => { const u = unlinkedNow(); return historyHold(rec, u ? { ...(stats.history || { stretches: 0, gone: 0, gapsUnproven: 0 }), unlinked: u } : stats.history, historyConfirmed); };
   // ... and while the second node has not confirmed, in the latest check, the block whose proof shows the state shown (THE SIGNING PREDICATE, above)
   // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
   const signState = (fresh = false) => ({ halted: !!stats.lie, checked: lc.stats.proofs > 0, crossChecked: !!wit() && lc.stats.witness.checked > 0,

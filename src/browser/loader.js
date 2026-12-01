@@ -11,7 +11,7 @@ import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
-  recheckPins, pinVerdict, pinRows, pinStateText, addPin, removePin, exportPins, importPins } from './host.js';
+  recheckPins, pinVerdict, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -350,8 +350,9 @@ window.addEventListener('message', async e => {
         const rrNote = (s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="bad">(' + esc(s.readerRules.warn || 'not pinned by the record') + ')</span>')
           + (s.readerRules.old ? ' <span class="bad">(' + esc(s.readerRules.old) + ')</span>' : '') : '')
           + (s.skipped ? ', <span class="dim">' + s.skipped + ' order' + (s.skipped > 1 ? 's' : '') + ' its rules threw on, skipped as its record asks</span>' : '');
-        S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie && s.lieBy === 'conflict' ? '<span class="bad">' + esc(s.lie) + '</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
-        if (!s.lie) S.lane += rrNote + (s.history && (s.history.gone || s.history.gapsUnproven) ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
+        S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie && s.lieBy === 'conflict' ? '<span class="bad">' + esc(s.lie) + '</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> ' + laneVia(s).replace(/^lane /, '') : laneVia(s) + (s.source ? ', <span class="dim">not yet checked against the chain</span>' : '')) + hist;
+        if (!s.lie && s.unlinked) S.lane += ', <span class="dim">' + s.unlinked + ' order' + (s.unlinked > 1 ? 's' : '') + ' older than nodes keep, sender proven by mining work alone</span>';
+        if (!s.lie) S.lane += rrNote + ((s.history && (s.history.gone || s.history.gapsUnproven)) || s.unlinked ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
         // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
         // build's floor, or the floor alone while none counts
