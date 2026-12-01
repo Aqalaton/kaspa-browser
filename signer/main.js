@@ -10,7 +10,8 @@ import { loadKaspa } from '../src/chain/sdk.js';
 import { showLogin } from '../src/browser/login.js';
 import { readLaneTx, SIGNER_PROTOCOL } from '../src/signer/txcheck.js';
 import { visible, secretInOrder } from '../src/browser/protocol.js';
-import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from '../src/browser/grant.js';
+import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from '../src/browser/grant.js';
+import { armButtons } from '../src/browser/arm.js';
 
 /* global __KB_SIGNER_ALLOW__ */
 const ALLOW = typeof __KB_SIGNER_ALLOW__ !== 'undefined' ? __KB_SIGNER_ALLOW__ : [];
@@ -22,7 +23,11 @@ const say = (...nodes) => { $('state').replaceChildren(...nodes); };
 
 const from = new URLSearchParams(location.hash.slice(1)).get('from') || '';
 let kaspa = null, key = null, me = null, mySpk = null, busy = false, asking = 0;
-const grants = new Map();                        // `${lane}:${kind}` -> grant (grant.js), until this window closes
+// `${lane}` -> grant (grant.js): its order kinds share one budget, as the page's grant for one app does; until this window closes. Until 1 Dec 2026
+// (eleventh review) each kind of each lane had a budget of its own, and nothing bounded them together: now `total` does (grant.js ALL GRANTS TOGETHER),
+// so a page that is not as published (A1), which can name any app and lane, gets no more signed unseen per window than one tab would.
+const grants = new Map();
+const total = newTotal();
 const post = m => { try { window.opener.postMessage({ kbs: SIGNER_PROTOCOL, ...m }, from); } catch { /* the opener is gone */ } };
 
 function showState() {
@@ -31,7 +36,7 @@ function showState() {
   else {
     p.append(el('span', 'Logged in as '), el('span', me.slice(0, 16) + '...' + me.slice(-6), 'mono'), el('span', ', for '), el('b', from), el('span', '.'));
     const out = el('button', 'Log out'); out.style.marginTop = '10px';
-    out.onclick = () => { key = null; me = null; mySpk = null; grants.clear(); post({ type: 'bye' }); showState(); };
+    out.onclick = () => { key = null; me = null; mySpk = null; grants.clear(); Object.assign(total, newTotal()); post({ type: 'bye' }); showState(); };
     const note = el('p', 'Your key is in this window only: the browser\'s page and its apps never see it. Keep this window open while you use apps; closing it logs you out of them.', 'dim');
     note.style.margin = '8px 0 0';
     say(p, note, out); return;
@@ -54,9 +59,13 @@ function ask({ order, fee, lane }, app, note) {
     $('a-again').checked = false;
     $('ask').hidden = false;
     try { window.focus(); } catch { /* a browser may not allow it */ }
-    $('a-ok').focus();
-    const done = ok => { $('a-ok').onclick = $('a-no').onclick = null; $('ask').hidden = true; asking--; document.title = 'Kaspa signer'; resolve(ok); };
-    $('a-ok').onclick = () => done(true);
+    // CLICKJACKING AND TYPING (eleventh review): this window comes forward when asked, often while the person is clicking or typing in the app. Sign
+    // was focused, so a Space or Enter meant for the app signed. Now Cancel has the focus, and Sign and the checkbox are held until the pointer has
+    // moved onto the request (or Tab was pressed) and 600 ms have passed since it appeared or the window came forward (src/browser/arm.js).
+    $('a-no').focus();
+    const arm = armButtons($('ask'), [$('a-ok'), $('a-again')], { say: t => { $('a-held').textContent = t; } });
+    const done = ok => { arm.stop(); $('a-ok').onclick = $('a-no').onclick = null; $('ask').hidden = true; asking--; document.title = 'Kaspa signer'; resolve(ok); };
+    $('a-ok').onclick = () => { if (!$('a-ok').disabled) done(true); };
     $('a-no').onclick = () => done(false);
   });
 }
@@ -88,8 +97,8 @@ async function sign(m) {
   try { r = readLaneTx(m.tx, { spk: mySpk, lane: /^[0-9a-f]{40}$/i.test(String(m.lane)) ? m.lane : null }); }
   catch (e) { return { error: 'the signer refused it: ' + e.message }; }
   const app = String(m.app || '').slice(0, 40).replace(/[^\w.-]/g, '');
-  const gk = r.lane + ':' + r.order.t, g = grants.get(gk), bytes = orderBytes(r.order);
-  const covered = grantCovers(g, r.order.t), secret = covered ? secretInOrder(r.order) : null, limit = covered && !secret ? grantRefusal(g, Date.now(), r.fee, bytes) : null;
+  const gk = r.lane, g = grants.get(gk), bytes = orderBytes(r.order);
+  const covered = grantCovers(g, r.order.t), secret = covered ? secretInOrder(r.order) : null, limit = covered && !secret ? unseenRefusal(g, total, Date.now(), r.fee, bytes) : null;
   let unseen = false;
   if (!covered || secret || limit) {
     const note = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : limit ? 'Shown although you said not to ask again: ' + limit + '.' : '';
@@ -98,7 +107,7 @@ async function sign(m) {
     if ($('a-again').checked) { if (g && !grantRefusal(g, Date.now(), r.fee, bytes)) g.kinds.add(r.order.t); else grants.set(gk, newGrant(r.order.t, Date.now())); }
   } else {
     // signed without showing: the fee is exact here (the transaction says it), so it is counted at once
-    grantSettle(g, grantTake(g, Date.now(), r.fee, bytes), r.fee, { submitted: true });
+    unseenSettle(g, total, unseenTake(g, total, Date.now(), r.fee, bytes), r.fee, { submitted: true });
     unseen = true;
   }
   const tx = kaspa.Transaction.deserializeFromSafeJSON(m.tx);

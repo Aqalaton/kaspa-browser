@@ -483,5 +483,38 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     'orders in a stretch no node could prove are marked "unproven", whatever their sender\'s proof (such a stretch could be made up whole)');
 }
 
+// ---- A MEMO OF CHECKED SIGNATURES (eleventh review): a reload need not verify again a signature it verified before, and the memo never changes an
+// answer: another coin, another byte, or another signature misses it and is verified afresh
+{
+  const { checkInput, setSigMemo } = await import('../src/chain/sigcheck.js');
+  const { openSigMemo } = await import('../src/browser/sigmemo.js');
+  const hx = b => Buffer.from(b).toString('hex');
+  const sk = schnorr.utils.randomPrivateKey(), sk2 = schnorr.utils.randomPrivateKey();
+  const scriptOf = k => '20' + hx(schnorr.getPublicKey(k)) + 'ac';
+  const make = (n, k = sk) => {
+    const tx = { version: 1, lockTime: '0', gas: '0', subnetworkId: '1b2a3c4d00000000000000000000000000000000', payload: hx(new TextEncoder().encode('PMMO1{"t":"paint","x":' + n + '}')),
+      inputs: [{ previousOutpoint: { transactionId: hx(sha256(Uint8Array.of(n & 255, n >> 8))), index: 0 }, signatureScript: '', sequence: '0', sigOpCount: 1, verboseData: { utxoEntry: { amount: '100000000', scriptPublicKey: '0000' + scriptOf(k) } } }],
+      outputs: [{ value: '99990000', scriptPublicKey: '0000' + scriptOf(k) }] };
+    tx.inputs[0].signatureScript = '41' + hx(schnorr.sign(sighashOf(tx, 0, 1), k)) + '01';
+    return tx;
+  };
+  const txs = Array.from({ length: 300 }, (_, n) => make(n));
+  const memo = await openSigMemo({ idb: null });                   // no IndexedDB in Node: the same memo, for this run only
+  setSigMemo(memo);
+  try {
+    const t0 = process.hrtime.bigint(); const first = txs.map(t => checkInput(t, 0)); const t1 = process.hrtime.bigint(); const again = txs.map(t => checkInput(t, 0)); const t2 = process.hrtime.bigint();
+    const ms1 = Number(t1 - t0) / 1e6 / txs.length, ms2 = Number(t2 - t1) / 1e6 / txs.length;
+    ok(first.every(r => r === 'ok') && again.every(r => r === 'ok') && memo.size === txs.length && ms2 * 5 < ms1,
+      'a second replay of ' + txs.length + ' orders reuses the checked signatures: ' + ms1.toFixed(2) + ' ms an order, then ' + ms2.toFixed(3) + ' ms');
+    // the memo never changes an answer: the same signature claimed for another coin (another key, or another amount), or over another payload
+    const otherCoin = JSON.parse(JSON.stringify(txs[0])); otherCoin.inputs[0].verboseData.utxoEntry.scriptPublicKey = '0000' + scriptOf(sk2);
+    const otherAmount = JSON.parse(JSON.stringify(txs[1])); otherAmount.inputs[0].verboseData.utxoEntry.amount = '100000001';
+    const otherPayload = JSON.parse(JSON.stringify(txs[2])); otherPayload.payload = otherPayload.payload.replace(/..$/, '20');
+    const resigned = make(3, sk2); resigned.inputs[0].verboseData.utxoEntry.scriptPublicKey = txs[3].inputs[0].verboseData.utxoEntry.scriptPublicKey;
+    ok([otherCoin, otherAmount, otherPayload, resigned].every(t => checkInput(t, 0) === 'bad'),
+      '...but the same signature for another coin, another amount, another payload, or a re-signed copy misses the memo and fails, as without it');
+  } finally { setSigMemo(null); }
+}
+
 console.log(fails ? fails + ' FAILED' : 'all sender checks passed');
 process.exit(fails ? 1 : 0);

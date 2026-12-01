@@ -17,9 +17,12 @@ import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.j
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
-import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
+import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
 import { processWarning, signerWindowWarning } from './engine.js';
 import { signWith } from './outside.js';
+import { armButtons } from './arm.js';
+import { openSigMemo } from './sigmemo.js';
+import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet } from './extsigner.js';
 
@@ -81,9 +84,11 @@ const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
-const notSignable = h => (h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
-  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : NOT_COVERED);   // lanefeed.js STALL_MS
+const notSignable = (h, fresh = false) => (h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
+  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : fresh && h.freshHold ? 'this order asks for the newest state, and ' + h.freshHold + ', so nothing was signed; try again in a moment' : NOT_COVERED);   // lanefeed.js STALL_MS, FRESHNESS
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
+const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
+let sigMemoReady = null;              // the memo of checked signatures, opened once (sigmemo.js)
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
 const badFeeds = () => { try { const v = JSON.parse(localStorage.getItem(BAD_FEEDS)) || {}; return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
@@ -196,22 +201,27 @@ window.addEventListener('message', async e => {
         // otherwise the light client re-verifies from its newest verified block every 10 minutes (about 12 MB an hour)
         const followLive = (() => { try { return !!store && store.getItem('kb.lc.follow') === '1'; } catch { return false; } })();
         // the second node too: a first node that stays silent cannot switch the light client off (lightclient.js THE SECOND NODE)
-        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), fallback: () => (witness ? rpcSource(witness) : null), network: rec.network, storage: store, follow: followLive, log: t => console.info(t),
+        // everVerified: this device saved an anchor, so the client verified here before: it stays required however old (lightclient.js EVER VERIFIED)
+        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), fallback: () => (witness ? rpcSource(witness) : null), network: rec.network, storage: store, follow: followLive, log: t => console.info(t), everVerified: !!saved,
           anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
         lightClient.begin();
       }
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
       const keepBasis = (t, how = {}) => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now(), how); saveBasis(store, rec.network, reference.basis); };   // how.verified: the light client's target (host.js)
+      // signatures this page checked on earlier visits are not verified again (sigcheck.js A MEMO OF CHECKED SIGNATURES): a reload replays faster
+      if (!sigMemoReady) sigMemoReady = openSigMemo().then(setSigMemo, () => {});
+      await sigMemoReady;
       const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
-        if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
+        if (s.lie && s.lieBy === 'app') S.phase = '<span class="bad">stopped</span>: this app\'s own rules threw on its orders, so its state may differ from other browsers\'; it gets no more orders and nothing more is signed for it. Reload to replay it.';
+        else if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
-        S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
         // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
         // build's floor, or the floor alone while none counts
@@ -227,6 +237,9 @@ window.addEventListener('message', async e => {
       host = h;
     } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
+  } else if (m.type === 'diverged') {
+    // the app's rules threw while applying orders (client.js): its state may differ from other browsers' from here on, so it is halted
+    if (host) host.diverged(String(m.why || '') + (m.what ? ', applying ' + String(m.what).slice(0, 60) : ''));
   } else if (m.type === 'login') {
     // the app asks who the person is: logging in for it says yes; someone already logged in is asked
     const was = !!S.me;
@@ -244,7 +257,10 @@ window.addEventListener('message', async e => {
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     // the state the app shows must be covered by a clean lane check before the person is asked (host.js waitSignable): orders a feed added
     // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
-    if (!(await host.waitSignable(LANE_WAIT_MS))) { reply({ ok: false, error: notSignable(host) }); return; }
+    // FRESHNESS (lanefeed.js): an order whose kind the app's record lists as `lane.fresh` (a first-come name, a trade), or that the app asks for so,
+    // waits for a check that found both nodes' tips close and nothing newer in the lane, at most FRESH_MS old
+    const fresh = m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
+    if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) { reply({ ok: false, error: notSignable(host, fresh) }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
     if (!live()) return;
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
@@ -255,22 +271,22 @@ window.addEventListener('message', async e => {
     // With the signer window, the signer shows the order (read from the transaction itself) and keeps "don't ask again"; this page asks nothing.
     const viaWindow = !!(outside && outside.kind === 'window');
     const g = viaWindow ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
-    const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? grantRefusal(g, Date.now(), undefined, bytes) : null;
+    const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? unseenRefusal(g, unseenTotal, Date.now(), undefined, bytes) : null;
     let hold = null;
     if (viaWindow) { if (!outside.isOpen()) { walletGone(); reply({ ok: false, error: 'the signer window was closed: log in again' }); return; } outside.focus(); }
     else if (!covered || secret || limit) {
       confirming = true;
       let ok = false; try { ok = await confirmOrder(name, rec, order, secret, limit); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
-    } else hold = grantTake(g, Date.now(), undefined, bytes);       // its fee is held from the budget until the real fee is known
-    const settle = (fee, err) => { if (hold) { grantSettle(g, hold, fee, { submitted: !!(err && err.txId) }); hold = null; } };
+    } else hold = unseenTake(g, unseenTotal, Date.now(), undefined, bytes);   // its fee is held from the budget (and the tab's total) until the real fee is known
+    const settle = (fee, err) => { if (hold) { unseenSettle(g, unseenTotal, hold, fee, { submitted: !!(err && err.txId) }); hold = null; } };
     if (!live() || !host || host.halted) { settle(null); reply({ ok: false, error: 'this app\'s lane failed a check, or you left it, while you decided: nothing was signed' }); return; }
     if (!granted.has(name + ':me')) { granted.add(name + ':me'); tellMe(name, post); }   // its order is signed by this address, which is public
     // orders go out one at a time, each checked again right before it is signed: an order waiting behind others is never signed after a halt
     const go = sendLine.then(async () => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
-      if (!(await host.waitSignable(LANE_WAIT_MS))) throw new Error(notSignable(host));
+      if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) throw new Error(notSignable(host, fresh));
       return (await senderFor(rec)).sendOrder(order);
     });
     sendLine = go.catch(() => {});
@@ -437,9 +453,11 @@ function askAbility(name, what) {
   return new Promise(resolve => {
     const d = $('perm');
     $('p-app').textContent = name + NAME_END; $('p-what').textContent = what;
-    const done = ok => { d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; confirming = false; resolve(ok); };
-    $('p-ok').onclick = () => done(true); $('p-no').onclick = () => done(false); d.onclose = () => { confirming = false; resolve(false); };
-    d.showModal();
+    let arm = null;                                                   // Allow is held until the pointer has come onto the dialog (arm.js)
+    const done = ok => { if (arm) arm.stop(); d.onclose = null; d.close(); $('p-ok').onclick = $('p-no').onclick = null; confirming = false; resolve(ok); };
+    $('p-ok').onclick = () => { if (!$('p-ok').disabled) done(true); }; $('p-no').onclick = () => done(false); d.onclose = () => { if (arm) arm.stop(); confirming = false; resolve(false); };
+    d.showModal(); $('p-no').focus();
+    arm = armButtons(d, [$('p-ok')], { say: t => { $('p-held').textContent = t; } });
   });
 }
 /** In every signing dialog, on a browser where an app's box shares this page's process (engine.js): the same warning as the wallet panel's. */
@@ -456,9 +474,11 @@ function confirmKasia(name, r) {
       : 'This encrypted message (only they can read it):';
     $('k-text').textContent = r.kind === 'comm' ? visible(r.text) : '';
     $('k-text').hidden = r.kind !== 'comm';
-    const done = ok => { d.onclose = null; d.close(); $('k-ok').onclick = $('k-no').onclick = null; resolve(ok); };
-    $('k-ok').onclick = () => done(true); $('k-no').onclick = () => done(false); d.onclose = () => resolve(false);
-    d.showModal();
+    let arm = null;
+    const done = ok => { if (arm) arm.stop(); d.onclose = null; d.close(); $('k-ok').onclick = $('k-no').onclick = null; resolve(ok); };
+    $('k-ok').onclick = () => { if (!$('k-ok').disabled) done(true); }; $('k-no').onclick = () => done(false); d.onclose = () => { if (arm) arm.stop(); resolve(false); };
+    d.showModal(); $('k-no').focus();
+    arm = armButtons(d, [$('k-ok')], { say: t => { $('k-held').textContent = t; } });
   });
 }
 function confirmOrder(name, rec, order, secret = null, limit = null) {
@@ -477,14 +497,32 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     $('c-limits').textContent = grantText();
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     // (nor with a wallet extension, which asks about every order itself)
-    $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length) || !!outside;
+    $('c-againbox').hidden = !!(rec.caps && rec.caps.length) || !!outside;
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
     // (one that could not take another order of this size is replaced, or ticking again after its byte budget ran out would change nothing)
     const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now(), undefined, orderBytes(order))) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
-    const done = ok => { d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked) allow(); resolve(ok); };
-    $('c-ok').onclick = () => done(true); $('c-no').onclick = () => done(false);
-    d.onclose = () => resolve(false);
-    d.showModal();
+    // CLICKJACKING (eleventh review): Sign and the checkbox are held until the pointer has moved onto the dialog and 600 ms have passed (arm.js), and
+    // "don't ask again" takes a SECOND, separate step: ticking the box shows a button of its own, held the same way from when it appears; only
+    // pressing it makes the grant. A stray click or two cannot both sign and allow what follows unseen.
+    let arm = null, armGrant = null, grantOk = false;
+    $('c-grantrow').hidden = true; $('c-granted').textContent = 'A second step, so that no stray click allows it:'; $('c-grant').hidden = false;
+    $('c-again').onchange = () => {
+      grantOk = false;
+      if (armGrant) { armGrant.stop(); armGrant = null; }
+      $('c-grantrow').hidden = !$('c-again').checked; $('c-grant').hidden = false; $('c-granted').textContent = 'A second step, so that no stray click allows it:';
+      if ($('c-again').checked) armGrant = armButtons($('c-grantrow'), [$('c-grant')], { say: t => { if (t) $('c-held').textContent = t; } });
+    };
+    $('c-grant').onclick = () => {
+      if ($('c-grant').disabled || !$('c-again').checked) return;
+      grantOk = true; $('c-grant').hidden = true;
+      $('c-granted').textContent = 'Allowed once you sign: "' + order.t + '" orders from this app will not be shown ' + grantText() + '.';
+    };
+    const stopArms = () => { if (arm) arm.stop(); if (armGrant) armGrant.stop(); arm = armGrant = null; $('c-again').onchange = null; $('c-grant').onclick = null; };
+    const done = ok => { stopArms(); d.close(); $('c-ok').onclick = $('c-no').onclick = null; if (ok && $('c-again').checked && grantOk) allow(); resolve(ok); };
+    $('c-ok').onclick = () => { if (!$('c-ok').disabled) done(true); }; $('c-no').onclick = () => done(false);
+    d.onclose = () => { stopArms(); resolve(false); };
+    d.showModal(); $('c-no').focus();
+    arm = armButtons(d, [$('c-ok'), $('c-again')], { say: t => { $('c-held').textContent = t; } });
   });
 }
 

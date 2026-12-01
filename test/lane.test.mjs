@@ -245,6 +245,20 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     const lcB = createLaneCheck({ kaspa: k, rpc: fakeNode([P, T1, T2, T3, X], [X, T2, T3]), laneKey, current: () => null, latest: () => null, floor: null, onLie: w => liesAlone.push(w), verifyProof: () => ({ active: false }) });
     await lcB.check(); await lcB.check();
     ok(liesAlone.length === 1 && /far easier/.test(liesAlone[0]), 'control: the same node with no second one halts the app (the old rule everywhere; one node alone can stop an app anyway)');
+    // FRESHNESS (eleventh review): a clean check vouches the state is on the chain, not that it is the newest; an order that asks for the newest
+    // state needs both nodes' verified tips within FRESH_DAA (about 10 s) of each other. Fails on the old code (no stats.fresh: such an order was
+    // signed with the second node a minute ahead).
+    const { FRESH_DAA, NODE_LAG_MAX } = await import('../src/chain/lanefeed.js');
+    const T4 = mineHdr(P.hash, 0x207fffff, 5020n + FRESH_DAA + 80n);
+    const fresh = async (nodeSinks, witSinks) => {
+      const all = [P, T1, T2, T3, T4], lc = createLaneCheck({ kaspa: k, rpc: fakeNode(all, nodeSinks), witness: fakeNode(all, witSinks), laneKey, current: () => null, latest: () => null, floor: null, verifyProof: () => ({ active: false }) });
+      await lc.check(); await lc.check();
+      return lc.stats;
+    };
+    const same = await fresh([T3], [T3]), ahead = await fresh([T3], [T4]);
+    ok(!!same.covered && !!same.fresh, 'both nodes at the same tip: the state is vouched for, and fresh');
+    ok(!!ahead.covered && ahead.fresh === null && FRESH_DAA + 80n < NODE_LAG_MAX,
+      '...the second node ' + (FRESH_DAA + 80n) + ' DAA ahead (within the minute tolerated): still vouched for, but not fresh, so a first-come or trade order waits');
   }
 
   // signing waits for a clean check covering what the app shows (lanefeed.js stats.covered, host.js waitSignable). The proof itself is stubbed

@@ -62,3 +62,34 @@ export function grantSettle(g, hold, fee, { submitted = false } = {}) {
   if (typeof fee === 'bigint' && fee > 0n) g.spent += fee;
   else if (fee !== null || submitted) g.spent += hold.held;
 }
+
+// ALL GRANTS TOGETHER (eleventh review, 1 Dec 2026). Each grant is bounded, but nothing bounded them together: a page could hold grants for several
+// apps (the signer window: for several lanes), each with its own budget, so orders signed unseen across them added up. The tab (and the signer
+// window) now also keeps one TOTAL over every grant, never reset while it is open: UNSEEN_PER_MIN orders a minute, UNSEEN_TOTAL orders and
+// UNSEEN_FEE_SOMPI of fees in all. Past it, every order is shown again, saying so. The signer window keeps its own total, so a page that is not
+// as published (A1), which can tell the signer any app name and lane, still gets no more unseen than this per window.
+export const UNSEEN_PER_MIN = GRANT_PER_MIN, UNSEEN_TOTAL = GRANT_PER_TAB;
+export const UNSEEN_FEE_SOMPI = 2n * GRANT_FEE_SOMPI;  // 1 test KAS of fees signed unseen per tab or window, over all its grants
+export const newTotal = () => ({ times: [], count: 0, spent: 0n, held: 0n });
+/** Why the next order may not be signed unseen under the tab's (or window's) total, or null. */
+export function totalRefusal(t, now, worstFee = FEE_MAX) {
+  if (t.count >= UNSEEN_TOTAL) return UNSEEN_TOTAL + ' orders have been signed here without asking, over all apps together';
+  if (t.times.filter(x => now - x < 60000).length >= UNSEEN_PER_MIN) return 'more than ' + UNSEEN_PER_MIN + ' orders a minute were to be signed without asking, over all apps together';
+  if (t.spent + t.held + worstFee > UNSEEN_FEE_SOMPI) return 'the network fees signed here without asking, over all apps together (' + kas(t.spent) + ' test KAS), are near the ' + kas(UNSEEN_FEE_SOMPI) + ' allowed';
+  return null;
+}
+/** Why not unseen, under the grant and the total together, or null. */
+export const unseenRefusal = (g, t, now, worstFee = FEE_MAX, bytes = 0) => grantRefusal(g, now, worstFee, bytes) || totalRefusal(t, now, worstFee);
+/** Count one order signed unseen against the grant AND the total; returns the hold for grantSettle / totalSettle. */
+export function unseenTake(g, t, now, worstFee = FEE_MAX, bytes = 0) {
+  const hold = grantTake(g, now, worstFee, bytes);
+  t.times = t.times.filter(x => now - x < 60000); t.times.push(now); t.count++; t.held += worstFee;
+  return hold;
+}
+/** Settle an unseen order's fee against the grant and the total (as grantSettle). */
+export function unseenSettle(g, t, hold, fee, opts = {}) {
+  grantSettle(g, hold, fee, opts);
+  t.held -= hold.held;
+  if (typeof fee === 'bigint' && fee > 0n) t.spent += fee;
+  else if (fee !== null || opts.submitted) t.spent += hold.held;
+}

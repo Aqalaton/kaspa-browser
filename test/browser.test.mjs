@@ -364,5 +364,78 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'the bar marks nodes named by the resolver as not independent, and says nothing of the kind for two pinned nodes');
 }
 
+// ---- A THROW IS A FORK (eleventh review): an app whose rules throw on one batch stops applying orders and tells the browser ('diverged'), which
+// halts it. Before, the later batches were applied on top of a state other browsers did not share (fails on the old code: no 'diverged', and the
+// third batch was still applied).
+{
+  const listeners = [], sentUp = [], parent = { postMessage: m => sentUp.push(m) };
+  const was = globalThis.window, quiet = console.error;
+  console.error = () => {};
+  globalThis.window = { parent, addEventListener: (t, f) => { if (t === 'message') listeners.push(f); } };
+  try {
+    const { connectBrowser } = await import('../src/browser/client.js?diverge');
+    const applied = [];
+    connectBrowser({ onReset: evs => applied.push('reset:' + evs.length), onEvents: (from, evs) => { if (evs.some(e => e.o.bad)) throw new Error('rule bug'); applied.push('events:' + from); }, onTick: t => applied.push('tick:' + t) });
+    const say = data => listeners.forEach(f => f({ source: parent, data }));
+    say({ kb: 1, type: 'reset', events: [{ t: 1, a: 'x', o: { t: 'paint' } }], startTick: 0, tick: 1 });
+    say({ kb: 1, type: 'events', from: 1, events: [{ t: 2, a: 'x', o: { t: 'paint', bad: 1 } }], tick: 2 });
+    say({ kb: 1, type: 'events', from: 2, events: [{ t: 3, a: 'x', o: { t: 'paint' } }], tick: 3 });
+    say({ kb: 1, type: 'tick', tick: 9 });
+    const d = sentUp.find(m => m.type === 'diverged');
+    ok(applied.join() === 'reset:1' && d && /rule bug/.test(d.why) && /orders from number 1/.test(d.what),
+      'an app whose rules throw on a batch applies nothing after it and tells the browser it diverged (' + applied.join() + '; ' + (d ? d.why : 'no message') + ')');
+  } finally { globalThis.window = was; console.error = quiet; }
+}
+
+// ---- CLICKJACKING (eleventh review): approving buttons are held until 600 ms after the dialog appears, 600 ms after the pointer last came onto it
+// (or the window regained focus), and until the pointer has moved on it (or Tab was pressed). Before, Sign took a click the moment it appeared.
+{
+  const { createArming, armButtons, ARM_MS } = await import('../src/browser/arm.js');
+  let t = 0; const a = createArming({ now: () => t });
+  a.shown(); t = 120;
+  ok(!a.armed(), 'a double-click\'s second half, 120 ms after the dialog appears, cannot approve');
+  t = ARM_MS + 50;
+  ok(!a.armed() && /move the pointer/.test(a.why()), '...nor a click after ' + ARM_MS + ' ms by a pointer that has not moved on the dialog (it appeared under it)');
+  a.arrived(); a.pointer(100, 100); a.pointer(130, 104);
+  ok(!a.armed(), '...the pointer coming onto the dialog starts the wait again');
+  t += ARM_MS;
+  ok(a.armed() && a.why() === null, '...and ' + ARM_MS + ' ms after it came on and moved, the button works');
+  a.arrived(); t += 100;
+  ok(!a.armed(), 'the window regaining focus (or the pointer coming back in) holds it again for ' + ARM_MS + ' ms');
+  const b = createArming({ now: () => t }); b.shown(); b.key('Enter'); b.key(' '); t += ARM_MS + 1;
+  ok(!b.armed(), 'Enter or Space (which would press a focused button) do not count as coming onto the dialog');
+  b.key('Tab');
+  ok(b.armed(), '...Tab does (a keyboard user reaches the button deliberately)');
+  const c = createArming({ now: () => t }); c.shown(); c.touched(); t += ARM_MS + 1;
+  ok(c.armed(), 'a touch (no hover) on the dialog counts once the wait is over');
+  // tied to a dialog: a fake one with the events the browser sends
+  const on = {}, root = { addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k) => { delete on[k]; } };
+  const btn = { disabled: false, dataset: {} };
+  let said = '';
+  const arm = armButtons(root, [btn], { win: null, now: () => t, say: s => { said = s; } });
+  try {
+    ok(btn.disabled === true && /Move the pointer|moment/.test(said), 'a dialog\'s Sign button starts disabled, and says why');
+    on.pointerenter(); on.pointermove({ clientX: 10, clientY: 10 }); on.pointermove({ clientX: 30, clientY: 12 });
+    ok(btn.disabled === true, '...still disabled right after the pointer comes on');
+    t += ARM_MS + 1; on.pointermove({ clientX: 31, clientY: 12 });
+    ok(btn.disabled === false && said === '', '...enabled ' + ARM_MS + ' ms later');
+  } finally { arm.stop(); }
+}
+
+// ---- ALL GRANTS TOGETHER (eleventh review): grants for several apps (the signer window: several lanes) were each bounded but not together; the tab
+// and the signer window now keep one total over every grant (fails on the old code: there was no total, and 3 apps x 10 orders went in one minute)
+{
+  const G = await import('../src/browser/grant.js');
+  const T0 = 1_700_000_000_000, total = G.newTotal(), apps = ['a', 'b', 'c'].map(n => G.newGrant('paint', T0));
+  let signed = 0, why = null;
+  for (let i = 0; i < 30 && !why; i++) {
+    const g = apps[i % 3];
+    why = G.unseenRefusal(g, total, T0 + i * 100, G.GRANT_FEE_SOMPI / 100n, 10);
+    if (!why) { G.unseenSettle(g, total, G.unseenTake(g, total, T0 + i * 100, G.GRANT_FEE_SOMPI / 100n, 10), 200_000n); signed++; }
+  }
+  ok(signed === G.UNSEEN_PER_MIN && /over all apps together/.test(why || ''), 'three apps\' grants together sign at most ' + G.UNSEEN_PER_MIN + ' orders a minute unseen (' + signed + '): "' + why + '"');
+  ok(total.held === 0n && total.spent === 200_000n * BigInt(signed), '...and the total counts the fees they really paid');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

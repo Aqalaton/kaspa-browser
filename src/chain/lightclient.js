@@ -492,7 +492,13 @@ export const RETRY_MS = 30000;               // the first retry after a check th
 export const RECHECK_DEPTH_MS = 20000;       // a re-check's work proof starts from the last pass's chain block this far below its tip (then 60 s below)
 export const HISTORY_MS = 24 * 3600 * 1000;  // earlier passes' verified chain blocks are kept (placed) this long
 export const ANCHOR_REACH_MS = 24 * 3600 * 1000;   // an anchor younger than this can be verified from (nodes keep about thirty hours of headers)
-export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, retryMs = RETRY_MS, fallback = () => null,
+// EVER VERIFIED (eleventh review, 1 Dec 2026): `everVerified` (the loader passes it when this device saved an anchor, which it does only after a pass
+// verified) keeps the client `required` however old its anchor is. Before, an anchor older than ANCHOR_REACH_MS made it optional: two nodes of one
+// attacker could serve too little work, make it 'unavailable', and the two-node reference judged signing again, so the light client protected only
+// people seen within the last day. Now such a device signs nothing until the client verifies; where it cannot (its anchors are older than nodes
+// keep: `outOfReach`), the person is told, and Reset chain checks (reference.js resetChainChecks, which removes the anchor) is the deliberate way
+// back to the two-node reference. A first visit with no saved anchor and a build header older than a day still gets that reference.
+export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, retryMs = RETRY_MS, fallback = () => null, everVerified = false,
   timers = { set: (f, ms) => setTimeout(f, ms), clear: t => clearTimeout(t) }, onRefuse = () => {}, log = () => {} }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
   const st = { state: 'starting', why: null, anchorFrom: null, proof: null, stretch: null, tip: null, target: null, followed: 0, headers: 0, ms: 0, passes: 0, placed: 0, retries: 0, nextCheckMs: null };
@@ -649,8 +655,12 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     status: () => ({ ...st }), start, follow, onChain,
     get ready() { return st.state === 'verified'; },
     get required() {
-      if (verifiedOnce) return true;
+      if (verifiedOnce || everVerified) return true;
       try { return [...anchors].filter(Boolean).some(a => nowFn() - norm(a.header, a.hash).ts < ANCHOR_REACH_MS); } catch { return false; }
+    },
+    /** no anchor is younger than ANCHOR_REACH_MS: honest nodes may no longer keep the blocks to verify from */
+    get outOfReach() {
+      try { return ![...anchors].filter(Boolean).some(a => nowFn() - norm(a.header, a.hash).ts < ANCHOR_REACH_MS); } catch { return true; }
     },
     retry() { if (stopped || busy || st.state === 'refused' || st.state === 'verified') return; timers.clear(timer); timer = null; tick(); },
     get state() { return st.state; },

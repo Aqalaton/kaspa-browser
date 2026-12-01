@@ -87,7 +87,7 @@ try {
     console.log('---- ' + name);
     const site = SITES[name];
     // (Playwright's Chromium is the headless shell, which leaves site isolation off unless told: --site-per-process is what desktop Chrome does by default)
-    const server = await pw[name].launchServer({ args: name === 'chromium' ? ['--host-resolver-rules=MAP kb.test 127.0.0.1, MAP signer.test 127.0.0.1', '--site-per-process'] : [] });
+    const server = await pw[name].launchServer({ ...(name === 'chromium' && process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}), args: name === 'chromium' ? ['--host-resolver-rules=MAP kb.test 127.0.0.1, MAP signer.test 127.0.0.1', '--site-per-process'] : [] });
     const rootPid = server.process().pid;
     const browser = await pw[name].connect(server.wsEndpoint());
     const ctx = await browser.newContext();
@@ -114,6 +114,9 @@ try {
     await pop.locator('#ask:not([hidden])').waitFor({ timeout: 30000 });
     const shown = await pop.locator('#a-order').textContent(), lane = await pop.locator('#a-lane').textContent(), fee = await pop.locator('#a-fee').textContent(), from = await pop.locator('#a-from').textContent();
     ok(/"t": "paint"/.test(shown) && lane === '73fac52e00000000000000000000000000000000' && /^0\.0001 test KAS/.test(fee) && from.includes(site.page), name + ': the signer window shows the order read from the transaction, its lane, its exact fee and who asked');
+    // held until the pointer has moved onto the request and 600 ms have passed (src/browser/arm.js): a click meant for the app cannot sign
+    ok(await pop.locator('#a-ok').isDisabled() && await pop.locator('#a-again').isDisabled(), name + ': Sign and "don\'t ask again" are held when the request appears');
+    { const b = await pop.locator('#ask').boundingBox(); await pop.mouse.move(b.x + 20, b.y + 20); await pop.mouse.move(b.x + 80, b.y + 40, { steps: 5 }); await settle(800); }
     await pop.locator('#a-again').check();                            // and: don't ask again for paint orders in this lane
     await pop.click('#a-ok');
     await page.waitForFunction(() => window.__e2e && window.__e2e.paint, null, { timeout: 30000 });

@@ -78,6 +78,20 @@ What this protects, and what it does not:
    request to sign waits (up to 30 s, starting a check at once) until the latest check proved the very lane entry the app's state reflects,
    or proved the lane quiet, with no suspicion pending. On a lane that moves faster than a check takes, signing may wait.
 
+   **Fresh orders.** A clean check says what the app shows is on the chain, not that it is the newest: the second node may be up to about a
+   minute ahead, and a feed holding orders back is halted only after about 30 s. An order whose kind the record lists in `lane.fresh` (a
+   first-come name, a trade), or that the app sends with `kb.send(order, { fresh: true })`, waits for a check at most 15 s old that found both
+   nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
+
+   **A throw is a fork.** If an app's rules throw while applying a batch of orders, its state may now differ from other browsers'. `client.js`
+   then stops applying orders and tells the browser (`diverged`), which halts the app like a failed check: nothing more is signed for it.
+   (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on.)
+
+   **Signing dialogs cannot be clicked through.** Sign, Allow and Seal are held until 600 ms after the dialog appears and after the pointer
+   last came onto it (or the window regained focus), and until the pointer has moved on it (or Tab was pressed): a click or a double-click
+   meant for the app cannot approve (`src/browser/arm.js`). "Don't ask again" takes a second, separate button, held the same way. The signer
+   window does the same for Sign and its checkbox, and no longer focuses Sign (a Space typed into the app signed).
+
    **Single-node mode signs nothing.** Until a second node has confirmed the first node's chain (it is still being looked for, none was found,
    or it has not confirmed yet), the page signs no order, Kasia message or anything else for an app: it says why, that signing will be possible
    once a second node confirms the chain, and offers to look again. Reading still works. Each build also ships a recent header of the chain
@@ -155,7 +169,8 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | From | Type | Fields |
 |---|---|---|
 | app | `ready` | (the browser answers with `reset`) |
-| app | `send` | `id`, `order` |
+| app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on) |
+| app | `diverged` | `what`, `why` (the app's rules threw applying orders: the browser halts it) |
 | app | `login` | |
 | browser | `reset` | `events: [{t, a, o, p, c?}]` (tick, sender, order, proof level, lane-intrinsic sender), `startTick`, `tick` |
 | browser | `events` | `from`, `events`, `tick` (new orders, appended) |
@@ -240,7 +255,13 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **The page you open from a website** could be changed by whoever serves it. Each version is also on Arweave under its own id (above);
   next: signing through a wallet extension instead of a key in the page.
 - The name list is fixed and served with the page. The registry that replaces it is drafted in `docs/names-registry.md`.
-- An app replays its lane from its start: fine for small apps; busy apps will need snapshots. There are none.
+- An app replays its lane from its start, on every load: each order costs 7 to 10 ms (nearly all of it a Schnorr verify in JavaScript), so
+  one order a second adds 10 to 14 minutes a day to every later first load. Signatures this page already checked are remembered (by a hash
+  of the message, key and signature, in this site's IndexedDB: `src/browser/sigmemo.js`), which makes those checks some 25 times faster on a
+  reload, but not on a first load, and does not skip fetching the blocks. Busy apps will need checkpoints or snapshots the browser can verify; there are none.
+- **The light client** (built, not deployed): on a device that verified the chain before, nothing is signed until it verifies again, however
+  long ago that was. After more than about a day away nodes may no longer keep the blocks it starts from; the page then says so, and Reset
+  chain checks is the deliberate way back to the weaker two-node check.
 - **Data availability.** Nodes keep about thirty hours of blocks, so an app whose start is older can be rebuilt only from a source that kept its
   whole history: a lane feed that has run since the start, or a **lane archive** on Arweave that the record lists (`lane.archives`:
   `[{ gateway, by: [Kaspa addresses] }]`; `src/chain/lanearchive.js`, the reader of KaspaVerse's archive format, read after the feeds and checked

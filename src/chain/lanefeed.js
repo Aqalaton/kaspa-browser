@@ -206,6 +206,14 @@ export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
 /** Signing waits while the newest verified chain tip has not moved (its DAA score) for this long: a chain that stands still is not the live one. */
 export const STALL_MS = 60000;
 /**
+ * FRESHNESS (eleventh review, 1 Dec 2026). A clean check vouches that what the page shows is on the chain, not that it is the newest: the second node
+ * may be up to NODE_LAG_MAX (about a minute) ahead of the first, and a feed that holds orders back is halted only after HIDE_CHECKS checks (about
+ * 30 s), so an order can be signed on a state a minute old. For orders where that matters (a first-come name, a trade) a request may ask for a FRESH
+ * state: the latest check must have ended clean within FRESH_MS, with both nodes' verified tips within FRESH_DAA of each other (about ten seconds of
+ * blocks) and neither showing lane activity the page was not given. stats.fresh = { at, lag } after such a check, else null.
+ */
+export const FRESH_DAA = 100n, FRESH_MS = 15000;
+/**
  * The lane check's reference target: THE REFERENCE of src/chain/reference.js (the easier of the two nodes' latest verified chain tips that count,
  * never easier than the build's `floor`; with a second node, a tip counts only once the other node knows it), and the floor alone while no tip
  * counts yet. Null without either.
@@ -248,7 +256,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   // check proved (null tip: the page had no entry, or only one older than the finality depth while the chain shows the lane quiet), or null when
   // the latest check proved nothing or left a suspicion pending (activity the chain does not show, a block off the second node's chain, a tip the
   // second node never saw). A halt needs HIDE_CHECKS of those in a row (about 30 s); signing need not wait for the halt, only for a clean check.
-  const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, covered: null, rounds: 0, witness: { checked: 0, skipped: 0, lag: null } };
+  const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, covered: null, fresh: null, rounds: 0, witness: { checked: 0, skipped: 0, lag: null } };
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
   let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null, prevAt = null;
@@ -350,7 +358,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     let cover;                                                         // what this check vouches for (stats.covered), if it ends clean
     try {
       let why = null, proved = false, atProved = null;
-      stats.covered = null;                                            // until this check ends clean, nothing is vouched for
+      stats.covered = null; stats.fresh = null;                        // until this check ends clean, nothing is vouched for
+      let wDaa = null;                                                 // the second node's verified tip this check (FRESHNESS)
       // 1. a block the page played (from the feed): the tips must match
       const at = current();
       if (at && at.hash) {
@@ -428,6 +437,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
             const step = stepTip('witness', r);
             if (step) return fail('the second node: ' + step, 'nodes');
             if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
+            wDaa = r.daa;
             // the second node's tip of the check before counts once the first node has it (a tip of this instant may not have reached it yet)
             if (prevWTip && await knowsTip(rpc, prevWTip)) tipTargets.witness = prevWTip.target;
             prevWTip = { hash: ws, target: r.target };
@@ -474,6 +484,9 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       // 7. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
       if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled) stats.covered = cover;
+      // 8. FRESHNESS (above): both tips verified now, close together, and neither shows the lane further than the page has it
+      const lagNow = wDaa !== null && sinkDaa !== null ? wDaa - sinkDaa : null;
+      if (stats.covered && lagNow !== null && (lagNow < 0n ? -lagNow : lagNow) <= FRESH_DAA && !behind && !hiddenW) stats.fresh = { at: now, lag: String(lagNow) };
       return true;
     } finally { busy = false; stats.rounds++; stats.difficulty = difficultyBy(); }
   }

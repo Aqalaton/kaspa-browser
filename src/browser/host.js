@@ -1,6 +1,6 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
-import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf } from '../chain/lanefeed.js';
+import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf, FRESH_MS, FRESH_DAA } from '../chain/lanefeed.js';
 import { EASY_FACTOR } from '../chain/headers.js';
 import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
@@ -120,8 +120,12 @@ export function markUnproven(ev, stretches, states) {
 export function chainHoldsSigning(lightClient) {
   if (!lightClient || lightClient.ready) return null;
   if (lightClient.state === 'refused') return "the light client refused the node's chain";
-  if (!lightClient.required) return null;                              // an anchor older than nodes keep: section 6.4's reference, as before
-  return lightClient.state === 'starting' ? 'the light client is still verifying the chain' : 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
+  if (!lightClient.required) return null;                              // never verified here, and an anchor older than nodes keep: section 6.4's reference
+  if (lightClient.state === 'starting') return 'the light client is still verifying the chain';
+  const why = 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
+  // verified on this device before, from a block nodes may no longer keep (lightclient.js EVER VERIFIED): only the person can choose the weaker check
+  return lightClient.outOfReach ? why + '. This device verified the chain before, from a block more than a day old that nodes may no longer keep: '
+    + 'Reset chain checks lets this page sign under the weaker two-node check instead (do it only if you trust the nodes it uses)' : why;
 }
 
 /**
@@ -251,18 +255,28 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // pending (src/chain/lanefeed.js createLaneCheck stats.covered).
   // ... and while the light client could verify the chain but has not now, signing waits for it (chainHoldsSigning, above)
   const signable = () => !stats.lie && !chainHoldsSigning(lightClient) && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
-  async function waitSignable(ms = 30000) {
+  // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
+  const freshHold = () => {
+    const f = lc.stats.fresh;
+    if (!f) return 'the latest check did not find both nodes within ' + Number(FRESH_DAA) / 10 + ' s of each other with nothing newer in the lane';
+    return Date.now() - f.at > FRESH_MS ? 'the latest fresh check is ' + Math.round((Date.now() - f.at) / 1000) + ' s old' : null;
+  };
+  const ready = fresh => signable() && (!fresh || !freshHold());
+  async function waitSignable(ms = 30000, { fresh = false } = {}) {
     const end = Date.now() + ms;
     if (chainHoldsSigning(lightClient) && typeof lightClient.retry === 'function') lightClient.retry();   // try now (through either node), not at the back-off's next step
-    while (!stats.lie && !signable() && Date.now() < end) {
+    while (!stats.lie && !ready(fresh) && Date.now() < end) {
       const r = lc.stats.rounds;
       lc.check().catch(() => {});                                      // one now (none if one is running), rather than waiting for the timer
       while (lc.stats.rounds === r && !stats.lie && Date.now() < end) await sleep(200);
-      if (!signable()) await sleep(450);                               // the app may be one poll behind the check: let it catch up
+      if (!ready(fresh)) await sleep(450);                             // the app may be one poll behind the check: let it catch up
     }
-    return signable();
+    return ready(fresh);
   }
-  return { stats, resend: sendAll, waitSignable, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+  // THE APP'S RULES THREW (client.js 'diverged'): its state may now differ from other browsers'. Halted like a failed check: no more orders, nothing
+  // signed. Blamed on the app, so no feed is skipped and no node is suspected.
+  const diverged = why => halt('the app\'s own rules threw while applying its orders (' + String(why || '').slice(0, 160) + '): its state may now differ from other browsers\', so it is stopped. Reload to replay it', 'app');
+  return { stats, resend: sendAll, waitSignable, diverged, get freshHold() { return freshHold(); }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

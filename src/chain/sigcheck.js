@@ -140,16 +140,40 @@ export function fromRest(j) {
  * signature script that is not one signature push). Every hash type consensus allows is checked, however the signature is pushed: until 30 Nov 2026 only
  * SIGHASH_ALL pushed the usual way was, and an order signed otherwise (valid on the chain) was 'other' here.
  */
-export function checkInput(tx, i = 0) {
+export function checkInput(tx, i = 0, memo = sigMemo) {
   try {
     const input = tx.inputs && tx.inputs[i], entry = input && input.verboseData && input.verboseData.utxoEntry;
     if (!entry) return 'other';
     const s = spk(entry.scriptPublicKey), g = plainSigOf(input.signatureScript);
     if (!g || s.version !== 0) return 'other';
-    // a plain Schnorr coin: <32-byte key> OpCheckSig
-    if (s.script.length === 34 && s.script[0] === 0x20 && s.script[33] === 0xac) return schnorr.verify(unhex(g.sig), sighashOf(tx, i, g.type), s.script.slice(1, 33)) ? 'ok' : 'bad';
-    // a plain ECDSA coin: <33-byte key> OpCheckSigECDSA (a compact signature, low S, as Kaspa's node checks it)
-    if (s.script.length === 35 && s.script[0] === 0x21 && s.script[34] === 0xab) return secp256k1.verify(unhex(g.sig), ecdsaHash(sighashOf(tx, i, g.type)), s.script.slice(1, 34)) ? 'ok' : 'bad';
-    return 'other';
+    const schnorrCoin = s.script.length === 34 && s.script[0] === 0x20 && s.script[33] === 0xac;
+    const ecdsaCoin = s.script.length === 35 && s.script[0] === 0x21 && s.script[34] === 0xab;
+    if (!schnorrCoin && !ecdsaCoin) return 'other';
+    const h = sighashOf(tx, i, g.type), sig = unhex(g.sig), key = memo ? memoKey(h, s.script, sig) : null;
+    if (key && memo.has(key)) return 'ok';                          // this very signature, over this very message, by this very key: checked before
+    // a plain Schnorr coin: <32-byte key> OpCheckSig; a plain ECDSA coin: <33-byte key> OpCheckSigECDSA (a compact signature, low S, as Kaspa's node checks it)
+    const good = schnorrCoin ? schnorr.verify(sig, h, s.script.slice(1, 33)) : secp256k1.verify(sig, ecdsaHash(h), s.script.slice(1, 34));
+    if (good && key) memo.add(key);
+    return good ? 'ok' : 'bad';
   } catch { return 'bad'; }
+}
+
+/**
+ * A MEMO OF CHECKED SIGNATURES (eleventh review, 1 Dec 2026). Every page load replays a lane from its start, and each order's sender check (a Schnorr
+ * verify in JavaScript, about 7 to 10 ms) was nearly all of the time: one order a second adds about 14 minutes a day to every later load. A
+ * signature's validity is a pure function of three things: the message (the signature hash, which commits to the whole transaction and to the
+ * script and amount of the coin spent), the coin's script (its key) and the signature. So a valid result may be remembered under
+ * SHA-256(tag | message | script | signature) and reused when exactly those recur: a feed or node that names another coin, changes any byte of the
+ * transaction, or re-signs it gives another key, which is verified afresh. Only 'ok' is remembered. The memo (`setSigMemo`: { has(key), add(key) },
+ * src/browser/sigmemo.js keeps one in the web browser's IndexedDB for the page's origin, which an app's opaque-origin box cannot reach) changes
+ * how fast a load is, never what it decides. It does not help a first load on a new device, and it does not skip fetching, identifiers, tips or
+ * mining proofs.
+ */
+const MEMO_TAG = new TextEncoder().encode('kb-sig-memo-1');
+let sigMemo = null;
+export function setSigMemo(m) { sigMemo = m && typeof m.has === 'function' && typeof m.add === 'function' ? m : null; }
+export function memoKey(msg, script, sig) {
+  const all = new Uint8Array(MEMO_TAG.length + msg.length + script.length + sig.length);
+  let o = 0; for (const p of [MEMO_TAG, msg, script, sig]) { all.set(p, o); o += p.length; }
+  return Array.from(sha256(all), b => b.toString(16).padStart(2, '0')).join('');
 }
