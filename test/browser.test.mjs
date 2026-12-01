@@ -89,7 +89,12 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
   ok(sealed.startsWith(DNS_OFF + '<meta http-equiv="Content-Security-Policy"') && hash === want && csp.includes("script-src 'sha256-" + want + "'"), 'the policy comes first, and allows exactly one script: WebRTC taken away, then the app\'s code (by its SHA-256)');
   ok(!/unsafe-inline'[^;]*;?/.test(csp.split(';').find(d => d.trim().startsWith('script-src'))) && !/unsafe-eval/.test(csp) && sealed.includes('<script>' + combined + '</script>'), 'no other inline script, no eval; the combined script is in the page as hashed (line ends as the parser sees them)');
   ok(/default-src 'none'/.test(csp) && !/connect-src|frame-src|https?:/.test(csp), 'and the app may reach nothing on the network');
-  for (const [what, html] of [['no script', '<p>x</p>'], ['two scripts', '<script>a</script><script>b</script>'], ['a script from elsewhere', '<script src="https://x.example/a.js"></script>'], ['a module script', '<script type="module">a</script>']]) {
+  ok(/require-trusted-types-for 'script'; trusted-types default$/.test(csp) && /delete window\.WebTransport;/.test(NO_WEBRTC) && /delete window\.HTMLLinkElement;/.test(NO_WEBRTC),
+    'HTML from strings only through the box\'s own policy; WebTransport and HTMLLinkElement taken away (CI run 46659547594: Firefox sent WebTransport datagrams, WebKit preconnected)');
+  const linkOk = await sealApp('<p>a <b>linked</b> list, &lt;link&gt; as text</p><link-card></link-card><script>var s = "<link rel=preconnect>";</script>');
+  ok(linkOk.html.includes('<link-card>'), 'markup with the word link, an escaped <link>, a <link-card> element or a link tag inside the script is sealed');
+  for (const [what, html] of [['no script', '<p>x</p>'], ['two scripts', '<script>a</script><script>b</script>'], ['a script from elsewhere', '<script src="https://x.example/a.js"></script>'], ['a module script', '<script type="module">a</script>'],
+    ['a preconnect link', '<link rel="preconnect" href="http://x.example"><script>a</script>'], ['an upper-case LINK tag', '<LINK\nrel=dns-prefetch href=//x.example><script>a</script>'], ['a link tag at the end', '<script>a</script><link/>']]) {
     let refused = null; try { await sealApp(html); } catch (e) { refused = e.message; }
     ok(refused, '  an app with ' + what + ' is refused (' + (refused || '').slice(0, 60) + ')');
   }

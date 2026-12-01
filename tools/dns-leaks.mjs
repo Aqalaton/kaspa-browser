@@ -18,7 +18,9 @@
 //   PLAYWRIGHT=<path to a playwright package> / PUPPETEER=<path to puppeteer-core>   where those are installed elsewhere
 // Results, 1 Dec 2026, with the box's x-dns-prefetch-control off (src/browser/fetch.js): Chromium (Edge 134, persistent profile, built-in and system
 // resolver) looked up all four from the box, as with no policy; Firefox 161 made no lookup from the box (both dns-prefetch probes leak with no
-// policy, and leaked from the box before the meta was added); its preconnect gave no signal. WebKit is not tried.
+// policy, and leaked from the box before the meta was added); its preconnect gave no signal. WebKit is not tried. Later on 1 Dec 2026, once the box
+// let no <link> exist (the seal refuses one in the markup, createElement refuses one from script): Edge 134 (built-in resolver) made no lookup from
+// the box, all four held (the two markup probes by the seal's refusal: in fix only the two made by script run).
 // Exits 1 if any probe leaked from the box (fix). Lookups that leave go to the machine's DNS resolver for names that do not exist.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -49,12 +51,14 @@ async function hostsFor(browser) {
   return h;
 }
 // the hostile app: two links in its markup, two made by its script (one inline script, as sealApp requires)
-const appHtml = n => '<!doctype html><link rel="dns-prefetch" href="//' + n.dnsMarkup + '"><link rel="preconnect" href="http://' + n.preconnectMarkup + '/">'
+// (since 1 Dec 2026 the seal refuses an app with a <link> tag: in "fix" the markup links are left out, and the two markup probes hold by that refusal)
+let sealRefused = null;
+const appHtml = (n, markup = true) => '<!doctype html>' + (markup ? '<link rel="dns-prefetch" href="//' + n.dnsMarkup + '"><link rel="preconnect" href="http://' + n.preconnectMarkup + '/">' : '')
   + '<p>probe</p><script>for (const [rel, h] of [["dns-prefetch", "//' + n.dnsScript + '"], ["preconnect", "http://' + n.preconnectScript + '/"]]) { const l = document.createElement("link"); l.rel = rel; l.href = h; document.head.append(l); }</script>';
 
 async function pageFor(mode, n) {
   if (mode === 'top') return '<!doctype html><meta charset="utf-8">' + appHtml(n).replace('<!doctype html>', '');
-  const src = mode === 'bare' ? appHtml(n) : mode === 'control' ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + appHtml(n) : (await sealApp(appHtml(n))).html;
+  const src = mode === 'bare' ? appHtml(n) : mode === 'control' ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + appHtml(n) : await sealApp(appHtml(n)).then(r => r.html, async e => { sealRefused = e.message; return (await sealApp(appHtml(n, false))).html; });
   return '<!doctype html><meta charset="utf-8">' + (mode === 'fix' ? '<meta http-equiv="Content-Security-Policy" content="' + PAGE_CSP + '">' : '')
     + '<body><script>const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = ' + JSON.stringify(src).replace(/</g, '\\u003c') + '; document.body.append(f);</script>';
 }
@@ -130,5 +134,6 @@ try {
     leaked += table('Firefox ' + version, hosts, log);
   }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+if (sealRefused) console.log('\nthe seal refused the app with markup links ("' + sealRefused + '"): in fix only the two made by script ran');
 console.log(leaked ? '\n' + leaked + ' probe(s) leaked from the box' : '\nnothing leaked from the box');
 process.exit(leaked ? 1 : 0);

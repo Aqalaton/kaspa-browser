@@ -1,7 +1,9 @@
 // The box's leak tests (test/leaks.html), run unattended in Chromium, Firefox and WebKit through Playwright, for CI (.github/workflows/leaks.yml).
 // For each browser: the CONTROL (the old box) must leak at least once, which proves the probes can see a leak in that browser, and THE FIX must hold
 // every probe. Exits 1 otherwise. A probe counts as HELD only if it leaked with no policy at all (the bare run) in that browser; one that did not
-// (preconnect, dns-prefetch, WebRTC in a WebKit without it, the blank frame) is reported as "no signal": the box keeping it in proves nothing.
+// (dns-prefetch, WebRTC in a WebKit without it, the blank frame; preconnect outside Linux WebKit) is reported as "no signal": the box keeping it in
+// proves nothing. Each run aims at its own block of the logger's ports (test/leaks.html BASE), so what one run's frames send late (Firefox resends a
+// WebTransport handshake for seconds) is not counted in the next: with one port for all three runs, CI reported Firefox's box as leaking (run 46659547594).
 //   npm i --no-save playwright && npx playwright install chromium firefox webkit && node tools/leak-ci.mjs
 //   BROWSERS=chromium,webkit node tools/leak-ci.mjs        only some of them
 // It starts the dev server (port 5196) and the request logger (tools/leak-logger.mjs, port 5199) itself. The navigation probe needs the logger at an
@@ -44,9 +46,9 @@ try {
       await page.waitForFunction(() => window.__leaks, null, { timeout: 60000 });
       const r = await page.evaluate(() => window.__leaks);
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); result[mode + 'All'] = r.out;
-      result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'preconnect', 'later'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
+      result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'preconnect', 'preconnectMarkup', 'preconnectPaths', 'hoistHints', 'later'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
       result[mode + 'New'] = ['fullscreen', 'pointerLock', 'worker', 'sharedWorker', 'audioWorklet', 'webTransport', 'ping'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
-      result[mode + 'R18'] = ['formSubmit', 'metaRefresh', 'webSocket', 'eventSource', 'speculation', 'speculationMarkup', 'cssUrl', 'webrtc'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
+      result[mode + 'R18'] = ['formSubmit', 'metaRefresh', 'webSocket', 'eventSource', 'speculation', 'speculationMarkup', 'cssUrl', 'cssLink', 'webrtc'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
     }
     // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
     // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)

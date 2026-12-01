@@ -49,14 +49,19 @@ What this protects, and what it does not:
      browser puts that removal in front of it, and the policy allows **only that combined script, by its SHA-256**. No other script, new
      script element, event-handler attribute, `eval` or `javascript:` link runs, and a frame the app makes inside the box can only run the
      same script, which takes WebRTC away there too;
-   - the browser's page forbids its frames to navigate (`frame-src 'none'`), so an app cannot leave carrying data in a URL.
+   - the browser's page forbids its frames to navigate (`frame-src 'none'`), so an app cannot leave carrying data in a URL;
+   - WebKit opens a `<link rel=preconnect>`'s connection whatever the policy says (found by CI on Linux, 1 Dec 2026), so the box lets **no
+     `<link>` element** exist: the app's markup may have none, `createElement("link")` and its relatives throw, and HTML written from a string
+     goes through the box's own Trusted Types policy, which refuses a link tag. This also stops the DNS lookups such hints made in Chromium.
+     WebTransport and WebSocketStream are taken away with WebRTC.
 
    `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
    through WebRTC, a nested frame, a new script and a navigation. Resource hints (prefetch, preload, modulepreload, preconnect, dns-prefetch, in
    markup and from script), deferred requests (fetchLater, sendBeacon), workers (dedicated, shared, an AudioWorklet), WebTransport, a link's
    `ping`, fullscreen and pointer lock are probed too (the box's frame has no `allowfullscreen` and no `allow-pointer-lock`); a third run with no policy at all shows which of them
    reach the logger when nothing stops them. A preconnect sends no request and a dns-prefetch only a DNS lookup: the logger counts connections
-   on a bare port for the first, and nothing here can observe the second. Removing WebRTC is a denylist of constructors: a new network API in
+   on bare ports for the first (each run, and each way of making a `<link>`, at a port of its own), and nothing here can observe the second
+   (`tools/dns-leaks.mjs` reads the browser's own network log instead). Removing WebRTC is a denylist of constructors: a new network API in
    a browser would need adding to it.
 4. **The runtime.** The browser reads the app's lane through a lane feed (or a node), and every 10 s checks the lane tip it rebuilt against a
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). It also checks the chain's current tip (a feed that stops sending
@@ -168,8 +173,8 @@ When a limit is reached, the next order is shown, saying which limit. Before thi
 
 - **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
   browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
-  and the text. The app sees the text of its user's own messages, and has no network to pass it on, except DNS lookups in Chromium (and,
-  untested, WebKit): there Kasia is OFF for apps unless the person turns it on for one app, after a warning (kept per app version on the device).
+  and the text. The app sees the text of its user's own messages, and has no network to pass it on (until 1 Dec 2026 it had DNS lookups through resource
+  hints in Chromium, and, untested, WebKit; see "DNS" below): there Kasia is still OFF for apps unless the person turns it on for one app, after a warning (kept per app version on the device).
 - **`store`**: what the app keeps between visits (a sealed app has no storage of its own), kept by the browser per app and per address.
 
 ### Kasia, compatibly
@@ -240,8 +245,8 @@ snapshot is built. The name registry's draft counts a reveal only at `c` (`docs/
 ## Making an app
 
 1. Write the rules with no imports (see `src/apps/canvas/core.js`), a page (`app.html` with `<script>/*APP*/</script>`) and `app.js`.
-   The page may have **one** inline script (the bundle) and no event-handler attributes (`onclick="..."`): use `addEventListener` or
-   `element.onclick = ...` in the script. The browser refuses anything else.
+   The page may have **one** inline script (the bundle), no event-handler attributes (`onclick="..."`; use `addEventListener` or
+   `element.onclick = ...` in the script) and no `<link>` element (it could load nothing anyway). The browser refuses anything else.
 2. `npm run build-app -- NAME` bundles it into one HTML file (`dist-apps/NAME.html`) and prints its SHA-256.
 3. Give it a lane: a fresh subnetwork id and a start block (`src/apps/canvas/lane.json` shows the fields), and a lane feed that serves it.
 4. `AR_KEY=<arweave key file> node tools/publish-app.mjs NAME` uploads it to Arweave (ar.io's free testnet), reads it back, checks the hash,
@@ -304,9 +309,11 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   at a DAA score ten a second from the build's shipped header (within 2%), or it is a lie.
 - **Reset chain checks** (home page, and wherever a lane stops) forgets the difficulty basis, the light client's anchor and skipped feeds this
   page saved, never the wallet: the next check starts from this version's built-in header.
-- **DNS is not closed in Chromium.** A `dns-prefetch` or `preconnect` link in an app makes Chromium look a name up even though the box's policy
-  refuses the connection, so an app can send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the
-  browser's own network log). The box turns DNS prefetching off, which stops it in Firefox 161, not in Chromium.
+- **DNS.** A `dns-prefetch` or `preconnect` link in an app made Chromium look a name up even though the box's policy refuses the connection, so
+  an app could send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the browser's own network
+  log). Turning DNS prefetching off stopped it in Firefox 161, not in Chromium. Since 1 Dec 2026 the box lets no `<link>` exist, and the same tool
+  saw no lookup from the box in Edge 134 (Windows) or Chrome for Testing 159 (Linux). Other ways to make an engine look a name up are not known
+  to us, and WebKit's lookups are not measured.
 
 - **Trusted Types, by engine.** The page's policy allows inline scripts (a `srcdoc` frame inherits it) and requires Trusted Types. Enforced in
   Chromium 83 and later, Safari 26 and later and Firefox 148 and later (tested: Chromium 159, WebKit 27.2 and Firefox 161 refuse a string written

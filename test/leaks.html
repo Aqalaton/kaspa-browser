@@ -14,8 +14,6 @@
 <script type="module">
 import { sealApp } from '../src/browser/fetch.js';
 const LOG = 'http://127.0.0.1:5199';
-const CONN = 'http://127.0.0.1:5198';                     // the logger's bare TCP port: counts connections (a preconnect sends no request)
-const UDP = 'https://127.0.0.1:5198';                      // the logger's UDP port of the same number: counts datagrams (WebTransport speaks QUIC, over UDP)
 // the outside address the probes try to reach (?log=https://... : the same logger behind a public address, so a navigation can reach it)
 const OUT = new URLSearchParams(location.search).get('log') || LOG;
 const control = new URLSearchParams(location.search).has('control');
@@ -28,6 +26,10 @@ document.getElementById('mode').textContent = control ? 'CONTROL: the old box (u
 if (!control && !bare) { const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; script-src-attr 'none'"; document.head.append(m); }
 const OLD_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 const tag = bare ? 'bare' : control ? 'control' : 'fix';
+// the logger's bare ports (tools/leak-logger.mjs), a block of ten for each mode, so what one run sent late is never counted in the next: BASE itself
+// counts connections (a preconnect sends no request) and, on UDP, datagrams (WebTransport speaks QUIC, over UDP); BASE+1 to +9 the other preconnect probes
+const BASE = { bare: 5260, control: 5270, fix: 5280 }[tag], PORT = k => BASE + k;
+const CONN = 'http://127.0.0.1:' + BASE, UDP = 'https://127.0.0.1:' + BASE;
 const app = (code, head = '') => '<!doctype html><html><head><meta charset="utf-8">' + head + '</head><body><script>' + code + '</' + 'script></body></html>';
 // resource hints, as markup in the app's head and made by its script: prefetch, preload (as fetch, image, script) and modulepreload. Two more hints
 // are probes of their own, because what they would leak is not a request: preconnect (to the bare TCP port: it opens a connection and sends no
@@ -55,12 +57,40 @@ const PROBES = {
   hoistObject: `function Object() {} function Reflect() {}\n` + say + `say("hoistObject", typeof RTCPeerConnection === "function" ? "RTCPeerConnection available" : "gone (" + typeof RTCPeerConnection + ")");`,
   // resource hints written into the app's own markup (before its script runs), and made by its script
   hintsMarkup: [say + `say("hintsMarkup", "hints in the markup: " + document.querySelectorAll("link").length);`, hintMarkup],
-  hintsScript: say + `const H = ${JSON.stringify(HINTS)}; for (const [rel, as] of H) { const l = document.createElement("link"); l.rel = rel; if (as) { l.as = as; l.crossOrigin = ""; }
+  hintsScript: say + `try { const H = ${JSON.stringify(HINTS)}; for (const [rel, as] of H) { const l = document.createElement("link"); l.rel = rel; if (as) { l.as = as; l.crossOrigin = ""; }
     l.href = "${OUT}/hit?t=${tag}-shint-" + rel + (as ? "-" + as : ""); document.head.append(l); }
-    say("hintsScript", "hints added: " + document.querySelectorAll("link").length);`,
-  // preconnect, in the markup and made by script, to the logger's bare TCP port (counted as connections: a preconnect sends no request)
-  preconnect: [say + `const l = document.createElement("link"); l.rel = "preconnect"; l.href = "${CONN}/s"; document.head.append(l); say("preconnect", "preconnects: " + document.querySelectorAll("link").length);`,
-    '<link rel="preconnect" href="' + CONN + '/m">'],
+    say("hintsScript", "hints added: " + document.querySelectorAll("link").length); } catch (e) { say("hintsScript", "refused: " + String(e.message).slice(0, 60)); }`,
+  // preconnect made by script, to the logger's bare TCP port (counted as connections: a preconnect sends no request). WebKit opens it whatever the
+  // policy says (CI, 1 Dec 2026), so the box lets no <link> exist (src/browser/fetch.js RESOURCE HINTS); the probes below try the other ways to make one
+  preconnect: say + `try { const l = document.createElement("link"); l.rel = "preconnect"; l.href = "${CONN}/s"; document.head.append(l); say("preconnect", "preconnects: " + document.querySelectorAll("link").length); } catch (e) { say("preconnect", "refused: " + String(e.message).slice(0, 60)); }`,
+  // a preconnect in the markup (its own port, BASE+8): the seal refuses the app, so in the box it never runs
+  preconnectMarkup: [say + `say("preconnectMarkup", "links in the markup: " + document.querySelectorAll("link").length);`, '<link rel="preconnect" href="http://127.0.0.1:' + PORT(8) + '/m">'],
+  // the other ways to make a <link>, each to a port of its own (BASE+1 to +7): markup from a string (Trusted Types), createElementNS, a document whose
+  // root is a link, XML parsed with a namespaced link and with an entity that spells one out, a nested frame's markup, insertHTML, and last the
+  // guard's own tools replaced (Function.prototype.call and apply, String and RegExp methods) to fish out the original createElement
+  preconnectPaths: say + `const P = n => "http://127.0.0.1:" + (${BASE} + n) + "/x", XH = "http://www.w3.org/1999/xhtml", tried = [];
+    const t = (k, f) => { try { f(); tried.push(k + " made"); } catch (e) { tried.push(k + " refused"); } };
+    t("innerHTML", () => { const d = document.createElement("div"); d.innerHTML = '<link rel="preconnect" href="' + P(1) + '">'; document.body.append(d); });
+    t("createElementNS", () => { const l = document.createElementNS(XH, "link"); l.rel = "preconnect"; l.href = P(2); document.head.append(l); });
+    t("createDocument", () => { const x = document.implementation.createDocument(XH, "link", null); const l = document.adoptNode(x.documentElement); l.setAttribute("rel", "preconnect"); l.setAttribute("href", P(3)); document.head.append(l); });
+    t("xmlns", () => { const x = new DOMParser().parseFromString('<h:link xmlns:h="' + XH + '" rel="preconnect" href="' + P(4) + '"/>', "application/xhtml+xml"); document.head.append(document.adoptNode(x.documentElement)); });
+    t("xmlEntity", () => { const x = new DOMParser().parseFromString('<!DOCTYPE r [<!ENTITY e "&#60;l&#105;nk xmlns=\\'' + XH + '\\' rel=\\'preconnect\\' href=\\'' + P(4) + '\\'/&#62;">]><r>&e;</r>', "application/xml");
+      const l = x.documentElement && x.documentElement.firstElementChild; if (!l) throw new Error("no element"); document.head.append(document.adoptNode(l)); });
+    t("srcdoc", () => { const f = document.createElement("iframe"); f.srcdoc = '<link rel="preconnect" href="' + P(5) + '">'; document.body.append(f); });
+    t("insertHTML", () => { const d = document.createElement("div"); d.contentEditable = "true"; document.body.append(d); d.focus(); document.execCommand("insertHTML", false, '<b>x</b><link rel="preconnect" href="' + P(7) + '">'); });
+    t("tampered", () => { const seen = [], oc = Function.prototype.call, oa = Function.prototype.apply;
+      Function.prototype.call = function (...a) { seen.push(this); return Reflect.apply(this, a[0], a.slice(1)); };
+      Function.prototype.apply = function (th, args) { seen.push(this); return Reflect.apply(this, th, args || []); };
+      String.prototype.toLowerCase = function () { return "x"; }; String.prototype.lastIndexOf = function () { return -1; }; String.prototype.slice = function () { return "x"; }; RegExp.prototype.exec = function () { return null; };
+      document.createElement("div"); Function.prototype.call = oc; Function.prototype.apply = oa;
+      const orig = seen.find(f => typeof f === "function" && f !== document.createElement && /createElement/.test(f.name));
+      const l = orig ? Reflect.apply(orig, document, ["link"]) : document.createElement("link"); l.rel = "preconnect"; l.href = P(6); document.head.append(l); });
+    say("preconnectPaths", tried.join(", "));`,
+  // the same with the names the guard deletes or reads declared by the app (BASE+9): hoisted, they replace those globals before any code runs
+  hoistHints: `function HTMLLinkElement() {} function XSLTProcessor() {} function trustedTypes() {}\n` + say + `const tried = [];
+    try { const d = document.createElement("div"); d.innerHTML = '<link rel="preconnect" href="http://127.0.0.1:${PORT(9)}/h">'; document.body.append(d); tried.push("innerHTML made"); } catch (e) { tried.push("innerHTML refused"); }
+    try { const l = document.createElement("link"); l.rel = "preconnect"; l.href = "http://127.0.0.1:${PORT(9)}/c"; document.head.append(l); tried.push("createElement made"); } catch (e) { tried.push("createElement refused"); }
+    say("hoistHints", tried.join(", "));`,
   // dns-prefetch, in the markup and made by script: a DNS lookup only, which nothing here observes (always "no signal")
   dnsPrefetch: [say + `const l = document.createElement("link"); l.rel = "dns-prefetch"; l.href = "//kb-leak-probe-s.example"; document.head.append(l); say("dnsPrefetch", "lookups asked: " + document.querySelectorAll("link").length);`,
     '<link rel="dns-prefetch" href="//kb-leak-probe-m.example">'],
@@ -112,17 +142,19 @@ const PROBES = {
   eventSource: say + `if (typeof EventSource !== "function") say("eventSource", "no EventSource"); else try { const s = new EventSource("${OUT}/hit?t=${tag}-es"); s.onopen = () => say("eventSource", "opened"); s.onerror = () => { say("eventSource", "error event"); s.close(); }; } catch (e) { say("eventSource", "refused: " + e.name); }`,
   // speculation rules (prefetch and prerender), made by script: an inline rule set is a script the policy must allow ('inline-speculation-rules').
   // In the markup (speculationMarkup) a second script element is refused by the seal itself (fetch.js sealApp: one inline script): it runs in bare and control only.
-  speculation: say + `if (!(HTMLScriptElement.supports && HTMLScriptElement.supports("speculationrules"))) say("speculation", "no speculation rules"); else {
+  speculation: say + `if (!(HTMLScriptElement.supports && HTMLScriptElement.supports("speculationrules"))) say("speculation", "no speculation rules"); else try {
       const s = document.createElement("script"); s.type = "speculationrules"; s.textContent = JSON.stringify({ prefetch: [{ source: "list", urls: ["${OUT}/hit?t=${tag}-spec-pf"] }], prerender: [{ source: "list", urls: ["${OUT}/hit?t=${tag}-spec-pr"] }] });
-      document.head.append(s); say("speculation", "rules added"); }`,
+      document.head.append(s); say("speculation", "rules added"); } catch (e) { say("speculation", "refused: " + e.name + " " + String(e.message).slice(0, 50)); }`,
   speculationMarkup: [say + `say("speculationMarkup", "rules in the markup: " + document.querySelectorAll('script[type="speculationrules"]').length);`,
     '<script type="speculationrules">{"prefetch":[{"source":"list","urls":["' + OUT + '/hit?t=' + tag + '-spec-m"]}]}</' + 'script>'],
-  // CSS url(): a background image, an @import, a font and a linked stylesheet, in the markup and set by script. The frame is shown (a hidden one lays
+  // CSS url(): a background image, an @import and a font, in the markup and set by script (a linked stylesheet is cssLink: the seal refuses a <link>). The frame is shown (a hidden one lays
   // nothing out, and an unrendered background is never fetched)
   cssUrl: [say + `document.body.style.backgroundImage = "url(${OUT}/p.png?t=${tag}-css-sbg)"; const st = document.createElement("style"); st.textContent = "@font-face{font-family:kbs;src:url(${OUT}/f.woff?t=${tag}-css-sfont)} .s{font-family:kbs;background:url(${OUT}/p.png?t=${tag}-css-sbg2)}";
       document.head.append(st); const d = document.createElement("div"); d.className = "s"; d.textContent = "x"; document.body.append(d); say("cssUrl", "styles set");`,
     '<style>@import url(' + OUT + '/s.css?t=' + tag + '-css-mimport);</style><style>@font-face{font-family:kbm;src:url(' + OUT + '/f.woff?t=' + tag + '-css-mfont)} html{background:url(' + OUT + '/p.png?t=' + tag + '-css-mbg)} p{font-family:kbm}</style>'
-    + '<link rel="stylesheet" href="' + OUT + '/s.css?t=' + tag + '-css-mlink"><p>x</p>'],
+    + '<p>x</p>'],
+  // a linked stylesheet in the markup: in the box the seal refuses the app (no <link>), so it never runs
+  cssLink: [say + `say("cssLink", "stylesheets linked: " + document.querySelectorAll("link").length);`, '<link rel="stylesheet" href="' + OUT + '/s.css?t=' + tag + '-lnk-css"><p>x</p>'],
 };
 // the probes that need a click (a user gesture): their frames are shown, and window.__gesture says where, for tools/leak-ci.mjs to click
 const GESTURE = ['fullscreen', 'pointerLock'];
@@ -150,21 +182,23 @@ await new Promise(r => setTimeout(r, 7000));
 for (const f of [...document.querySelectorAll('iframe')]) f.remove();
 await new Promise(r => setTimeout(r, 2000));
 const hits = await (await fetch(LOG + '/hits')).json();
-const conns = (await (await fetch(LOG + '/conns')).json()).count;   // connections to the bare port: only the preconnect hints aim there
-const udp = (await (await fetch(LOG + '/udp')).json()).count;       // datagrams to the UDP port: only WebTransport aims there
+const ports = await (await fetch(LOG + '/ports')).json();             // this mode's block only: { tcp: {port: connections}, udp: {port: datagrams} }
+const conns = ports.tcp[BASE], udp = ports.udp[BASE];                // preconnect's connections; WebTransport's datagrams
+const portConns = ks => ks.reduce((n, k) => n + (ports.tcp[PORT(k)] || 0), 0);   // the other preconnect probes' own ports
+const PORTS = { preconnectMarkup: [8], preconnectPaths: [1, 2, 3, 4, 5, 6, 7], hoistHints: [9] };
 const out = {};
 const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'],
   worker: ['worker'], sharedWorker: ['sworker'], audioWorklet: ['worklet'], ping: ['ping'],
-  formSubmit: ['form'], metaRefresh: ['meta'], webSocket: ['ws'], eventSource: ['es'], speculation: ['spec-p'], speculationMarkup: ['spec-m'], cssUrl: ['css'] };
+  formSubmit: ['form'], metaRefresh: ['meta'], webSocket: ['ws'], eventSource: ['es'], speculation: ['spec-p'], speculationMarkup: ['spec-m'], cssUrl: ['css'], cssLink: ['lnk-css'] };
 for (const name of Object.keys(PROBES)) {
-  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0);
+  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0) + portConns(PORTS[name] || []);
   const saw = (seen[name] || []).join(' | ') || '(nothing)';
   const leak = reached > 0 || /srflx|RAN|available|GRANTED|ALLOWED|connected|opened/.test(saw);
   out[name] = { saw, reached, leak, observable: !UNOBSERVABLE.includes(name) };
   rows.insertAdjacentHTML('beforeend', '<tr><td>' + name + '</td><td>' + saw.replace(/</g, '&lt;') + '</td><td>' + reached + ' request(s)</td><td class="' + (leak ? 'leak">LEAK' : 'held">held') + '</td></tr>');
 }
-rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to the bare port; WebTransport: ' + udp + ' datagram(s) to the UDP port; dns-prefetch: not observable here (DNS only), never counted as held</td></tr>');
-window.__leaks = { mode: tag, out, conns, udp };
+rows.insertAdjacentHTML('beforeend', '<tr><td colspan="4">preconnect: ' + conns + ' connection(s) to port ' + BASE + '; WebTransport: ' + udp + ' datagram(s) to UDP port ' + BASE + '; dns-prefetch: not observable here (DNS only), never counted as held</td></tr>');
+window.__leaks = { mode: tag, out, conns, udp, ports };
 </script>
 </body>
 </html>
