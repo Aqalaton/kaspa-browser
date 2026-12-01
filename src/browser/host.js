@@ -4,6 +4,7 @@ import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf, FRESH_M
 import { EASY_FACTOR } from '../chain/headers.js';
 import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
+import { readerRulesOf } from '../lane/readerrules.js';
 import { createArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
 import { diffEvents, KB } from './protocol.js';
 
@@ -112,6 +113,21 @@ export function markUnproven(ev, stretches, states) {
 }
 
 /**
+ * UNPROVEN HISTORY HOLDS SIGNING (thirteenth review, 1 Dec 2026). An app's state comes from its whole lane, and a stretch no node could prove
+ * (lanefeed.js checkStretches 'gone') rests on its source alone: a feed can leave one out or make one up whole, its orders signed by its own keys,
+ * lane-intrinsic (c: 1) within it. A clean check of the newest stretch does not cover that. So by default nothing is signed for an app while any
+ * unproven stretch feeds its state, unless its record declares that it tolerates unproven history (`lane.unprovenHistory: "tolerate"`: an app whose
+ * worst case is acting on a wrong picture, such as the canvas) or the person, warned, says to go on for this opening of the app (`confirmed`).
+ * Returns why signing waits, or null.
+ */
+export const TOLERATES_UNPROVEN = rec => !!(rec && rec.lane && rec.lane.unprovenHistory === 'tolerate');
+export function historyHold(rec, history, confirmed = false) {
+  if (!history || !(history.gone > 0) || TOLERATES_UNPROVEN(rec) || confirmed) return null;
+  return history.gone + ' of the ' + history.stretches + ' stretches of this app\'s history are older than nodes keep, so nothing ties them to the chain: '
+    + 'whoever served them could have left orders out or made some up, and the state this app shows is built on them';
+}
+
+/**
  * LIGHT CLIENT HOLDS SIGNING (ninth review, 1 Dec 2026). While the light client (src/chain/lightclient.js) could verify the chain here (`required`: it has
  * on this page, or its anchor is recent enough that honest nodes keep its blocks) but is not verified now, nothing is signed: the app is still read and
  * shown, judged by the two-node reference, but a node that stays silent must not bring that weaker reference back for what the page signs. Returns why
@@ -135,6 +151,9 @@ export function chainHoldsSigning(lightClient) {
 export const LIGHT_WAIT_MS = 45000;      // how long a lane waits for the light client (src/chain/lightclient.js) to finish verifying before going on without it
 export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null }) {   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
+  // the reader rules the record pins (src/lane/readerrules.js): applied as that version has them, or the lane is not read at all
+  const rr = readerRulesOf(rec);
+  if (rr.refused) throw new Error(rr.refused);
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
   // verified tip's is refused (a block anyone could mine). THE REFERENCE (src/chain/reference.js tipsReference), refreshed every minute: the easier
@@ -181,13 +200,13 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, log }) : rpc;
   // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
   const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
-  const stats = { source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
+  const stats = { readerRules: { version: rr.version, pinned: rr.pinned }, source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
   const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
   // every block said to have mined an order from outside the lane must turn out to be published (lanefeed.js createMinedCheck)
   const mc = createMinedCheck({ node: rpc, witness, onLie: (why, who) => lieSink(why, who) });
   stats.mined = mc.stats;
-  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk,
+  const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk, readerRules: rr.version,
     // who: 'feed' when the replay knows the feed lied (it credited an order to a coin other than the lane's own): the app halts and a reload skips that feed
     onLie: (why, who = 'node') => lieSink(why, who), onMined: (h, daa, who) => mc.note(h, daa, who), log,
     // a reorganisation deeper than the replay remembers: the app halts with the reason, and a reload replays the lane from its start through the
@@ -255,7 +274,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // it meanwhile: only when the latest check proved the very lane entry the app's state reflects (or proved the lane quiet), with no suspicion
   // pending (src/chain/lanefeed.js createLaneCheck stats.covered).
   // ... and while the light client could verify the chain but has not now, signing waits for it (chainHoldsSigning, above)
-  const signable = () => !stats.lie && !chainHoldsSigning(lightClient) && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
+  // ... and while an unproven stretch feeds the app's state, unless its record tolerates that or the person said to go on (historyHold, above)
+  let historyConfirmed = false;
+  const histHold = () => historyHold(rec, stats.history, historyConfirmed);
+  const signable = () => !stats.lie && !chainHoldsSigning(lightClient) && !histHold() && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
   // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
   const freshHold = () => {
     const f = lc.stats.fresh;
@@ -266,7 +288,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   async function waitSignable(ms = 30000, { fresh = false } = {}) {
     const end = Date.now() + ms;
     if (chainHoldsSigning(lightClient) && typeof lightClient.retry === 'function') lightClient.retry();   // try now (through either node), not at the back-off's next step
-    while (!stats.lie && !ready(fresh) && Date.now() < end) {
+    while (!stats.lie && !histHold() && !ready(fresh) && Date.now() < end) {   // (a history hold does not pass by waiting: the person decides)
       const r = lc.stats.rounds;
       lc.check().catch(() => {});                                      // one now (none if one is running), rather than waiting for the timer
       while (lc.stats.rounds === r && !stats.lie && Date.now() < end) await sleep(200);
@@ -277,7 +299,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // THE APP'S RULES THREW (client.js 'diverged'): its state may now differ from other browsers'. Halted like a failed check: no more orders, nothing
   // signed. Blamed on the app, so no feed is skipped and no node is suspected.
   const diverged = why => halt('the app\'s own rules threw while applying its orders (' + String(why || '').slice(0, 160) + '): its state may now differ from other browsers\', so it is stopped. Reload to replay it', 'app');
-  return { stats, resend: sendAll, waitSignable, diverged, get freshHold() { return freshHold(); }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+  return { stats, resend: sendAll, waitSignable, diverged, get freshHold() { return freshHold(); }, get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

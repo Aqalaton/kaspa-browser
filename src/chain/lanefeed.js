@@ -20,6 +20,7 @@ import { checkInput, plainSigOf } from './sigcheck.js';
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { minedProblem } from './txproof.js';
 import { referenceTarget } from './reference.js';
+import { readerOrder } from '../lane/readerrules.js';
 const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
 
 /** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
@@ -192,6 +193,16 @@ const HIDE_CHECKS = 3;
 export const NODE_LAG_MAX = 600n;
 /** A block this much newer (in DAA score, about an hour) than a node's pruning point is one every node must still have. */
 export const PRUNE_MARGIN_DAA = 36000n;
+/**
+ * WHO SAYS A BLOCK IS PRUNED (thirteenth review, 1 Dec 2026). Kaspa keeps every block whose blue score is within its pruning depth of the tip: 30 hours
+ * of blocks, 1,080,000 at ten a second (rusty-kaspa consensus/core/src/config/constants.rs PRUNING_DURATION x BPS, bps.rs pruning_depth; the pruning
+ * point is the newest pruning sample at least that deep). A block's DAA score grows at least as fast as its blue score (red blocks count toward DAA,
+ * not blue), so a block younger than this by DAA score, against the tip this page VERIFIED, is one every honest synced node still keeps. Before this,
+ * only the first node's word on its own pruning point said so, and a lying node naming a recent block as its pruning point turned a made-up recent
+ * stretch from "never on the chain" (a halt) into "too old to prove" (unproven). Now a node's pruning point can only widen what counts as kept,
+ * never narrow it, and either node's counts (a lying node naming an old one makes a halt, which it could cause anyway).
+ */
+export const PRUNING_DEPTH_DAA = 1080000n;
 /** A block this much older (in DAA score, about a minute) than the newest verified tip has reached every node, or never existed. */
 export const SETTLE_DAA = 600n;
 /** Checks in a row with no proof that could be checked (about a minute) before the lane counts as uncheckable and the app halts. */
@@ -346,8 +357,13 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     if (daa !== null) {
       const tip = lastTipDaa !== null ? lastTipDaa : await nodeTipDaa();
       if (tip !== null && BigInt(daa) < tip - SETTLE_DAA) {
-        const pd = await pruningDaa();
-        if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true, known };
+        // kept by every honest node: younger than the pruning depth by the verified tip, or newer than EITHER node's own pruning point (WHO SAYS A
+        // BLOCK IS PRUNED, above). Only the verified tip can say so alone: before any tip is verified, a node's own pruning point still decides.
+        if (lastTipDaa !== null && BigInt(daa) > lastTipDaa - PRUNING_DEPTH_DAA + PRUNE_MARGIN_DAA) return { missing: true, known };
+        for (const n of [rpc, wit()].filter(Boolean)) {
+          const pd = await pruningDaa(n);
+          if (pd !== null && BigInt(daa) > pd + PRUNE_MARGIN_DAA) return { missing: true, known };
+        }
       }
     }
     return { gone: true };
@@ -630,6 +646,15 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (!isLaneTx(t, subnetworkId)) throw lie('the lane feed sent a transaction from outside the lane');
     const id = txIdOf(kaspa, t);
     if (id !== e.transactionId) throw lie('the lane feed sent a transaction whose contents do not hash to its id');
+    // REFUSALS FIRST (thirteenth review): a transaction every reader refuses as an order (src/lane/readerrules.js readerOrder: not an order, too
+    // long, an engine kind) is never handed to an app, so its sender is never looked at: no signature check, no previous transaction, no mining
+    // proof. Only its outputs are kept, as lane coins (its id, checked above, covers them). A flood of such junk costs a reader an id each.
+    if (!readerOrder(t.payload)) {
+      t.outputs.forEach((o, i) => { const spk = spkHexOf(o.scriptPublicKey); if (isPlainCoin(spk)) outs.set(id + ':' + i, { addr: addrOf(spk), spk, amount: o.value }); });
+      stats.txs++; stats.refused = (stats.refused || 0) + 1;
+      const bare = x => { const { verboseData: _unchecked, ...rest } = x; return rest; };
+      return { ...t, verboseData: { transactionId: id }, fromFeed: true, minedBy: null, senderProof: null, linkWanted: null, linkFor: null, inputs: t.inputs.map(bare) };
+    }
     // The id covers no signature script, so a feed could change any of them unseen. Each one is taken only when this page checked it itself (a plain
     // coin it knows, from an earlier lane transaction or from the previous transaction that made it: `verified`); for every other input the
     // signatures must be the ones a real block mined (the block's header and the merkle path from the transaction's FULL hash, signatures included:

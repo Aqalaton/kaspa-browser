@@ -355,6 +355,26 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const regA = stateOf(ruleSender, RA.world.ev), regB = stateOf(ruleSender, RB.world.ev);
   ok(regA === regB && !recent(RA).c && !recent(RB).c && recent(RA).p === 'chained' && recent(RB).p === 'prev',
     'THE FIX (fails on the old code: A gave c: 1, B c: 0): a coin made in an earlier stretch is not lane-intrinsic, so both compute the same registry: ' + regA + ' / ' + regB);
+
+  // ---- READER RULES, VERSIONED (thirteenth review): the record pins the reader-rules version; this browser applies that version's c rule, or refuses
+  const rrMod = await import('../src/lane/readerrules.js').catch(() => ({}));
+  const pinned = async (blocks, readerRules) => {
+    const body = JSON.stringify({ blocks });
+    const f = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+    let one = true;
+    const r = createLaneReplay({ rpc: { getVirtualChainFromBlockV2: async a => (one ? (one = false, f.getVirtualChainFromBlockV2(a)) : empty) }, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, readerRules });
+    await r.catchUp();
+    return r;
+  };
+  const rr1 = await pinned([oldB, newB], 1), rr2 = await pinned([oldB, newB], 2);
+  ok(recent(rr1) && recent(rr1).c === 1 && recent(rr2) && !recent(rr2).c,
+    'THE FIX: a record pinning reader rules 1 gets the old c rule (a coin of any earlier lane transaction: c = 1), one pinning 2 the same-stretch rule (c = 0), from the same lane');
+  const rof = rrMod.readerRulesOf || (() => ({}));
+  const bad = rof({ readerRules: 99 }), none = rof({}), two = rof({ readerRules: 2 });
+  ok(/reader rules version 99/.test(bad.refused || '') && none.version === rrMod.READER_RULES && !none.pinned && two.pinned && two.version === 2,
+    'THE FIX: a record asking for reader rules this browser does not have is refused with a message; none pinned gets the current version, marked unpinned');
+  const names = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/names.json'), 'utf8')).names;
+  ok(names.canvas.readerRules === 2, 'the canvas record pins reader rules 2');
 }
 
 // ---- the hashing against real blocks: every transaction's full hash and every block's merkle root, as a testnet-10 node gave them (recorded)

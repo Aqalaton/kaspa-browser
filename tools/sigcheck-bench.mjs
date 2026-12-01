@@ -58,3 +58,17 @@ let idOk = 0; try { txIdOf(k, sTxs[0]); idOk = 1; } catch (e) { console.log('txI
 const id = idOk ? time('transaction id (txIdOf, Kaspa SDK)', sTxs.slice(0, Math.min(N, 1000)), t => (txIdOf(k, t), null)) : 0;
 const perOrder = (s + id) / 1000;
 console.log('per order, signature and id: about ' + perOrder.toFixed(2) + ' ms; 200,000 orders: about ' + (perOrder * 200000 / 1000 / 60).toFixed(1) + ' minutes on this machine');
+
+// THE SDK'S OWN SCHNORR, IN WEBASSEMBLY (thirteenth review). The Kaspa SDK verifies Schnorr signatures in Rust (secp256k1) compiled to WebAssembly,
+// but exposes no verify over a raw 32-byte message: only verifyMessage, which first hashes the message under Kaspa's "PersonalMessageSigningHash"
+// key. A transaction's signature is over the TransactionSigningHash, so verifyMessage cannot check it. It still measures what the WebAssembly
+// verifier would cost (one keyed BLAKE2b of a short message plus one Schnorr verify), against @noble/curves' verify alone on the same machine.
+const pkHex = hex(rnd(32));
+const pk = new k.PrivateKey(pkHex), pub = pk.toPublicKey().toString();
+const msgs = Array.from({ length: Math.min(N, 1000) }, (_, i) => 'lane order ' + i);
+const sigs = msgs.map(m => k.signMessage({ message: m, privateKey: pk }));
+const items = msgs.map((m, i) => ({ m, s: sigs[i] }));
+const wasm = time('SDK verifyMessage (WebAssembly, hash + verify)', items, x => (k.verifyMessage({ message: x.m, signature: x.s, publicKey: pub }) ? 'ok' : 'bad'));
+const pre = sTxs.slice(0, msgs.length).map(t => ({ h: sighashOf(t, 0, 1), sig: Buffer.from(t.inputs[0].signatureScript.slice(2, 130), 'hex') }));
+const noble = time('@noble/curves schnorr.verify alone (JavaScript)', pre, x => (schnorr.verify(x.sig, x.h, xonly) ? 'ok' : 'bad'));
+console.log('WebAssembly verify is about ' + (noble / wasm).toFixed(1) + ' times faster than the JavaScript one here; usable for transactions only with a raw-message verify in the SDK');

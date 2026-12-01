@@ -376,6 +376,40 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(off.lies.length === 1 && /not on its chain/.test(off.lies[0]), 'a block the second node has, but not on its chain, halts as before');
 }
 
+// ---- WHO SAYS A BLOCK IS PRUNED (thirteenth review). A stretch's last block that no node can prove is "never on the chain" (the app halts) if it is
+// settled and still kept by every node, and "too old to prove" (its orders marked unproven) otherwise. Before, only the first node's own pruning point
+// said what is kept, so a lying first node naming a recent block as its pruning point relabelled a made-up recent stretch as merely unproven.
+{
+  const { createLaneCheck, PRUNE_MARGIN_DAA } = await import('../src/chain/lanefeed.js');
+  const { PRUNING_DEPTH_DAA = 1080000n } = await import('../src/chain/lanefeed.js');
+  const Z = '00'.repeat(32);
+  const mh = (parent, daa) => {
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: daa, blueWork: '00', blueScore: daa, pruningPoint: Z };
+      const H = new k.Header(f), [w] = new k.PoW(H).checkWork(nonce);
+      if (w) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
+    }
+    throw new Error('could not mine a test header');
+  };
+  const D = PRUNING_DEPTH_DAA + PRUNE_MARGIN_DAA + 50000n;
+  const PP = mh(Z, 100n), P = mh(PP.hash, D - 10n), T = mh(P.hash, D + 20n);
+  const nodeOf = pruningPoint => { const by = new Map([PP, P, T].map(h => [h.hash, h]));
+    return { getSink: async () => ({ sink: T.hash }), getBlockDagInfo: async () => ({ virtualDaaScore: String(D + 20n), pruningPointHash: pruningPoint.hash }), getSeqCommitLaneProof: async () => ({}),
+      getBlock: async ({ hash }) => { const h = by.get(hash); if (!h) throw new Error('cannot find header ' + hash); return { block: { header: h.header, verboseData: { selectedParentHash: h === PP ? Z : P.hash, isChainBlock: true } } }; } }; };
+  const judge = async (node, daa) => {
+    const lies = [];
+    const lc = createLaneCheck({ kaspa: k, rpc: node, witness: null, laneKey, current: () => null, latest: () => null, floor: null, onLie: w => lies.push(w), verifyProof: () => ({ active: false }) });
+    await lc.check();
+    const h = await lc.checkStretches([{ firstTick: 0, last: { hash: 'ab'.repeat(32), daa: String(daa), lane: null } }]);
+    return { h, lies };
+  };
+  const liar = await judge(nodeOf(P), D - 5000n);                     // a made-up stretch ending 5,000 blocks (8 minutes) ago; the node names P as its pruning point
+  ok(liar.h.bad === 1 && liar.h.gone === 0 && liar.lies.length === 1,
+    'THE FIX: a made-up stretch ending minutes ago is never on the chain (a halt), even when the first node names a recent block as its pruning point (before: "too old to prove", marked unproven)');
+  const old = await judge(nodeOf(PP), 1000n);                         // a stretch older than the pruning depth, with an honest pruning point
+  ok(old.h.gone === 1 && old.h.bad === 0 && !old.lies.length, 'control: a stretch older than nodes keep is still "too old to prove", not a lie');
+}
+
 // ---- a second node must confirm the first node's chain before anything is signed (src/browser/host.js createCrossCheck, used for Kasia)
 {
   const { createCrossCheck } = await import('../src/browser/host.js');

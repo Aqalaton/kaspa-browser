@@ -25,6 +25,16 @@ export function findExtensions(win = globalThis) {
   for (const e of EXTENSIONS) { try { const p = win[e.global]; if (p && typeof p === 'object' && e.has(p)) out.push({ kind: e.kind, label: e.label, provider: p }); } catch { /* a getter that throws: none */ } }
   return out;
 }
+/**
+ * KASTLE IS NOT OFFERED (thirteenth review, 1 Dec 2026). Its content script passes on wallet requests that any window posts to this page, an app's
+ * frame included, as this page's own (above), so an app can make Kastle ask the person to sign what it likes, past this page's checks. Until the
+ * ninth review it was offered last behind a warning and a second click; a reviewer judged that it should not be offered at all. The login now lists
+ * only the extensions below, and Kastle only on a developer's own device that set browser storage `kb.dev.kastle` to "1" (for testing).
+ */
+export const KASTLE_DEV_KEY = 'kb.dev.kastle';
+export function offeredExtensions(found, { dev = false } = {}) {
+  return (found || []).filter(x => x && (x.kind !== 'kastle' || dev));
+}
 const asText = v => (typeof v === 'string' ? v : JSON.stringify(v));
 const prefixOf = network => (network === 'mainnet' ? 'kaspa:' : 'kaspatest:');
 

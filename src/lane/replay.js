@@ -9,7 +9,6 @@
 //   2. time moves to the block's tick (DAA score / DAA_PER_TICK), never back;
 //   3. the lane tip moves by the block's lane context;
 //   4. the orders land on that tick, in the block's order. The engine's own kinds (votes, checkpoints, snapshots, saves...) are not app orders.
-import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
@@ -17,10 +16,9 @@ import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, lane
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
-export const ORDER_CHARS = 2000;               // an app order (encoded, it is twice as many hex characters)
-const BIG_KINDS = new Set(['back', 'save', 'snap', 'chunk', 'part', 'copy']);
-const orderCap = o => (BIG_KINDS.has(o.t) ? Infinity : o.t === 'batch' ? 2 * ORDER_CHARS : ORDER_CHARS);   // as the engine's indexer
-export const ENGINE_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'save', 'part', 'chunk', 'snap', 'challenge']);
+// the order limits and refusals every reader applies, and the versions of the reader rules (src/lane/readerrules.js)
+import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES } from './readerrules.js';
+export { ORDER_CHARS, ENGINE_KINDS };
 export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: onDeep, below)
 
 /**
@@ -54,7 +52,11 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
 // in another. Within one stretch every lane transaction, and so every coin it made and spent, is committed to by the stretch's own tip, which the
 // lane check proves: so c is the same in every browser that proves that stretch, whatever it was served before it. (An order whose coin an
 // earlier stretch made keeps p: 'chained', for display, with c: 0.)
-export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {} }) {
+// `readerRules` (src/lane/readerrules.js): the version of the reader rules to apply, as the app's record pins it (default: this browser's current).
+// Version 1 counted a coin of ANY earlier lane transaction as lane-intrinsic; version 2, the same stretch only.
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {}, readerRules = READER_RULES }) {
+  const rules = READER_RULE_SETS[readerRules];
+  if (!rules) throw new Error('reader rules version ' + readerRules + ' is not known to this browser');
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   let outs;                                    // 'txid:index' -> { s: script (hex), n: stretch number } of the plain coins lane transactions made and no lane transaction spent yet
@@ -93,12 +95,13 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       // the lane's own coins (LANE-INTRINSIC SENDERS, above): which one the first input spends; then this transaction's spends and plain outputs,
       // for every lane transaction whose id is known, whether or not it carries a valid order (so every reader keeps the same set)
       const in0 = t.inputs && t.inputs[0], coinOut = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
-      const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && coinOut.n === sn;
+      const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && (rules.cRule === 'lane' || coinOut.n === sn);
       for (const x of t.inputs || []) { if (!x.previousOutpoint) continue; const kk = keyOf(x.previousOutpoint); if (outs.has(kk)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); } }
       (t.outputs || []).forEach((x, i) => { const s = spkHex(x.scriptPublicKey); if (isPlainCoin(s)) { const kk = id + ':' + i; outs.set(kk, { s, n: sn }); undo.added.push(kk); } });
-      const o = decodeOrder(t.payload || '');
+      // what every reader refuses (readerrules.js readerOrder: not an order, too long, the engine's own kinds) is skipped BEFORE its sender is
+      // looked at: no signature check, no mining proof (REFUSALS FIRST)
+      const o = readerOrder(t.payload);
       if (!o) continue;
-      if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored
       // the sender. A feed's transactions were checked as they came (lanefeed.js checkTx). A node's are checked here: the signature of the first input
       // must match the coin the node says it spends (Kaspa's signature hash commits to that coin), and the address is worked out from that coin's
       // script, never taken from the node's label. A node that fails this lied (onLie); an order from a coin that is not a plain one counts for nobody.
@@ -125,7 +128,6 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
         p = 'chained'; c = sameStretch ? 1 : 0;
       }
       if (a && t.minedBy && !c) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
-      a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;
       list.push({ o, a, p, c });
     }
@@ -139,7 +141,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, daa: String(daa), lane: world.lane } });
       else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
-    for (const { o, a, p, c } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push(c ? { t: world.tick, a, o, p, c } : { t: world.tick, a, o, p }); stats.orders++; }
+    for (const { o, a, p, c } of list) { world.ev.push(c ? { t: world.tick, a, o, p, c } : { t: world.tick, a, o, p }); stats.orders++; }
     history[history.length - 1].laneAfter = world.lane;
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
   }
@@ -205,6 +207,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
   async function proveMined(blocks) {
     for (const cb of blocks) for (const t of cb.acceptedTransactions || []) {
       if (!isLaneTx(t, sub) || t.fromFeed) continue;
+      if (!readerOrder(t.payload)) continue;                          // refused by every reader: its signatures decide nothing (REFUSALS FIRST)
       const bh = t.verboseData && t.verboseData.blockHash;
       const m = bh ? await minedBlock(String(bh).toLowerCase()) : { why: 'the node did not say which block mined it' };
       const path = m.hashes && m.hashes.has(txHash(t)) ? await linkedTo(cb, String(bh).toLowerCase()) : undefined;

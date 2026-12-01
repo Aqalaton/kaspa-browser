@@ -56,3 +56,22 @@ export function signerWindowWarning(r = processRisk(), ua = String((globalThis.n
   const where = r.engine === 'gecko' ? 'Firefox for Android' : NAMES[r.engine] || NAMES.unknown;
   return 'On ' + where + ' the signer window may share a process with this page and its apps: it keeps the key out of their reach by the browser\'s rules, not from timing attacks.';
 }
+
+/**
+ * DNS FROM THE BOX (thirteenth review, 1 Dec 2026). A dns-prefetch or preconnect hint makes a web browser look a name up even where the app's policy
+ * refuses the connection, so in Chromium an app can write what it holds into names under a domain whose DNS server its author runs (tools/
+ * dns-leaks.mjs: every probe looked up from the box in Edge 134 and Chrome for Testing 159; none in Firefox 161, which honours the box's
+ * x-dns-prefetch-control off; WebKit not measured). Does DNS leak from an app's box in this browser? True unless it is Firefox (Gecko), where it
+ * was measured closed: Chromium leaks, and an engine not measured is taken to leak.
+ */
+export function boxLeaksDns(r = processRisk()) {
+  return !(r && r.engine === 'gecko');
+}
+/** The `kasia` ability hands an app the whole inbox, which DNS could carry out at once: where DNS leaks, it is off unless the person turns it on for the app. */
+export function kasiaDnsWarning(r = processRisk()) {
+  if (!boxLeaksDns(r)) return null;
+  const where = r.engine === 'webkit' ? 'Safari and other WebKit browsers (not measured)' : r.engine === 'unknown' ? 'this browser (not measured)' : 'Chromium browsers (Chrome, Edge, Brave)';
+  return 'In ' + where + ', an app can send out anything it reads through DNS lookups, which its sealed box does not stop. With Kasia it reads your whole inbox, '
+    + 'so it could send every message out at once, unseen. Kasia is therefore off for apps here. Use Firefox, where the box\'s DNS lookups were measured closed, '
+    + 'or turn Kasia on for this app only if you trust its code with every message you have.';
+}

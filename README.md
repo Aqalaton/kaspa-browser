@@ -147,7 +147,8 @@ When a limit is reached, the next order is shown, saying which limit. Before thi
 
 - **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
   browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
-  and the text. The app sees the text of its user's own messages, and has no network to pass it on.
+  and the text. The app sees the text of its user's own messages, and has no network to pass it on, except DNS lookups in Chromium (and,
+  untested, WebKit): there Kasia is OFF for apps unless the person turns it on for one app, after a warning (kept per app version on the device).
 - **`store`**: what the app keeps between visits (a sealed app has no storage of its own), kept by the browser per app and per address.
 
 ### Kasia, compatibly
@@ -309,7 +310,14 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   `"lane": { "senders": "work" }` (the canvas, which grants nothing by sender) takes the order, marked `p: "mined"`. Each order carries how its
   sender was proven (`p`, above).
 - Lane history older than the nodes keep cannot be proven (the bar says so): such a stretch is still replayed and shown, its orders marked
-  `p: "unproven"`; a source could have made it up. An archive item's end header is checked only for its own work against the reference. A proof
+  `p: "unproven"`; a source could have made it up. While one feeds an app's state, NOTHING is signed for it, unless its record says
+  `"lane": { "unprovenHistory": "tolerate" }` (the canvas) or the person, warned, says to go on for that opening of the app. Whether a block nodes
+  cannot prove is too old for them is decided by its age in DAA score against the verified tip (Kaspa's 30-hour pruning depth), or either node's
+  pruning point if that is older: one node cannot relabel a made-up recent stretch as merely old.
+- **Reader rules are versioned** (`src/lane/readerrules.js`): which transactions are orders, their limits and the lane-intrinsic rule `c`. A record
+  pins the version it expects (`"readerRules": 2`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch) or refuses
+  to open the app. Two browsers agree on an app's orders only under the same version. A transaction every reader refuses as an order costs no
+  signature check: refusals come first. An archive item's end header is checked only for its own work against the reference. A proof
   at a later block covers older history only when no quiet spell longer than the finality window comes between: then it is one stretch, proven.
 - **The two nodes come from one resolver.** Kaspa's public resolver (one service, whose hosts are under kaspa.blue, kaspa.green, kaspa.red and
   kaspa.stream) names both nodes, over https, and the page connects to them over wss (TLS; a page served over https cannot open an unencrypted
@@ -320,8 +328,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box
   in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer. Both are built
-  (`docs/signer.md`): a signer window on a site of its own (`signer/`), and Kastle or KasWare; the signer window is not published yet, and on
-  Safari it shares the page's process.
+  (`docs/signer.md`): a signer window on a site of its own (`signer/`), and KasWare; the signer window is not published yet, and on
+  Safari it shares the page's process. Kastle is built but not offered at login (it relays any frame's wallet requests as the page's): only a
+  developer's device with `localStorage['kb.dev.kastle'] = '1'` lists it.
 
 ## Notes
 

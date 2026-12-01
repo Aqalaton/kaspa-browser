@@ -18,13 +18,14 @@ import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetc
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
-import { processWarning, signerWindowWarning } from './engine.js';
+import { processWarning, signerWindowWarning, kasiaDnsWarning } from './engine.js';
+import { readerRulesOf } from '../lane/readerrules.js';
 import { signWith } from './outside.js';
 import { armButtons } from './arm.js';
 import { openSigMemo } from './sigmemo.js';
 import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
-import { findExtensions, extensionWallet } from './extsigner.js';
+import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } from './extsigner.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -84,7 +85,7 @@ const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
-const notSignable = (h, fresh = false) => (h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
+const notSignable = (h, fresh = false) => (h.historyHold ? 'nothing is signed on history no node could prove: ' + h.historyHold : h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
   : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : fresh && h.freshHold ? 'this order asks for the newest state, and ' + h.freshHold + ', so nothing was signed; try again in a moment' : NOT_COVERED);   // lanefeed.js STALL_MS, FRESHNESS
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
@@ -144,6 +145,9 @@ async function open(name) {
   if (blocked) { stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
   stopApp();
   current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
+  // the reader rules its record pins (src/lane/readerrules.js): a version this browser does not have is refused before anything runs
+  const rr = rec.lane ? readerRulesOf(rec) : null;
+  if (rr && rr.refused) { S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is not opened: ' + esc(rr.refused) + '</span>'; bar(); return; }
   S.verify = S.lane = null; S.phase = 'fetching ' + esc(name) + ' from Arweave...'; bar();
   let html;
   try {
@@ -221,7 +225,9 @@ window.addEventListener('message', async e => {
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
+        const rrNote = s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="dim">(not pinned by the record: other browser versions may read it differently)</span>') : '';
         S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        if (!s.lie) S.lane += rrNote + (s.history && s.history.gone ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
         // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
         // build's floor, or the floor alone while none counts
@@ -260,6 +266,16 @@ window.addEventListener('message', async e => {
     // FRESHNESS (lanefeed.js): an order whose kind the app's record lists as `lane.fresh` (a first-come name, a trade), or that the app asks for so,
     // waits for a check that found both nodes' tips close and nothing newer in the lane, at most FRESH_MS old
     const fresh = m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
+    // UNPROVEN HISTORY (host.js historyHold): while a stretch no node could prove feeds this app's state, nothing is signed for it unless its record
+    // tolerates that, or the person, warned, says to go on for this opening of the app
+    const hh = host.historyHold;
+    if (hh) {
+      const go = await askWarning({ title: 'Sign on history nothing checks?', text: hh + '. An order you sign now could act on a state other browsers do not see.',
+        note: name + NAME_END + '\'s record does not say it tolerates this. Say yes only if a wrong picture of its past cannot cost you anything; it lasts until you leave the app.', ok: 'Yes, sign on it' });
+      if (!go) { reply({ ok: false, error: 'nothing is signed on history no node could prove: ' + hh }); return; }
+      if (!live() || !host) return;
+      host.confirmHistory();
+    }
     if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) { reply({ ok: false, error: notSignable(host, fresh) }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
     if (!live()) return;
@@ -308,6 +324,8 @@ window.addEventListener('message', async e => {
     if (!hasCap(rec, 'kasia') || kasiaHost || kasiaStarting === f) return;
     kasiaStarting = f;
     try {
+    // DNS FROM THE BOX (engine.js kasiaDnsWarning): where it leaks, Kasia is off unless the person turns it on for this app (this version of it)
+    if (!(await kasiaDnsAllowed(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); S.phase = '<span class="bad">Kasia is off for ' + esc(name) + NAME_END + ' in this browser: its box could send out through DNS lookups what it reads</span>'; bar(); return; }
     if (!S.me) { await login(); if (!S.me || !live()) return; }
     if (!granted.has(name + ':kasia') && !(await allowApp(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); return; }
     tellMe(name, post);
@@ -330,7 +348,7 @@ window.addEventListener('message', async e => {
     } finally { if (kasiaStarting === f) kasiaStarting = null; }
   } else if (m.type === 'kasia.send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
-    if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me) { reply({ ok: false, error: 'not allowed' }); return; }
+    if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me || !kasiaDnsOk(name, rec)) { reply({ ok: false, error: 'not allowed' }); return; }
     const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
     const why = kasiaRefusal(req);
     if (why) { reply({ ok: false, error: why }); return; }
@@ -366,9 +384,10 @@ function outsideChoices() {
   if (signerUrl) list.push({ id: 'window', title: 'Signer window', text: 'Your key stays in a window of its own, on another site (' + new URL(signerUrl).host + '). Apps and this page never see it.' + (sw ? ' ' + sw : '') });
   // KasWare first. KASTLE IS NOT RECOMMENDED (ninth review): its content script passes on wallet requests any window posts to this page, an app's frame
   // included, as this page's own (extsigner.js), so an app can make Kastle ask the person to sign what it likes, past this page's limits (the grant,
-  // the order checks, the secret check). Until Kastle checks who posted a message, it is offered last, marked so, and takes a second click after the
-  // warning (chooseWallet).
-  for (const x of findExtensions(window).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension' + (x.kind === 'kastle' ? ' (not recommended)' : ''), ext: x,
+  // the order checks, the secret check). Since the thirteenth review it is NOT offered (extsigner.js offeredExtensions), except on a developer's device
+  // with browser storage kb.dev.kastle = 1, and there still last, marked so, after the warning and a second click (chooseWallet).
+  const dev = (() => { try { return window.localStorage.getItem(KASTLE_DEV_KEY) === '1'; } catch { return false; } })();
+  for (const x of offeredExtensions(findExtensions(window), { dev }).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension' + (x.kind === 'kastle' ? ' (not recommended)' : ''), ext: x,
     text: x.kind === 'kastle' ? KASTLE_WARNING : 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.' });
   return list;
 }
@@ -445,6 +464,29 @@ function showXcheck(name, rec, why) {
   $('x-look').onclick = () => { done(); if (rpc) findWitness(rec.network, true, pinsOf(rec)); };
   $('x-close').onclick = done; d.onclose = () => { confirming = false; };
   d.showModal();
+}
+/** A warning the person must answer: { title, text, note, ok } -> true only on the (held) yes button. One dialog at a time: with another open, no. */
+function askWarning({ title, text, note = '', ok = 'Yes' }) {
+  if (confirming) return Promise.resolve(false);
+  confirming = true;
+  return new Promise(resolve => {
+    const d = $('warn');
+    $('g-title').textContent = title; $('g-text').textContent = text; $('g-note').textContent = note; $('g-ok').textContent = ok;
+    let arm = null;
+    const done = v => { if (arm) arm.stop(); d.onclose = null; d.close(); $('g-ok').onclick = $('g-no').onclick = null; confirming = false; resolve(v); };
+    $('g-ok').onclick = () => { if (!$('g-ok').disabled) done(true); }; $('g-no').onclick = () => done(false); d.onclose = () => { if (arm) arm.stop(); confirming = false; resolve(false); };
+    d.showModal(); $('g-no').focus();
+    arm = armButtons(d, [$('g-ok')], { say: t => { $('g-held').textContent = t; } });
+  });
+}
+// Kasia where DNS leaks from the box (engine.js): on only for an app, and that version of its code, the person turned it on for, on this device
+const KASIA_DNS_KEY = name => 'kb.kasia-dns.' + name;
+const kasiaDnsOk = (name, rec) => { if (!kasiaDnsWarning()) return true; try { return localStorage.getItem(KASIA_DNS_KEY(name)) === rec.sha256; } catch { return false; } };
+async function kasiaDnsAllowed(name, rec) {
+  if (kasiaDnsOk(name, rec)) return true;
+  const yes = await askWarning({ title: 'Turn Kasia on for ' + name + NAME_END + '?', text: kasiaDnsWarning(), note: 'Kept for this version of the app on this device; a new version asks again.', ok: 'Turn Kasia on for this app' });
+  if (yes) try { localStorage.setItem(KASIA_DNS_KEY(name), rec.sha256); } catch { /* storage off: asked again next time */ }
+  return yes;
 }
 /** Ask the person to allow an app an ability (once per tab). */
 function askAbility(name, what) {

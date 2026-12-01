@@ -183,7 +183,8 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const { createLaneFeedRpc, laneSenderOf } = await import('../src/chain/lanefeed.js');
   const SUB = '73fac52e00000000000000000000000000000000', victim = 'kaspatest:qvictimvictimvictimvictimvictimvictimvictimvictim';
   const fakeKaspa = { Transaction: class { constructor() { this.id = 'aa'.repeat(32); } }, addressFromScriptPublicKey: () => null };
-  const tx = { version: 1, lockTime: '0', subnetworkId: SUB, gas: '0', payload: '',
+  const { encodeOrder } = await import('../src/chain/sender.js');
+  const tx = { version: 1, lockTime: '0', subnetworkId: SUB, gas: '0', payload: Buffer.from(encodeOrder({ t: 'paint', x: 1, y: 1, c: 2 })).toString('hex'),
     inputs: [{ previousOutpoint: { transactionId: 'bb'.repeat(32), index: 0 }, signatureScript: '41' + '00'.repeat(65), sequence: '0', computeBudget: 11,
       verboseData: { utxoEntry: { scriptPublicKey: '000020' + '11'.repeat(32) + 'ac', verboseData: { scriptPublicKeyAddress: victim } } } }], outputs: [] };
   const body = JSON.stringify({ blocks: [{ hash: 'cc'.repeat(32), blueScore: '5', daaScore: '5', parentTimestamp: '1', parentSeqCommit: 'dd'.repeat(32),
@@ -195,6 +196,13 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   let r = null, err = null; try { r = await feed.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch (e) { err = e; }
   ok(!r && err && !err.lie && /no mining proof/.test(err.message), 'a feed that labels an order with someone else\'s address, naming no coin and sending no mining proof, is not believed for that block (the page reads its node)');
   ok(laneSenderOf(tx) === victim, '(control: the label it put on the input would have named the victim)');
+  // REFUSALS FIRST (thirteenth review): the same transaction carrying no order every reader takes is passed on without its sender looked at, no
+  // proof asked and no signature checked, and still with nobody's label
+  const junk = { ...tx, payload: 'beef' }, body2 = JSON.stringify({ blocks: [{ ...JSON.parse(body).blocks[0], txs: [{ transactionId: 'aa'.repeat(32), mergeIndex: 1, tx: junk }] }] });
+  const feed2 = createLaneFeedRpc({ kaspa: fakeKaspa, url: 'http://feed', subnetworkId: SUB, network: 'testnet-10', fetchImpl: async () => ({ ok: true, text: async () => body2 }) });
+  let r2 = null; try { r2 = await feed2.getVirtualChainFromBlockV2({ startHash: 'ee'.repeat(32) }); } catch { /* old code: no proof, not believed */ }
+  const t2 = r2 && r2.chainBlockAcceptedTransactions[0] && r2.chainBlockAcceptedTransactions[0].acceptedTransactions[0];
+  ok(!!t2 && feed2.stats.sigChecks === 0 && laneSenderOf(t2) !== victim, 'THE FIX (refusals first): a transaction no reader takes as an order costs no signature check and asks for no mining proof, and carries no label on');
 }
 
 // ---- the browser refuses exactly the orders every reader would ignore, so no fee is paid for an order that never counts
@@ -435,6 +443,32 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   }
   ok(signed === G.UNSEEN_PER_MIN && /over all apps together/.test(why || ''), 'three apps\' grants together sign at most ' + G.UNSEEN_PER_MIN + ' orders a minute unseen (' + signed + '): "' + why + '"');
   ok(total.held === 0n && total.spent === 200_000n * BigInt(signed), '...and the total counts the fees they really paid');
+}
+
+// ---- THIRTEENTH REVIEW (1 Dec 2026). Each check falls back to what the old code did when the old code lacks the function, so it FAILS there.
+{
+  // signing waits while unproven history feeds an app's state, unless its record tolerates it or the person confirmed (host.js historyHold)
+  const H = await import('../src/browser/host.js');
+  const hold = H.historyHold || (() => null);
+  const gone = { stretches: 3, proven: 1, gone: 2 }, clean = { stretches: 3, proven: 3, gone: 0 };
+  const plainRec = { lane: { subnetworkId: 'aa' } }, tolerant = { lane: { subnetworkId: 'aa', unprovenHistory: 'tolerate' } };
+  ok(/2 of the 3 stretches/.test(hold(plainRec, gone) || '') && hold(plainRec, clean) === null,
+    'THE FIX: nothing is signed for an app while a stretch no node could prove feeds its state (before, a clean check of the newest stretch was enough)');
+  ok(hold(tolerant, gone) === null && hold(plainRec, gone, true) === null, '...unless its record declares it tolerates unproven history, or the person confirmed after the warning');
+  const names = JSON.parse((await import('node:fs')).readFileSync(new URL('../public/names.json', import.meta.url), 'utf8')).names;
+  ok(names.canvas.lane.unprovenHistory === 'tolerate', 'the canvas record declares it tolerates unproven history (its rules grant nothing by sender)');
+  // Kasia is off where DNS leaks from the box (engine.js boxLeaksDns): Chromium, and engines not measured; on in Firefox, where it was measured closed
+  const E = await import('../src/browser/engine.js');
+  const leaks = E.boxLeaksDns || (() => false), warn = E.kasiaDnsWarning || (() => null);
+  const chromium = { engine: 'chromium', version: 159, shared: false }, gecko = { engine: 'gecko', shared: true }, webkit = { engine: 'webkit', shared: true };
+  ok(leaks(chromium) && leaks(webkit) && !leaks(gecko) && /DNS/.test(warn(chromium) || '') && warn(gecko) === null,
+    'THE FIX: the kasia ability is off in Chromium (DNS leaks from the box) and in engines not measured, unless the person turns it on per app; on in Firefox');
+  // Kastle is not offered at login (extsigner.js offeredExtensions), except under the developer flag
+  const X = await import('../src/browser/extsigner.js');
+  const offer = X.offeredExtensions || (l => l);
+  const found = [{ kind: 'kastle' }, { kind: 'kasware' }];
+  ok(offer(found).map(x => x.kind).join() === 'kasware' && offer(found, { dev: true }).length === 2,
+    'THE FIX: the login does not offer Kastle (it passes on any frame\'s wallet requests as the page\'s); only a developer flag brings it back');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
