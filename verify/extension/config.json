@@ -1,0 +1,19 @@
+{
+ "note": "What the extension guards and which keys it trusts (docs/page-verify.md). keys: Ed25519 public keys (hex) of the release key(s); EMPTY until the owner makes the real one (node tools/release-manifest.mjs --new-key release-key.local.json). threshold: how many of them must sign. minSeq: releases older than this are refused; revoked: SHA-256 of revoked releases' signed bytes. prefixes: places a release is served from; sharedHosts: hosts that serve other things too (guarded at the release's prefix only; every other origin of a prefix is guarded WHOLE, since a page at the same origin could read the wallet's storage); arweave: versions (path-manifest ids) published WITH a signed release.json, on these gateways. The versions in site-versions.json predate release.json and are not listed: the extension would block them.",
+ "keys": [],
+ "threshold": 1,
+ "minSeq": 0,
+ "revoked": [],
+ "prefixes": [],
+ "sharedHosts": [
+  "aqalaton.github.io"
+ ],
+ "arweave": {
+  "gateways": [
+   "arweave.net",
+   "turbo-gateway.com",
+   "ar-io.dev"
+  ],
+  "manifests": []
+ }
+}

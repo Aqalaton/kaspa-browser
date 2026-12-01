@@ -7,6 +7,9 @@
 //        paid item is refused, never charged). Items already uploaded (site-items.json, by SHA-256) are reused, so a new version uploads only
 //        what changed.
 //   STAGE=<dir> ...                                                 write the exact layout to <dir> instead of uploading (to test it first)
+//   RELEASE_KEY=<key file>[,...] ...                                 also sign the version's release.json (tools/release-manifest.mjs, docs/page-verify.md):
+//        every file as served here (the SDK in its pieces) with its SHA-256. It goes into the path manifest as a file like any other, so the version's
+//        Arweave id commits to it; site-versions.json records its hash. Without a key, no release.json: the page-verify extension blocks that version.
 // After uploading, every file is read back through a gateway AT ITS PATH in the manifest and its SHA-256 checked; only then is the version
 // recorded in site-versions.json.
 import fs from 'node:fs';
@@ -17,6 +20,8 @@ import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildDataItem, upload, AR_TESTNET_UPLOAD, AR_TESTNET_GATEWAY, AR_MAINNET_UPLOAD } from '../src/arweave.js';
 import { loadSigner } from './arweave-signer.mjs';
+import { payloadFor, filesOfMap, signPayload, keysFromEnv } from './release-manifest.mjs';
+import { signingBytes } from '../verify/extension/core.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), DIST = path.join(ROOT, 'dist');
 const MAINNET = process.env.ARWEAVE_MAINNET === 'yes', STAGE = process.env.STAGE || null;
@@ -45,6 +50,14 @@ inPieces('kaspa/kaspa_bg.wasm', 'wasm.json', GZIP ? 'kaspa_bg.wasm.gz' : 'kaspa_
 if (MAINNET) inPieces('kaspa/kaspa.js', 'js.json', 'kaspa.js.gz');
 const commit = (() => { try { return execSync('git rev-parse --short HEAD', { cwd: ROOT }).toString().trim(); } catch { return 'unknown'; } })();
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const releaseKeys = keysFromEnv();
+let releaseSha = null;
+if (releaseKeys.length) {
+  const text = await signPayload(payloadFor(filesOfMap(files), { version, commit }), releaseKeys);
+  files.set('release.json', Buffer.from(text));
+  releaseSha = crypto.createHash('sha256').update(signingBytes(JSON.parse(text).payload)).digest('hex');
+  console.log('release.json signed by', releaseKeys.length, 'key(s); release', releaseSha.slice(0, 16));
+}
 console.log(NET, '|', files.size, 'files,', [...files.values()].reduce((n, b) => n + b.length, 0), 'bytes | commit', commit);
 if (MAINNET) for (const [p, b] of files) if (b.length > FREE_ITEM_MAX - 2048) { console.error(p + ' is ' + b.length + ' bytes: over the free item size, nothing uploaded'); process.exit(1); }
 
@@ -96,6 +109,6 @@ if (pending.size) { console.error('not served (or not matching) yet through', RE
 console.log('every file read back through', READ_GATEWAY, 'at its path: all match');
 const listFile = path.join(ROOT, 'site-versions.json');
 const list = fs.existsSync(listFile) ? JSON.parse(fs.readFileSync(listFile, 'utf8')) : { note: 'Versions of the Kaspa browser itself stored on Arweave (tools/publish-site.mjs). Open one at <gateway>/<manifest>/.', versions: [] };
-list.versions.push({ manifest: mId, url: OPEN_GATEWAY + '/' + mId + '/', network: NET, version, commit, files: files.size, uploaded, reused, at: new Date().toISOString().slice(0, 10) });
+list.versions.push({ manifest: mId, url: OPEN_GATEWAY + '/' + mId + '/', network: NET, version, commit, files: files.size, uploaded, reused, ...(releaseSha ? { release: releaseSha } : {}), at: new Date().toISOString().slice(0, 10) });
 fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
 console.log('recorded in site-versions.json:', OPEN_GATEWAY + '/' + mId + '/');

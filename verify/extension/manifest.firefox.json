@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Kaspa Browser Page Verify",
+  "version": "0.1.0",
+  "description": "Checks every file of the Kaspa Browser's page against a release signed by its pinned key, before the page gets it. Unpublished test build. FIREFOX: copy this file over manifest.json. Not tested yet.",
+  "browser_specific_settings": { "gecko": { "id": "page-verify@kaspa-browser.invalid", "strict_min_version": "128.0" } },
+  "permissions": ["webRequest", "webRequestBlocking", "webRequestFilterResponse", "storage", "webNavigation", "tabs"],
+  "host_permissions": [
+    "https://arweave.net/*", "https://*.arweave.net/*",
+    "https://turbo-gateway.com/*", "https://*.turbo-gateway.com/*",
+    "https://ar-io.dev/*", "https://*.ar-io.dev/*",
+    "https://aqalaton.github.io/*",
+    "http://127.0.0.1/*", "http://localhost/*", "http://*.localhost/*"
+  ],
+  "background": { "scripts": ["background.js"], "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Kaspa Browser Page Verify" }
+}
