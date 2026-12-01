@@ -3,6 +3,21 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 17 (1 Dec 2026): `0cd5836` and the commit adding this entry
+
+- **One signing predicate** (`host.js` signingHold, maySign; `lanefeed.js` covered.confirmed): the exact condition every signature waits
+  for is one function. It now also needs the second node to hold, as a block of its chain, a block at which a lane proof showed the very lane
+  tip the state reflects, asked in the same check. Before, the second node was asked about the first node's block only at the next check, so a
+  private block proven at check N could be signed on until check N+1 (about ten seconds). The loader's refusal messages come from it too.
+- **No silent reader rules 1** (`readerRulesOf`): a lane record that pins no version is refused, however old. Round 16 read an old one under
+  version 1, whose `c` rule lets a feed forge lane-intrinsic senders. Nothing live changes: the canvas pins 3, Kasia has no lane.
+- **The page's markup filter in every engine** (`protocol.js` pageWriter): Trusted Types are enforced in Chromium 83+, Safari 26+ and
+  Firefox 148+ (tested in Chromium 159, WebKit 27.2 and Firefox 161), missing in older Firefox (ESR 140 included) and Safari. There the page
+  wrote its strings as they were; now they pass `pageMarkup`, called directly.
+- **The canvas keeps onThrow "halt"**: its rules (1, published, and 2, rebuilt) threw on none of 20,000 random orders, so "skip" would change
+  nothing, and the published build predates `onThrow` anyway. No rebuild.
+- `tools/old-code-check.mjs`: the three claims of `0cd5836` (49 in all).
+
 ## Round 16 (1 Dec 2026): `fcbc5ee` and the commit adding this entry
 
 - **Every stretch accounted for** (`lanefeed.js` checkStretches, `replay.js` stretches `from`/`prev`/`first`, `host.js` historyHold): a

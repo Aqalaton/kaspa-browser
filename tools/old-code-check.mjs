@@ -62,6 +62,9 @@ export const FIXES = [
   { commit: 'fcbc5ee', what: 'under reader rules 5 a coin older than the finality depth leaves the set', test: 'test/senders.test.mjs', check: /THE FIX \(coins expire, reader rules 5\)/ },
   { commit: 'fcbc5ee', what: 'a record that pins no reader rules is read under version 1 if old, refused if new', test: 'test/senders.test.mjs', check: /THE FIX \(mandatory pinning\)/ },
   { commit: 'fcbc5ee', what: 'a device away more than a day signs under the two-node reference without a reset', test: 'test/lightclient.test.mjs', check: /THE FIX \(away recovers\)/ },
+  { commit: '0cd5836', what: 'a private block the first node proves is not signed on before the second node confirms it (one signing predicate)', test: 'test/lane.test.mjs', check: /THE FIX \(signing predicate\)/ },
+  { commit: '0cd5836', what: 'a record that pins no reader rules is refused however old, never read under version 1', test: 'test/senders.test.mjs', check: /THE FIX \(no silent version 1\)/ },
+  { commit: '0cd5836', what: 'without Trusted Types the page writes through the same markup filter', test: 'test/browser.test.mjs', check: /THE FIX \(markup without Trusted Types\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
