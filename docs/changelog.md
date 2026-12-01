@@ -3,6 +3,32 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 13 (1 Dec 2026): `d1093d2`, `eac31d4`
+
+- **No signing on unproven history.** `host.js` historyHold: while a stretch no node could prove feeds an app's state, nothing is signed for
+  it, unless its record says `lane.unprovenHistory: "tolerate"` (the canvas, whose rules grant nothing by sender) or the user confirms a held
+  warning for that opening of the app (`index.html` #warn). Before, S4's "a state a clean check covers" ignored older stretches, which a feed
+  can drop or invent, with c = 1 orders signed by its own keys.
+- **Reader rules versioned** (`src/lane/readerrules.js`): the order refusals, limits and c rule are a set with a version; a record pins
+  `readerRules` (canvas: 2). Version 1 (c over the whole lane) stays selectable; an unknown version is refused before the app runs; an unpinned
+  record gets the current one, marked in the bar. S3 now holds between browsers applying the same version.
+- **Kasia off where DNS leaks** (`engine.js` boxLeaksDns): Chromium, and WebKit (not measured); the user can turn it on per app version after a
+  warning. On in Firefox. **Kastle no longer offered** at login (`extsigner.js` offeredExtensions; developer flag `kb.dev.kastle`).
+- **Refusals first**: a lane transaction no reader takes as an order (not an order, too long, an engine kind) is passed on without a signature
+  check, previous transaction or mining proof (`lanefeed.js` checkTx, `replay.js`): junk costs a reader its id (0.14 ms), not a check (7 ms).
+- **Who says a block is pruned** (`lanefeed.js` provenAt): by its DAA score against the verified tip and Kaspa's 30-hour pruning depth, or
+  either node's pruning point if older. A lying first node naming a recent block as its pruning point turned a made-up recent stretch from a
+  halt into "unproven".
+- **WebAssembly verifier measured** (`tools/sigcheck-bench.mjs`): the SDK's Schnorr verify is about 11 times faster (0.67 ms against 7.2 ms)
+  but verifies only messages it hashes itself, not a transaction's signature hash: not usable as shipped, not switched.
+- `tools/old-code-check.mjs`: seven new claims; all 25 reproduced.
+- **Paper.** New title (no "by name": the names are a fixed list); a 220-word abstract in standard terms (user, sandbox, transaction; a
+  glossary for the rest); the archive forgery is one private header, W/4, not W/2 (the parent header is checked only for its own work, so it
+  can be a real block); the archive format described in full (section 6.1); DNS leads the leak results; the page's `'unsafe-inline'` and the
+  separate-origin alternative; the sandbox-to-page message interface; replay named the central cost (sections 5, 15); W priced as about one
+  block reward; section 16.1 renamed a header-chain work check, with default-setting costs first (W/4 a block between checks; 15 W an hour
+  between checks, 9,000 W an hour through one); Daian et al. [70] for front-running; why KaspaVerse drops a throwing order and the browser halts.
+
 ## Round 12 (1 Dec 2026): paper only, no code change
 
 - **What is guaranteed, and when.** The abstract now says what holds with no assumptions (nothing beyond what Kaspa gives someone reading
