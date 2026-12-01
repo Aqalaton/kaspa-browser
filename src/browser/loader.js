@@ -328,14 +328,18 @@ const senders = new Map();
 let loggingIn = null;                 // the one login panel open (an app asking again waits for it; it never opens a second)
 // the signer window logged out or was closed: so is this page (the next order asks to log in again, with a click that can open it)
 const walletGone = () => { if (!outside || outside.isOpen()) return; outside = null; S.me = null; senders.clear(); bar(); };
+const KASTLE_WARNING = 'Kastle passes on requests that any app open here sends, as if this page sent them, so an app can make Kastle ask you to sign anything, past the checks of this page. Use it only if you will approve in Kastle nothing you did not just ask for here.';
 /** The places a key can be, other than this page: the signer window (if this build has one) and the wallet extensions found. */
 function outsideChoices() {
   const list = [];
   const sw = signerWindowWarning();
   if (signerUrl) list.push({ id: 'window', title: 'Signer window', text: 'Your key stays in a window of its own, on another site (' + new URL(signerUrl).host + '). Apps and this page never see it.' + (sw ? ' ' + sw : '') });
-  // KasWare first: Kastle also passes on wallet requests an app's frame posts to this page, and asks the person about them (extsigner.js)
-  for (const x of findExtensions(window).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension', ext: x,
-    text: 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.' + (x.kind === 'kastle' ? ' An app can make Kastle ask you too: approve in Kastle only an order you have just asked for here.' : '') });
+  // KasWare first. KASTLE IS NOT RECOMMENDED (ninth review): its content script passes on wallet requests any window posts to this page, an app's frame
+  // included, as this page's own (extsigner.js), so an app can make Kastle ask the person to sign what it likes, past this page's limits (the grant,
+  // the order checks, the secret check). Until Kastle checks who posted a message, it is offered last, marked so, and takes a second click after the
+  // warning (chooseWallet).
+  for (const x of findExtensions(window).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension' + (x.kind === 'kastle' ? ' (not recommended)' : ''), ext: x,
+    text: x.kind === 'kastle' ? KASTLE_WARNING : 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.' });
   return list;
 }
 /** Ask where the key should be. Resolves { w, address } (an outside wallet, connected), 'page', or null (closed). Each choice is a click, which the
@@ -349,6 +353,8 @@ function chooseWallet(list) {
     const done = v => { if (settled) return; settled = true; d.onclose = null; d.close(); confirming = false; resolve(v); };
     const btn = (title, text, onclick) => { const b = document.createElement('button'); b.className = 'big'; const t = document.createElement('b'); t.textContent = title; const sp = document.createElement('span'); sp.textContent = text; b.append(t, sp); b.onclick = onclick; return b; };
     box.replaceChildren(...list.map(c => btn(c.title, c.text, async () => {
+      // Kastle (outsideChoices): the warning again, and a second click to go on
+      if (c.ext && c.ext.kind === 'kastle' && !c.armed) { c.armed = true; msg.textContent = KASTLE_WARNING + ' Click Kastle again to use it anyway.'; return; }
       try {
         const w = c.id === 'window' ? (signerWin = signerWin || signerWindow({ url: signerUrl, network: 'testnet-10', onGone: walletGone })) : extensionWallet(c.ext.kind, c.ext.provider, 'testnet-10');
         msg.textContent = c.id === 'window' ? 'Log in in the signer window...' : 'Answer ' + c.ext.label + '...';

@@ -75,7 +75,10 @@ The protocol:
     script, which runs in its own world (measured in Edge 134; `tools/ext-frames.mjs`, with a mock extension built like Kastle's content script).
   - KasWare is not exposed this way. Its page script and content script talk over a BroadcastChannel with a random name, which the app's
     opaque-origin frame cannot join, even under the right name (same test).
-  - The browser lists KasWare before Kastle, and tells the person to approve in Kastle only an order they have just asked for.
+  - Such a request bypasses the browser's own limits on signing (the "don't ask again" grant, the order checks, the secret check): only Kastle's
+    approval stands between an app and a signature. So the login offers Kastle last, as "not recommended", with that warning, and uses it only
+    after a second click (ninth review, 1 Dec 2026). The relay works whenever Kastle has been connected to the browser's origin, whether or not
+    the person logged in with it here: the browser cannot stop it, only not set it up.
   - Kastle could close this by checking `event.source === window`.
 - **An app's frame does not get the extension's object.** KasWare's content script runs in all frames but without `match_about_blank`, and
   Kastle's runs in the top frame only, so neither reaches the sandboxed srcdoc frame (same test).
