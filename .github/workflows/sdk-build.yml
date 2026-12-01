@@ -1,0 +1,62 @@
+name: SDK build (outside reproduction)
+# Builds the Kaspa WASM SDK the page ships (public/kaspa/) from rusty-kaspa PR 1178's public head, ac49c50, on a GitHub Linux runner, by
+# docs/sdk-build.md, and prints the hashes next to the shipped ones. Run by hand only (Actions tab, "Run workflow"): it takes long and changes
+# nothing. A Linux build is NOT expected to match the Windows build byte for byte (see docs/sdk-build.md, "Reproducibility"): the job reports
+# whether it does, and fails only if the build itself fails.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      RK_COMMIT: ac49c500e3dea3eba286042d81423cc0552c414f
+      RUST_VERSION: 1.100.0
+      WASM_PACK_VERSION: 0.13.1
+      LLVM_VERSION: '23'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kb
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Aqalaton/rusty-kaspa
+          ref: ${{ env.RK_COMMIT }}
+          path: rk
+          persist-credentials: false
+      - name: Toolchain (pinned as in docs/sdk-build.md)
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+          curl -sSfL "https://github.com/rustwasm/wasm-pack/releases/download/v${WASM_PACK_VERSION}/wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          sudo install "wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl/wasm-pack" /usr/local/bin/
+          curl -sSfLO https://apt.llvm.org/llvm.sh && sudo bash llvm.sh "$LLVM_VERSION"
+          sudo apt-get install -y protobuf-compiler
+          rustc -Vv; cargo -V; wasm-pack -V; "clang-$LLVM_VERSION" --version; protoc --version
+      - name: Clean tree
+        working-directory: rk
+        run: |
+          test "$(git rev-parse HEAD)" = "$RK_COMMIT"
+          test -z "$(git status --porcelain)"
+      - name: Build (the command of docs/sdk-build.md, with this runner's paths remapped)
+        working-directory: rk/wasm
+        run: |
+          CH="$HOME/.cargo"; WT="$GITHUB_WORKSPACE/rk"
+          export RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" -Ctarget-cpu=mvp -Ctarget-feature=+reference-types --remap-path-prefix=$CH=/cargo --remap-path-prefix=$WT=/src"
+          export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=$CH=/cargo -ffile-prefix-map=$WT=/src"
+          export CC_wasm32_unknown_unknown="clang-$LLVM_VERSION" AR_wasm32_unknown_unknown="llvm-ar-$LLVM_VERSION"
+          export LIBCLANG_PATH="/usr/lib/llvm-$LLVM_VERSION/lib"
+          export SOURCE_DATE_EPOCH=1764080251
+          wasm-pack build --weak-refs --target web --out-name kaspa --out-dir web/kaspa --features wasm32-sdk
+          test -z "$(git -C .. status --porcelain -- . ':!web' ':!target')" || { git -C .. status --porcelain; echo 'the build changed tracked files'; }
+      - name: Hashes (built here, then shipped)
+        run: |
+          echo '--- built on this runner'; (cd rk/wasm/web/kaspa && sha256sum kaspa_bg.wasm kaspa.js package.json LICENSE kaspa.d.ts kaspa_bg.wasm.d.ts README.md)
+          echo '--- shipped in public/kaspa (built on Windows, docs/sdk-build.md)'; (cd kb/public/kaspa && sha256sum kaspa_bg.wasm kaspa.js package.json LICENSE)
+          for f in kaspa_bg.wasm kaspa.js package.json LICENSE; do
+            if cmp -s "rk/wasm/web/kaspa/$f" "kb/public/kaspa/$f"; then echo "SAME      $f"; else echo "DIFFERENT $f"; fi
+          done
+          if grep -aq "$GITHUB_WORKSPACE\|/home/runner" rk/wasm/web/kaspa/kaspa_bg.wasm; then echo 'a runner path is embedded in kaspa_bg.wasm'; else echo 'no runner path embedded'; fi

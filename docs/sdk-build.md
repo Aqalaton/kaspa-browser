@@ -67,8 +67,13 @@ does not show:
 - It does not yet show that another machine, another `CARGO_HOME` layout, or Linux gives the same bytes. The remaps should make `CARGO_HOME`
   and the checkout's path irrelevant; the registry's directory name (`index.crates.io-<hash>`, appearing as `/cargo/registry/<hash>/...`)
   depends on cargo's version, and the wasm-opt and wasm-bindgen downloads on wasm-pack's. Nobody else has reproduced it yet.
-- A next step that would let anyone check it without trusting this machine: the same command in a GitHub workflow with the toolchain pinned,
-  printing these hashes.
+- `.github/workflows/sdk-build.yml` (twenty-fifth review) runs the same command on a GitHub Ubuntu runner with the toolchain pinned as above
+  (rustc 1.100.0, wasm-pack 0.13.1, clang 23 from apt.llvm.org), its paths remapped the same way, and prints its hashes next to the shipped
+  ones. It runs only when started by hand and has not been run yet. A byte-identical result is **not expected**: rustc and LLVM are built
+  separately for each host, clang 23 from apt.llvm.org is not the Windows release binary, wasm-opt and wasm-bindgen are different downloads,
+  and the standard library's own path prefix differs by host; any of these can change code generation or embedded strings. A match would be
+  strong evidence; a mismatch says only that the hosts differ, and the next check would then be a Windows runner, or two Linux runs against
+  each other (which would make the Linux build, not this machine's, the reference anyone can repeat).
 
 ## The API change against the binary shipped before
 

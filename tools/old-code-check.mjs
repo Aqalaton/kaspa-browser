@@ -100,6 +100,8 @@ export const FIXES = [
   { commit: 'f76d320', what: 'the nodes of a shipped record serve reading only: value on two of them is refused and the bar does not call them pinned', test: 'test/browser.test.mjs', check: /THE FIX \(record nodes are for reading\)/ },
   { commit: 'f76d320', what: 'the nodes of a record admitted after their day still never count for value', test: 'test/browser.test.mjs', check: /THE FIX \(admitted record nodes are for reading too\)/ },
   { commit: 'f76d320', what: 'two pins on one host do not count as two nodes for value', test: 'test/browser.test.mjs', check: /THE FIX \(distinct hosts\)/ },
+  { commit: '85c244d', what: 'a lane.value list no longer makes the kinds it leaves out plain: only lane.plain or lane.plainKinds does', test: 'test/browser.test.mjs', check: /THE FIX \(a value list fails closed\)/ },
+  { commit: '85c244d', what: 'run by path at a gateway, the page flags a wallet an old version saved on that shared origin and offers to remove it', test: 'test/browser.test.mjs', check: /THE FIX \(old wallet on a shared origin\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

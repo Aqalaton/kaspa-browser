@@ -16,12 +16,25 @@ Every version of the browser itself can be stored on Arweave (`tools/publish-sit
 Arweave path manifest, so that version lives at one address that never changes. The versions are listed in `site-versions.json`.
 
 - **Newest on Arweave mainnet:** https://turbo-gateway.com/mKAhyvCKeXWdFan4ZfOeZK8npybDH3AoX9js212gH2E/canvas.kaspa (0cab058, 1 Dec 2026; also at
-  `https://arweave.net/<the same id>/` once arweave.net has indexed it; every version is in `site-versions.json`). Uploaded through ArDrive
-  Turbo's free tier: the SDK is gzipped into pieces under 105 KiB, and a new version uploads only the files that changed (`site-items.json`).
+  `https://arweave.net/<the same id>/`, from where it moves itself to its own subdomain; every version is in `site-versions.json`). It is older
+  than the GitHub Pages copy: it still counts a record's nodes as pinned for value (fixed in f76d320) and lacks those of 85c244d (below).
+  Uploaded through ArDrive Turbo's free tier (now used up): the SDK is gzipped into pieces under 105 KiB, and a new version uploads only the
+  files that changed (`site-items.json`).
+- **Do not use versions before 1299f63** (b536d0e/004335c, f6a9d23, 8113e68 twice, fff4124, b4ab9ac; `"unsafe"` in `site-versions.json`).
+  Opened at `arweave.net/<id>/`, the address this list gave for the four on mainnet, they run on arweave.net's own origin, which every page
+  uploaded to Arweave shares (checked 1 Dec 2026: arweave.net serves them with 200 and no redirect; turbo-gateway.com and ar-io.dev
+  redirect every id to its own subdomain, as ar-io.dev did for the two on ar.io's testnet, but any gateway that serves by path is shared, and
+  these versions do not move themselves). Those versions save the wallet in that origin's storage (encrypted with
+  your password), so any Arweave page opened at arweave.net can copy it and try passwords offline, or open the old version and read your
+  phrase or key as you type it: **full key theft**. If you ever logged in on one, treat that key as exposed: it is a testnet key, and if you
+  used its recovery phrase anywhere else, move those funds. From 1299f63 the page moves itself to its id's subdomain before anything runs and
+  saves no wallet on a shared origin; from 85c244d, in the moment it runs at the shared origin, it also says when an old version left a
+  wallet there and offers to remove it (it cannot call back a copy already taken).
 - **Apps by path:** an app opens at `<site>/canvas.kaspa`. The manifest's fallback (and GitHub Pages' `404.html`) send any path to the
   browser's page, which opens the app the path names, so one ArNS name for the browser gives every app an address, e.g.
   `https://<name>.ar.io/canvas.kaspa`. Old `#canvas` links still work.
-- The gateway serves each version from its own sub-domain, so versions are isolated from each other and from other sites.
+- turbo-gateway.com and ar.io gateways serve each version from its own subdomain, so versions are isolated from each other and from other
+  sites. arweave.net serves by path, on one origin for everything; versions from 1299f63 move themselves to their subdomain there.
 - The 11 MB Kaspa SDK is stored in pieces (`kaspa/wasm.json`); the browser joins them and checks their SHA-256 before using them.
 
 What this protects, and what it does not:
@@ -95,8 +108,10 @@ What this protects, and what it does not:
    first-come name, a trade), or that the app sends with `kb.send(order, { fresh: true })`, waits for a check at most 15 s old that found both
    nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
 
-   **Value needs nodes you chose.** Every order counts as value-bearing unless the app's record opts out: `lane.plain: true` (nothing its
-   orders do carries value) or `lane.value`, a list of the kinds that do (a payment, a trade; an empty list: none). An app may still mark one
+   **Value needs nodes you chose.** Every order counts as value-bearing unless the app's record names it plain: `lane.plain: true` (nothing its
+   orders do carries value) or `lane.plainKinds`, a list of the kinds that carry none. `lane.value` may list kinds that do, but a kind it does
+   not list is still value-bearing unless named plain (until 85c244d a `lane.value` list made every kind it left out plain, so a kind added
+   later signed on the resolver's nodes; an empty list opted out entirely). An app may still mark one
    order with `kb.send(order, { value: true })`. A value-bearing order is fresh as above and, until both nodes the tab uses are nodes you
    pinned and that are admitted (otherwise at least one is named by the public resolver, whose operator could show you a false state),
    refused with a message pointing to the pin panel (the **Nodes** button) and asking for two nodes run by different operators (the page can
@@ -104,7 +119,9 @@ What this protects, and what it does not:
    they serve reading only, and two admitted pins of your own replace them. The nodes are connected once a tab, so pins admitted later count
    after a reload, which the message says. Orders the record says carry no value still sign, with the bar's warning. The canvas record says
    `lane.plain: true`. Until 6181a9d one pin was enough; until b93ef35 two admitted pins were enough even if the tab still used a node from the
-   resolver; until b8a41d3 an order nobody marked counted as plain; until f76d320 a record's nodes counted as pinned for value.
+   resolver; until b8a41d3 an order nobody marked counted as plain; until f76d320 a record's nodes counted as pinned for value. "Different
+   hosts" means different host names: two names pointing at one machine count as two, so the check is only that you were not handed one node
+   twice.
 
    **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
    for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
@@ -265,7 +282,8 @@ snapshot is built. The name registry's draft counts a reveal only at `c` (`docs/
 4. `AR_KEY=<arweave key file> node tools/publish-app.mjs NAME` uploads it to Arweave (ar.io's free testnet), reads it back, checks the hash,
    and writes its record into `public/names.json`.
 5. Say in the record whether its orders carry value. By default every order does, and is refused until both nodes in use are nodes the
-   person pinned; `"lane": { "plain": true }` says none does (the canvas), `"lane": { "value": ["pay", "trade"] }` names the kinds that do.
+   person pinned; `"lane": { "plain": true }` says none does (the canvas), `"lane": { "plainKinds": ["paint", "say"] }` names the kinds that
+   carry none (every other kind is value-bearing; `"value": [...]` may list some of those explicitly, and wins over `plainKinds`).
 
 ## Run it yourself
 
@@ -329,6 +347,12 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   is left to warn you. So in a window whose `window.opener` is set the page nulls it and builds no wallet, login or app, saying to open it
   from an address you typed or bookmarked (`refuseOpened`, since b8a41d3). Links on other sites open it without an opener, as every current
   engine does for `target="_blank"`. The signer window, which this page opens on purpose, keeps its opener and answers only it.
+  **This stops a naive `window.open()` only** (`tools/opener-probe.mjs`, 1 Dec 2026). An opener can cut `window.opener` before sending the
+  window here: the guard then sees nothing, and Firefox still lets the opener send the running page to a lookalike later (Chromium and WebKit
+  refuse that navigation). And in every engine a page that opens a popup and then sends its own tab here leaves the popup holding that tab,
+  which it can send anywhere at any time. The fix is a `Cross-Origin-Opener-Policy` header, which GitHub Pages and Arweave gateways do not
+  let this page send. Open the browser in a fresh tab, from an address you typed or bookmarked, and never type your recovery phrase into a tab
+  another site led you to.
 - **Older reader rules are said on the bar.** A record pinning reader rules 1, 2 or 3 gets a warning on the bar (senders may be forged; readers'
   memory unbounded): S3 holds for an app's own rules only from version 4. The canvas pins 3, so its bar says so.
 - **A feed may send its blocks' own headers and lane proof** (`end` on a block, as an archive item ends). When such a feed and the nodes disagree

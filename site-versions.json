@@ -1,5 +1,5 @@
 {
- "note": "Versions of the Kaspa browser itself stored on Arweave (tools/publish-site.mjs). Open one at <gateway>/<manifest>/.",
+ "note": "Versions of the Kaspa browser itself stored on Arweave (tools/publish-site.mjs). Open one at <gateway>/<manifest>/. A version marked \"unsafe\" must not be used (README: Do not use versions before 1299f63).",
  "versions": [
   {
    "manifest": "Zj7W4wtkR6pmDzD1dhJbVPW90hPNQMGp5kAZiX5-OOo",
@@ -10,7 +10,8 @@
    "files": 13,
    "at": "2026-11-29",
    "source": "004335c",
-   "note": "built from b536d0e with the piece-loading src/chain/sdk.js of 004335c (the manifest's Commit tag says b536d0e); the code is exactly 004335c's"
+   "note": "built from b536d0e with the piece-loading src/chain/sdk.js of 004335c (the manifest's Commit tag says b536d0e); the code is exactly 004335c's",
+   "unsafe": "does not move itself off a shared origin: at any gateway serving by path it saves the wallet where any Arweave upload can read it (ar-io.dev, the address given, redirects to a subdomain, which is not shared). Do not use; fixed from 1299f63."
   },
   {
    "manifest": "pWsz0ZXO6MDUjKTTRwpZ4mmxqjF0HpYuV3t3qbX2oOA",
@@ -19,7 +20,8 @@
    "version": "0.1.0",
    "commit": "f6a9d23",
    "files": 14,
-   "at": "2026-11-29"
+   "at": "2026-11-29",
+   "unsafe": "does not move itself off a shared origin: at any gateway serving by path it saves the wallet where any Arweave upload can read it (ar-io.dev, the address given, redirects to a subdomain, which is not shared). Do not use; fixed from 1299f63."
   },
   {
    "manifest": "pDXp2KA_fdXmx7Pq6FRAR1Wi-K-CcUrbESlbcEuDI_o",
@@ -32,7 +34,8 @@
    "reused": 1,
    "at": "2026-11-29",
    "source": "64bad54",
-   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)"
+   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)",
+   "unsafe": "runs on the gateway's shared origin: opened at arweave.net/<id>/ (200, no redirect, checked 1 Dec 2026) it saves the wallet in arweave.net's storage, which any Arweave upload opened there can read (and it can script this page as the phrase is typed): full key theft. Do not use; treat a key used here as exposed. Fixed from 1299f63."
   },
   {
    "manifest": "2Tlah3U569bjmwW7ZAQcj_GRuZXH0cT-O7CoUYUF6DA",
@@ -45,7 +48,8 @@
    "reused": 58,
    "at": "2026-11-29",
    "source": "64bad54",
-   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)"
+   "note": "built from the code committed as 64bad54 (the manifest's Commit tag says 8113e68, the commit before it)",
+   "unsafe": "runs on the gateway's shared origin: opened at arweave.net/<id>/ (200, no redirect, checked 1 Dec 2026) it saves the wallet in arweave.net's storage, which any Arweave upload opened there can read (and it can script this page as the phrase is typed): full key theft. Do not use; treat a key used here as exposed. Fixed from 1299f63."
   },
   {
    "manifest": "3xex8eKugK3FkFjcq0ZYyDtLV8lT0_5RNrFiK2xgKEM",
@@ -56,7 +60,8 @@
    "files": 60,
    "uploaded": 2,
    "reused": 58,
-   "at": "2026-11-29"
+   "at": "2026-11-29",
+   "unsafe": "runs on the gateway's shared origin: opened at arweave.net/<id>/ (200, no redirect, checked 1 Dec 2026) it saves the wallet in arweave.net's storage, which any Arweave upload opened there can read (and it can script this page as the phrase is typed): full key theft. Do not use; treat a key used here as exposed. Fixed from 1299f63."
   },
   {
    "manifest": "V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w",
@@ -67,7 +72,8 @@
    "files": 60,
    "uploaded": 2,
    "reused": 58,
-   "at": "2026-11-29"
+   "at": "2026-11-29",
+   "unsafe": "runs on the gateway's shared origin: opened at arweave.net/<id>/ (200, no redirect, checked 1 Dec 2026) it saves the wallet in arweave.net's storage, which any Arweave upload opened there can read (and it can script this page as the phrase is typed): full key theft. Do not use; treat a key used here as exposed. Fixed from 1299f63."
   },
   {
    "manifest": "AbGfTdFQ0w1T74rdkWRDMXb3JH8-C7OYR-CzThRJLDs",

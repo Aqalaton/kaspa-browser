@@ -3,6 +3,36 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 25 (1 Dec 2026): `85c244d` and the commit adding this entry
+
+A code-checked final review ("close, not ready") with one blocking disclosure.
+- **Old Arweave copies share one origin with every Arweave upload** (disclosure; `site-versions.json`, README). Checked 1 Dec 2026: the
+  four mainnet copies before 1299f63 (8113e68 twice, fff4124, b4ab9ac) are served by arweave.net at `arweave.net/<id>/` with 200 and no
+  redirect, so they run on arweave.net's origin; turbo-gateway.com and ar-io.dev redirect every id to its own subdomain. Their code has
+  neither the move to a sandbox subdomain nor the refusal to save on a shared origin (both from 1299f63), and saves the wallet in that
+  origin's storage: any Arweave page opened at arweave.net can copy it and try passwords offline, or open the old copy and read the phrase
+  as it is typed, which is full key theft. All six versions before 1299f63 (the two on ar.io's testnet too: their code does not protect
+  itself) are marked `"unsafe"`; README says not to use them and to treat a key used on one as exposed.
+- **An old wallet on a shared origin is flagged** (`login.js` oldSharedVault, `loader.js`): the only moment newer code is on that origin is
+  when it is opened by path, before it moves. There it now looks for a wallet an old version saved, says the key is exposed, and offers to
+  remove the copy so later pages cannot take it. A copy already taken cannot be called back.
+- **A value list fails closed** (`host.js` isValueOrder): `lane.value: ["pay"]` made every other kind plain, so a kind added later signed on
+  the resolver's nodes. Now a kind is plain only if the record names it so (`lane.plain: true`, or `lane.plainKinds`); `lane.value` can only
+  add. No shipped record used a value list (the canvas says `lane.plain: true`).
+- **The opener guard stops a naive `window.open()` only** (`tools/opener-probe.mjs`, Chromium, WebKit, Firefox 161): an opener can cut
+  `window.opener` before sending the window here (the guard sees nothing; Firefox then still lets the opener navigate the running page, Chromium
+  and WebKit refuse), and in every engine a popup opened before its opener's tab went to the browser can send that tab anywhere. No sound
+  check exists in the page (referrer, `window.name` and history length are the attacker's to set); the fix is a COOP header, which neither host
+  lets the page send. `frameguard.js` and README say so.
+- **SDK build outside this machine** (`.github/workflows/sdk-build.yml`, run by hand only, not run yet): builds ac49c50 on Ubuntu with the
+  pinned toolchain and prints its hashes next to the shipped ones; `docs/sdk-build.md` says a byte-identical result is not expected across
+  hosts.
+- Paper: the abstract leads with "in practice, run or trust your own node"; the summary box replaced by a one-page plain threat model; the
+  version table cut to status by version, the commit-by-commit list moved to an appendix; the attack table split into safety and liveness;
+  old copies called full key theft; one route for the coin-set cost; the opener claim narrowed; the watchdog not armed for the deployed
+  canvas; "different hosts" means different names; wall-clock and DAA checks stop only headers mined long ahead.
+- Tests: two new "fails on the old code" claims (86 in all, `tools/old-code-check.mjs`).
+
 ## Round 24 (1 Dec 2026): `f76d320`, `1837490` and the commit adding this entry
 
 A code-checked final review ("close to ready") with two blocking items.
