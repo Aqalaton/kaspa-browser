@@ -173,6 +173,17 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   const un = LC.createLightClient({ kaspa: k, source: empty, anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt });
   await un.start();
   ok(un.state === 'unavailable', 'a node that does not answer leaves the light client "unavailable" (the lane falls back to the two-node reference, bounded by the floor, and says so)');
+  // (e) NINTH REVIEW: a dishonest first node that stays silent must not switch the light client off. (1) The second node is asked: with it the client
+  //     verifies (before 1 Dec 2026 it stayed "unavailable"). (2) While the client could verify but is not verified, the page signs nothing.
+  const { chainHoldsSigning } = await import('../src/browser/host.js');
+  const viaTwo = LC.createLightClient({ kaspa: k, source: empty, fallback: () => fixtureSource(d), anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt });
+  await viaTwo.start();
+  ok(viaTwo.ready && viaTwo.status().via === 'second node', 'THE FIX (fails on the old code): a silent first node, an honest second one: the light client verifies through the second node (' + viaTwo.state + ', ' + (viaTwo.status().why || viaTwo.status().via) + ')');
+  ok(un.required && /cannot verify the chain right now/.test(chainHoldsSigning(un) || ''), 'THE FIX: with no node answering, a light client that could verify (its anchor is recent) holds signing: "' + chainHoldsSigning(un) + '"');
+  ok(chainHoldsSigning(viaTwo) === null && chainHoldsSigning(null) === null, '...a verified light client, or none, holds nothing');
+  const stale = LC.createLightClient({ kaspa: k, source: empty, anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt + 3 * 86400000 });
+  await stale.start();
+  ok(stale.state === 'unavailable' && !stale.required && chainHoldsSigning(stale) === null, '...but an anchor older than nodes keep (three days) cannot be verified from by anyone: section 6.4\'s reference judges signing, as before');
 }
 
 // ---- the lane check with a light client: a proof at a block off the verified chain is a lie; the difficulty is the verified one

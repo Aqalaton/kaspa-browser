@@ -69,7 +69,8 @@ const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
-const notSignable = h => (h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : NOT_COVERED);   // lanefeed.js STALL_MS
+const notSignable = h => (h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
+  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : NOT_COVERED);   // lanefeed.js STALL_MS
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
@@ -181,7 +182,8 @@ window.addEventListener('message', async e => {
         // live following of every chain block costs about 60-110 MB an hour: only when the person turned it on (browser storage kb.lc.follow = 1);
         // otherwise the light client re-verifies from its newest verified block every 10 minutes (about 12 MB an hour)
         const followLive = (() => { try { return !!store && store.getItem('kb.lc.follow') === '1'; } catch { return false; } })();
-        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), network: rec.network, storage: store, follow: followLive, log: t => console.info(t),
+        // the second node too: a first node that stays silent cannot switch the light client off (lightclient.js THE SECOND NODE)
+        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), fallback: () => (witness ? rpcSource(witness) : null), network: rec.network, storage: store, follow: followLive, log: t => console.info(t),
           anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
         lightClient.begin();
       }

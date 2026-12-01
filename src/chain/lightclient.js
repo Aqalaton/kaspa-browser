@@ -462,6 +462,13 @@ export function saveAnchor(storage, network, a) {
  *                 verified, and is 'verified' again once a check passes.
  * onChain(hash, daa?): 'yes' (a verified chain block), 'no' (its DAA score is inside a densely verified range and it is not on it), 'unknown'.
  *
+ * THE SECOND NODE (ninth review, 1 Dec 2026). A first node that stays silent made the client 'unavailable', and the page fell back to the weaker two-node
+ * reference: so a dishonest first node could switch the light client off by not answering. `fallback()` gives another block source (the page's second
+ * node): when every anchor is unavailable through `source`, the same check is made through it, and the client follows the node that verified. A broken
+ * rule from either node is 'refused' as before. `required`: the light client CAN verify the chain here (it has on this page, or an anchor is younger than
+ * ANCHOR_REACH_MS, so honest nodes still keep its blocks); the page then holds signing while it is not verified (src/browser/host.js chainHoldsSigning).
+ * `retry()`: try again now (not at the back-off's next step), for a request to sign that waits.
+ *
  * WHAT IS PLACED. Every chain block of every dense stretch this page verified (each pass's last minute, and every followed block), as long as the
  * next pass's work proof starts from inside it: the stretch up to that pass's anchor stays placed for HISTORY_MS (its blocks newer than the anchor
  * are let go: they were the newest when verified, and the newest may still have been reorganised). Between two passes (about 9 of every 10 minutes
@@ -473,11 +480,13 @@ export const REVERIFY_MS = 600000;
 export const RETRY_MS = 30000;               // the first retry after a check that could not be made; it doubles up to reverifyMs
 export const RECHECK_DEPTH_MS = 20000;       // a re-check's work proof starts from the last pass's chain block this far below its tip (then 60 s below)
 export const HISTORY_MS = 24 * 3600 * 1000;  // earlier passes' verified chain blocks are kept (placed) this long
-export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, retryMs = RETRY_MS,
+export const ANCHOR_REACH_MS = 24 * 3600 * 1000;   // an anchor younger than this can be verified from (nodes keep about thirty hours of headers)
+export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, retryMs = RETRY_MS, fallback = () => null,
   timers = { set: (f, ms) => setTimeout(f, ms), clear: t => clearTimeout(t) }, onRefuse = () => {}, log = () => {} }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
   const st = { state: 'starting', why: null, anchorFrom: null, proof: null, stretch: null, tip: null, target: null, followed: 0, headers: 0, ms: 0, passes: 0, placed: 0, retries: 0, nextCheckMs: null };
   let run = null, held = null, timer = null, busy = false, latest = null, stopped = false, failures = 0;   // latest: the newest verified anchor { hash, header, from }
+  let active = source, verifiedOnce = false;                           // active: the node whose chain was verified (`source`, or `fallback()`'s)
   // earlier passes, still placed: { hashes (hash -> DAA score), lo, hi (the DAA range every chain block of which is in hashes), ts (of hi) }
   const passes = [];
   const stopAs = (state, why) => {
@@ -519,12 +528,13 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
       } else list = [...anchors].filter(Boolean).map(a => ({ ...a, n: norm(a.header, a.hash) })).sort((a, b) => b.n.ts - a.n.ts);
     } catch (e) { return stopAs('unavailable', 'an anchor could not be read: ' + errText(e)); }
     if (!list.length) return stopAs('unavailable', 'no anchor to start from');
-    let got = null, from = null;
-    for (const a of list) {
+    let got = null, from = null, via = null;
+    const tryWith = async (src, who) => { for (const a of list) {
       const pw = checkPow(kaspa, a.n, L);
       if (!pw.ok) { unavailable.push(a.from + ': ' + pw.why); continue; }   // a broken anchor is ours to fix, not the node's lie
       a.n.level = pw.level;
       try {
+        const source = src;
         const tipHash = lc(await source.sink());
         const tp = Date.now();
         const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network });
@@ -537,13 +547,20 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
         st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK) };
         st.stretch = { blocks: s.blocks, headers: s.headers };
         st.anchorTarget = a.n.target;
+        via = { src, who };
         break;
-      } catch (e) { (e && e.rule ? refused : unavailable).push(a.from + ': ' + errText(e)); }
+      } catch (e) { (e && e.rule ? refused : unavailable).push((who ? who + ', ' : '') + a.from + ': ' + errText(e)); }
+    } };
+    await tryWith(active, active === source ? '' : 'second node');
+    // nothing verified and no rule broken: the other node, so that one node's silence cannot switch the light client off (THE SECOND NODE, above)
+    if (!got && !refused.length) {
+      let other = null; try { other = active === source ? fallback() : source; } catch { other = null; }
+      if (other && other !== active) await tryWith(other, other === source ? 'first node' : 'second node');
     }
     const say = l => [...new Set(l)].join('; ');                       // the two re-check anchors share a name (and often a reason)
     if (!got) return refused.length ? stopAs('refused', say(refused)) : stopAs('unavailable', say(unavailable) || 'no anchor verified');
     if (prev && latest) keepPass(prev, from.n);                       // the work proof linked the last pass to this one: its blocks stay placed
-    run = got; held = null;
+    run = got; held = null; active = via.src; verifiedOnce = true; st.via = via.src === source ? 'first node' : 'second node';
     setTip();
     st.state = 'verified'; st.why = null; st.ms = Date.now() - t0;
     save();
@@ -560,6 +577,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
   async function follow() {
     if (busy || !run) return; busy = true;
     try {
+      const source = active;
       const r = await source.chainFrom(run.last.hash);
       if (r.removed.length) {
         // the chain left the verified tip: the first added block's selected parent must be a kept block
@@ -619,6 +637,11 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
   return {
     status: () => ({ ...st }), start, follow, onChain,
     get ready() { return st.state === 'verified'; },
+    get required() {
+      if (verifiedOnce) return true;
+      try { return [...anchors].filter(Boolean).some(a => nowFn() - norm(a.header, a.hash).ts < ANCHOR_REACH_MS); } catch { return false; }
+    },
+    retry() { if (stopped || busy || st.state === 'refused' || st.state === 'verified') return; timers.clear(timer); timer = null; tick(); },
     get state() { return st.state; },
     get target() { return st.state === 'verified' ? st.target : null; },
     get run() { return run; },

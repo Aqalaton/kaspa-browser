@@ -100,6 +100,19 @@ export function markUnproven(ev, stretches, states) {
 }
 
 /**
+ * LIGHT CLIENT HOLDS SIGNING (ninth review, 1 Dec 2026). While the light client (src/chain/lightclient.js) could verify the chain here (`required`: it has
+ * on this page, or its anchor is recent enough that honest nodes keep its blocks) but is not verified now, nothing is signed: the app is still read and
+ * shown, judged by the two-node reference, but a node that stays silent must not bring that weaker reference back for what the page signs. Returns why
+ * signing waits, or null. (Before, an unavailable light client left the two-node reference to judge signing too.)
+ */
+export function chainHoldsSigning(lightClient) {
+  if (!lightClient || lightClient.ready) return null;
+  if (lightClient.state === 'refused') return "the light client refused the node's chain";
+  if (!lightClient.required) return null;                              // an anchor older than nodes keep: section 6.4's reference, as before
+  return lightClient.state === 'starting' ? 'the light client is still verifying the chain' : 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
+}
+
+/**
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
@@ -220,9 +233,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // three in a row (about 30 s: a block can be seconds from reaching a node), so an app could run on added orders that long. Nothing is signed for
   // it meanwhile: only when the latest check proved the very lane entry the app's state reflects (or proved the lane quiet), with no suspicion
   // pending (src/chain/lanefeed.js createLaneCheck stats.covered).
-  const signable = () => !stats.lie && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
+  // ... and while the light client could verify the chain but has not now, signing waits for it (chainHoldsSigning, above)
+  const signable = () => !stats.lie && !chainHoldsSigning(lightClient) && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
   async function waitSignable(ms = 30000) {
     const end = Date.now() + ms;
+    if (chainHoldsSigning(lightClient) && typeof lightClient.retry === 'function') lightClient.retry();   // try now (through either node), not at the back-off's next step
     while (!stats.lie && !signable() && Date.now() < end) {
       const r = lc.stats.rounds;
       lc.check().catch(() => {});                                      // one now (none if one is running), rather than waiting for the timer
@@ -231,7 +246,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     }
     return signable();
   }
-  return { stats, resend: sendAll, waitSignable, get signable() { return signable(); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+  return { stats, resend: sendAll, waitSignable, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }
