@@ -107,8 +107,8 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     'one node alone: an easy tip cannot set a reference easier than the floor; a harder one is taken as it is');
   ok(referenceTarget({ node: 9000n, witness: 8000n, floor: 4000n }) === 4000n && referenceTarget({ witness: 8000n, floor: 4000n }) === 4000n,
     'two nodes (both from one public list, perhaps both the attacker\'s) showing easy tips cannot set a reference easier than the floor either');
-  ok(referenceTarget({ node: 2000n, witness: 3000n, floor: 4000n }) === 2000n && referenceTarget({ node: 3000n, witness: 2500n, floor: 4000n }) === 2500n && referenceTarget({ node: 9000n, witness: 8000n }) === 8000n,
-    '...the harder of both tips is taken when it is harder than the floor (and without a floor, as before)');
+  ok(referenceTarget({ node: 2000n, witness: 3000n, floor: 4000n }) === 3000n && referenceTarget({ node: 3000n, witness: 2500n, floor: 4000n }) === 3000n && referenceTarget({ node: 9000n, witness: 8000n }) === 9000n,
+    '...of two tips that count, the EASIER is taken (one node can no longer raise the reference), never easier than the floor');
   ok(referenceTarget({ floor: 4000n }) === null, 'no tip known: no reference yet (nothing is judged)');
 
   // weak subjectivity: the newest basis this page verified replaces the shipped header once newer (reference.js nextBasis, loadBasis, saveBasis)
@@ -125,7 +125,13 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     ok(/too old/.test(throws(() => checkReference(k, ref, 'testnet-10', when + 200 * DAY, { target: T, at: when + 100 * DAY }))), 'a basis more than 60 days old is refused too');
     // the basis follows difficulty up at once, down slowly
     const b0 = { target: 1_000_000n, at: 0 };
-    ok(nextBasis(b0, 400_000n, DAY).target === 400_000n, 'a harder tip becomes the basis at once');
+    ok(nextBasis(b0, 600_000n, DAY).target === 600_000n && nextBasis(b0, 400_000n, DAY).target === 500_000n && nextBasis(b0, 1n, 0).target === 1_000_000n,
+      'a harder tip becomes the basis, but no more than twice as hard per day of the basis\'s age (nothing at once)');
+    // two colluding nodes showing tips 1000 times too hard at every minute's refresh: a day of that hardens the basis less than three times (a lockout
+    // needs 64: the floor is 16 times the basis, and a header 4 times easier than that is refused)
+    let rb = b0;
+    for (let m = 1; m <= 1440; m++) rb = nextBasis(rb, rb.target / 1000n, m * 60000);
+    ok(rb.target > 1_000_000n / 3n, 'nodes showing tips 1000 times too hard every minute for a day harden the basis under three times (' + rb.target + '), so a lockout takes days of visits');
     ok(nextBasis(b0, 50_000_000n, 30 * DAY).target === 2_000_000n && nextBasis(b0, 50_000_000n, 0).target === 1_000_000n && nextBasis(b0, 1_500_000n, 30 * DAY).target === 1_500_000n,
       'an easier tip loosens the basis by at most its age (double after 30 days, nothing at once)');
     let b = b0;
@@ -147,9 +153,9 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   }
   const { checkReferenceOf } = await import('../src/chain/lanefeed.js');
   ok(checkReferenceOf({ witness: 16000n, floor: 4000n }) === 4000n && checkReferenceOf({ witness: 16000n }) === 16000n
-    && checkReferenceOf({ witness: 1000n, node: 3000n, floor: 4000n }) === 1000n && checkReferenceOf({ node: 9000n, floor: 4000n }) === 4000n
+    && checkReferenceOf({ witness: 1000n, node: 3000n, floor: 4000n }) === 3000n && checkReferenceOf({ node: 9000n, floor: 4000n }) === 4000n
     && checkReferenceOf({ floor: 4000n }) === 4000n && checkReferenceOf({}) === null,
-    'the lane check uses the same reference as mining blocks (the harder of the two latest verified tips, never easier than the floor; the floor alone before any tip)');
+    'the lane check uses the same reference as mining blocks (the easier of the tips that count, never easier than the floor; the floor alone before any tip)');
 
   // the lane check refuses a node's header that is far easier than the floor, before any proof of its own; with a generous floor it does not
   const Z = '00'.repeat(32);
@@ -168,6 +174,49 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   const hard = await run(c.floor), generous = await run(tip.target), none = await run(null);
   ok(/far easier than the chain/.test(hard), 'single-node mode: a tip mined at an easy target of its own is refused against the build\'s floor at the first check');
   ok(!/far easier/.test(generous) && !/far easier/.test(none), '...while a floor that allows it (or none: before this change) lets it on to the proof check');
+
+  // ---- the reference-raising attack (30 Nov 2026, outside review): one dishonest node mines ONE header at an inflated (harder) target on the real
+  // tip and shows it as its tip. Its work checks; counted, it made the honest chain look more than 4 times too easy (a halt), and stored as the basis
+  // it locked the page out. A tip now counts only once the other node knows it (reference.js crossKnown, tipsReference; lanefeed.js createLaneCheck).
+  {
+    const { crossKnown, tipsReference } = await import('../src/chain/reference.js');
+    const P = mineHdr(Z), T1 = mineHdr(P.hash, 0x207fffff, 5000n), T2 = mineHdr(P.hash, 0x207fffff, 5010n), T3 = mineHdr(P.hash, 0x207fffff, 5020n);
+    const X = mineHdr(P.hash, 0x2000ffff, 5005n);                     // 128 times harder than the chain's target: the inflated header
+    ok(X.target * 100n < T1.target, 'the attack header meets a target over 100 times harder than the chain\'s (' + (T1.target / X.target) + 'x)');
+    const fakeNode = (known, sinks) => {
+      const by = new Map(known.map(h => [h.hash, h]));
+      return { known: by, sinks, getSink: async () => ({ sink: (sinks.length > 1 ? sinks.shift() : sinks[0]).hash }), getBlockDagInfo: async () => ({ virtualDaaScore: '5020' }),
+        getSeqCommitLaneProof: async () => ({ junk: true }),
+        getBlock: async ({ hash }) => { const h = by.get(hash); if (!h) throw new Error('cannot find header'); return { block: { header: h.header, verboseData: { selectedParentHash: P.hash, isChainBlock: true } } }; } };
+    };
+    ok(crossKnown({ node: { hash: 'x', target: 5n }, witness: { hash: 'y', target: 9n }, nodeKnown: false, witnessKnown: true, paired: true }).node === null
+      && crossKnown({ node: { hash: 'x', target: 5n }, paired: false }).node === 5n && crossKnown({ node: { hash: 'x', target: 5n }, paired: false }).cross === false,
+      'crossKnown: paired, a tip the other node does not know does not count; alone, the node\'s tip counts but nothing may be stored from it');
+    // the mining-block reference (host.js): the dishonest node shows X, the honest witness shows T1 and has never seen X
+    const A = fakeNode([P, T1, T2, T3, X], [X]), W = fakeNode([P, T1, T2, T3], [T1]);
+    const r1 = await tipsReference({ kaspa: k, rpc: A, witness: W, floor: null, settleMs: 0 });
+    ok(r1.node === null && r1.witness === T1.target && r1.reference === T1.target && r1.cross,
+      'one node showing an inflated header: it does not count (the honest node never saw it); the reference is the honest tip, and only that may be stored');
+    const alone = await tipsReference({ kaspa: k, rpc: fakeNode([P, T1, X], [X]), witness: null, floor: null, settleMs: 0 });
+    ok(alone.reference === X.target && !alone.cross, 'control: with no second node the inflated tip is taken (as before for every page), but never stored as the basis');
+    const r2 = await tipsReference({ kaspa: k, rpc: fakeNode([P, T1, T2], [T2]), witness: fakeNode([P, T1, T2], [T1]), floor: null, settleMs: 0 });
+    ok(r2.node === T2.target && r2.witness === T1.target && r2.cross, 'two honest nodes at slightly different tips: both count (each knows the other\'s)');
+    const late = fakeNode([P, T1], [T1]);                           // the witness learns the node's newest tip a moment later
+    const r3 = await tipsReference({ kaspa: k, rpc: fakeNode([P, T1, T2], [T2]), witness: late, floor: null, settleMs: 0, sleep: async () => { late.known.set(T2.hash, T2); } });
+    ok(r3.node === T2.target, '...a tip that had not yet reached the other node is asked about once more and then counts');
+    const wrongTarget = fakeNode([P, T1, { ...X, hash: T2.hash }], [T1]);   // a node that "knows" the hash only under another header
+    const r4 = await tipsReference({ kaspa: k, rpc: fakeNode([P, T1, T2], [T2]), witness: wrongTarget, floor: null, settleMs: 0 });
+    ok(r4.node === null, '...but only with a header that hashes to it and has the same target');
+    // the lane check (lanefeed.js): the dishonest first node shows X once, then the real chain
+    const lies = [], liesAlone = [];
+    const node2 = fakeNode([P, T1, T2, T3, X], [X, T2, T3]), wit2 = fakeNode([P, T1, T2, T3], [T1, T2, T3]);
+    const lcA = createLaneCheck({ kaspa: k, rpc: node2, witness: wit2, laneKey, current: () => null, latest: () => null, floor: null, onLie: w => lies.push(w), verifyProof: () => ({ active: false }) });
+    await lcA.check(); await lcA.check(); await lcA.check();
+    ok(!lies.length && lcA.stats.witness.checked >= 1, 'lane check with an honest second node: the inflated header raises nothing, and the real chain after it is not refused as too easy');
+    const lcB = createLaneCheck({ kaspa: k, rpc: fakeNode([P, T1, T2, T3, X], [X, T2, T3]), laneKey, current: () => null, latest: () => null, floor: null, onLie: w => liesAlone.push(w), verifyProof: () => ({ active: false }) });
+    await lcB.check(); await lcB.check();
+    ok(liesAlone.length === 1 && /far easier/.test(liesAlone[0]), 'control: the same node with no second one halts the app (the old rule everywhere; one node alone can stop an app anyway)');
+  }
 
   // signing waits for a clean check covering what the app shows (lanefeed.js stats.covered, host.js waitSignable). The proof itself is stubbed
   // (verifyProof): what is tested is what the check does with its answer.
