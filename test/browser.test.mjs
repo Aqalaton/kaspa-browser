@@ -414,8 +414,12 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const store = v => { const m = new Map([[NODES_KEY('testnet-10'), v], ['kb.nodes.seen.testnet-10', agreedLongAgo((() => { try { return JSON.parse(v); } catch { return []; } })())]]); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
   const rec = { network: 'testnet-10', nodes: ['wss://node.example.org/kaspa/testnet-10/wrpc/borsh', 'ws://node.example.org', 'https://x.org', 'wss://a b'] };
   const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])), 2 * 86400000, { shipped: true });
-  ok(l.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443,ws://localhost:17210',
-    "pinned nodes: the record's (one shipped in the page), then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
+  const l1 = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://otherhost:1'])), 2 * 86400000, { shipped: true });
+  ok(l1.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443',
+    "pinned nodes: the record's (one shipped in the page), then the person's, wss:// only (plain ws:// only to the person's own machine)");
+  // (twenty-fourth review: with two or more admitted pins of the person's own, those replace the record's nodes)
+  ok(l.join() === 'wss://mine.example:443,ws://localhost:17210,wss://node.example.org/kaspa/testnet-10/wrpc/borsh',
+    "...with two or more of the person's own admitted, theirs only, no repeats");
   ok(pinnedNodes({ network: 'testnet-10' }, store('not json')).length === 0 && pinnedNodes({ network: 'testnet-10' }, null).length === 0, 'none pinned, or unreadable: the resolver');
   // NOT INDEPENDENT (tenth review): the bar says where the two nodes came from; with fewer than two pinned, the resolver named at least one
   const { nodeSourceNote } = await import('../src/browser/host.js');
@@ -773,7 +777,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     && !!H.valueRefusal({ value: true, pins: pinsLater, nodes: [A, A + '/'] }) && H.valueRefusal({ value: false, pins: null, nodes: [A, RES] }) === null,
     '...after a reload both nodes are the admitted pins and value signs; one node twice (the same address) does not count as two; a plain transaction signs either way');
   const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
-  ok((loaderSrc.match(/valueRefusal\(\{ value, pins: pinsOf\(rec\), nodes: nodesInUse\(\) \}\)/g) || []).length === 2 && /const nodesInUse = \(\) => \[rpc \? rpc\.url : null, witness \? witness\.url : null\]/.test(loaderSrc),
+  ok((loaderSrc.match(/valueRefusal\(\{ value, pins: valuePinsOf\(rec\), nodes: nodesInUse\(\), record: rec\.nodes \}\)/g) || []).length === 2 && /const nodesInUse = \(\) => \[rpc \? rpc\.url : null, witness \? witness\.url : null\]/.test(loaderSrc),
     '...and the loader passes the two nodes in use, when asked and again right before signing');
 
   // A PIN'S AGREEMENT IS NOT ITS OWN WORD. pinVerdict: a header alone, without verboseData saying it is a chain block, is not a "yes"
@@ -872,6 +876,49 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const msg = H.valueRefusal({ value: true, pins: null }) || '';
   ok(/run by different operators/.test(msg) && /different addresses/.test(msg) && /record does not say/.test(msg),
     '...and the refusal asks for two nodes run by different operators, saying the page can only check they are different addresses: "' + msg.slice(0, 90) + '..."');
+}
+
+// ---- TWENTY-FOURTH REVIEW (1 Dec 2026). Falls back to what the old code did, so it FAILS there.
+{
+  const H = await import('../src/browser/host.js');
+  const fs = await import('node:fs');
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 1, 12);
+  const R1 = 'wss://n1.one-operator.example/kaspa/testnet-10/wrpc/borsh', R2 = 'wss://n2.one-operator.example/kaspa/testnet-10/wrpc/borsh';
+  const A = 'wss://mine.example/kaspa/testnet-10/wrpc/borsh', B = 'wss://friend.example/kaspa/testnet-10/wrpc/borsh', RES = 'wss://resolver-picked.example/kaspa/testnet-10/wrpc/borsh';
+  const mem = () => { const m = new Map(); return { m, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
+  const kaspa = { Encoding: { Borsh: 0 }, Resolver: class {}, RpcClient: class { constructor(o) { this.url = o.url || RES; } async connect() {} async getServerInfo() { return { isSynced: true }; } async disconnect() {} } };
+  // the old loader gave the value gate every pinned node, the record's included (pinsOf); the new one gives it the person's own admitted pins
+  const gatePins = (st, rec, shipped) => (H.valuePins ? H.valuePins(st, rec, T0) : H.pinnedNodes(rec, st, T0, { shipped }));
+  // RECORD NODES ARE FOR READING. A record that ships in the page names two nodes of one operator; the person pinned nothing.
+  const st = mem(), rec = { network: 'testnet-10', nodes: [R1, R2] };
+  const read = H.pinnedNodes(rec, st, T0, { shipped: true });
+  const rpc = await H.connectNode(kaspa, 'testnet-10', { urls: read }), witness = await H.connectWitness(kaspa, 'testnet-10', rpc.url, read);
+  const refusal = H.valueRefusal({ value: true, pins: gatePins(st, rec, true), nodes: [rpc.url, witness.url], record: rec.nodes });
+  const note = H.nodeSourceNote(read, H.valuePins ? H.valuePins(st, rec, T0) : []);
+  ok(read.join() === R1 + ',' + R2 && [rpc.url, witness.url].sort().join() === [R1, R2].sort().join() && !!refusal && /record/.test(refusal) && !/both nodes pinned/.test(note) && /record/.test(note) && /value needs two nodes you pinned/.test(note),
+    'THE FIX (record nodes are for reading): a shipped record naming two nodes of one operator has them used at once for reading, but a value-bearing transaction on them is refused ("' + String(refusal).slice(0, 80) + '...") and the bar says "' + note + '" (before: value signed with no action by the person, and the bar read "both nodes pinned")');
+  // a record from elsewhere whose nodes passed the day and the agreement check: still reading only
+  const st2 = mem(), rec2 = { network: 'testnet-10', nodes: [R1, R2] };
+  st2.setItem('kb.nodes.rec.seen.testnet-10', JSON.stringify({ [R1]: { at: T0 - 2 * DAY, agreed: true }, [R2]: { at: T0 - 2 * DAY, agreed: true } }));
+  const read2 = H.pinnedNodes(rec2, st2, T0);
+  ok(read2.length === 2 && !!H.valueRefusal({ value: true, pins: gatePins(st2, rec2, false), nodes: [R1, R2], record: rec2.nodes }),
+    'THE FIX (admitted record nodes are for reading too): a record\'s nodes admitted after their day still never count for value');
+  // YOUR PINS: two admitted pins of the person's own replace the record's nodes, so the tab's two nodes are theirs and value signs
+  const st3 = mem();
+  st3.setItem('kb.nodes.testnet-10', JSON.stringify([A, B]));
+  st3.setItem('kb.nodes.seen.testnet-10', JSON.stringify({ [A]: { at: T0 - 2 * DAY, agreed: true }, [B]: { at: T0 - 2 * DAY, agreed: true } }));
+  const read3 = H.pinnedNodes(rec, st3, T0, { shipped: true });
+  const rpc3 = await H.connectNode(kaspa, 'testnet-10', { urls: read3 }), wit3 = await H.connectWitness(kaspa, 'testnet-10', rpc3.url, read3);
+  const own3 = H.valuePins ? H.valuePins(st3, rec, T0) : read3;
+  ok(read3.join() === A + ',' + B && H.valueRefusal({ value: true, pins: own3, nodes: [rpc3.url, wit3.url], record: rec.nodes }) === null && H.nodeSourceNote(read3, own3) === 'both nodes are ones you pinned',
+    '...with two admitted pins of the person\'s own, those are the nodes in use (the record\'s step aside) and value signs; the bar says both nodes are ones you pinned');
+  // DISTINCT: two admitted pins on one host (two ports, or two paths) are one machine
+  const C1 = 'wss://one-box.example:17210', C2 = 'wss://one-box.example:17211/other';
+  ok(!!H.valueRefusal({ value: true, pins: [C1, C2], nodes: [C1, C2] }) && /one host/.test(H.valueRefusal({ value: true, pins: [C1, C2], nodes: [C1, C2] }) || ''),
+    'THE FIX (distinct hosts): two of the person\'s pins on one host (different ports or paths) do not count as two nodes for value (before: different addresses were enough)');
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  ok(/const valuePinsOf = rec => valuePins\(localStore\(\), rec, Date\.now\(\)\)/.test(loaderSrc) && (loaderSrc.match(/nodeSourceNote\(pinsOf\(rec\), valuePinsOf\(rec\)\)/g) || []).length === 2 && !/used at once, as part of the page\./.test(loaderSrc),
+    '...and the loader gives the value gate and the bar the person\'s own pins, and the Nodes panel says the record\'s nodes are for reading only');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

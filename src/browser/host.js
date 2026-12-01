@@ -63,12 +63,24 @@ export const NODES_KEY = network => 'kb.nodes.' + network;
 const NODE_URL = /^(wss:\/\/[a-z0-9.-]+(:\d{1,5})?|ws:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?)(\/[^\s]*)?$/i;
 // `shipped`: the record came in the page's own name list (public/names.json), so its nodes are part of the page (A1) and count at once. A record
 // from anywhere else (the registry, once built) is not: its nodes wait like the person's own pins (RECORD NODES, below). The default is the safe one.
+// FOR READING, NOT FOR VALUE (twenty-fourth review, 1 Dec 2026): the record's nodes serve READING at once; they never count for value
+// (valuePins). Once the person has two admitted pins of their own, those replace the record's nodes here too, so that the two nodes a tab
+// connects to can be the person's own and value can sign (valueRefusal needs both nodes in use to be the person's admitted pins).
 export function pinnedNodes(rec, storage = null, nowMs = Date.now(), { shipped = false } = {}) {
   const own = storage ? ownPins(storage, rec.network, nowMs).ready : [];
+  if (own.length >= VALUE_PINS) return own.slice(0, 8);
   const fromRec = shipped ? nodeList(rec && rec.nodes) : storage ? recordPins(storage, rec, nowMs).ready : [];
   const all = [...fromRec, ...own].filter(u => typeof u === 'string' && NODE_URL.test(u));
   return [...new Set(all)].slice(0, 8);
 }
+/**
+ * VALUE PINS (twenty-fourth review, 1 Dec 2026). The nodes that may vouch for a value-bearing transaction: the person's OWN admitted pins only (a
+ * day old, agreed with the verified chain: ownPins). Until then the nodes a record names, shipped in the page or admitted from elsewhere,
+ * counted as pinned for value too: a shipped record naming two nodes of one operator enabled value signing with no action by the person, no
+ * day's wait, no agreement check and no check that they were two addresses, and the bar read "both nodes pinned". A record's nodes now serve
+ * reading only (pinnedNodes); the value gate (valueRefusal) is given these.
+ */
+export const valuePins = (storage, rec, nowMs = Date.now()) => (storage && rec ? ownPins(storage, rec.network, nowMs).ready : []);
 const nodeList = l => [...new Set((Array.isArray(l) ? l : []).filter(u => typeof u === 'string' && NODE_URL.test(u)))].slice(0, 8);
 
 /**
@@ -303,9 +315,13 @@ export function pinWarning(waiting, when = ms => new Date(ms).toISOString().slic
  * the second node, and with none both, are named by Kaspa's one public resolver, so A2 (one of the two is honest) is not met in practice: whoever runs
  * the resolver can name both. The bar says so on every lane, rather than leave "checked against a second node" to read as independence.
  */
-export function nodeSourceNote(pins) {
+// RECORD'S NODES OR YOURS (twenty-fourth review): `own` is the person's admitted pins (valuePins). Two nodes the record names are not "both
+// nodes pinned": they serve reading, and value waits for two of the person's own.
+export function nodeSourceNote(pins, own = []) {
   const n = Array.isArray(pins) ? pins.length : 0;
-  if (n >= 2) return "both nodes pinned (by the app's record or by you)";
+  const mine = n ? pins.filter(u => Array.isArray(own) && own.some(o => sameNode(o, u))).length : 0;
+  if (n >= 2 && mine >= 2) return 'both nodes are ones you pinned';
+  if (n >= 2) return "nodes named by the app's record" + (mine ? ' and one you pinned' : '') + ', not chosen by you: used for reading; value needs two nodes you pinned';
   if (n === 1) return 'second node named by the public resolver: not independent of it';
   return 'both nodes named by one public resolver: not independent (pin your own nodes)';
 }
@@ -343,19 +359,23 @@ export const isValueOrder = (rec, order, asked = false) => {
 export const VALUE_PINS = 2;
 // what the refusal calls the transaction: since the twenty-third review an unmarked one counts too (isValueOrder VALUE BY DEFAULT)
 const VALUE_WHY = 'this transaction counts as carrying value (the app marks it so, or its record does not say that its transactions carry none)';
-export function valueRefusal({ value, pins, nodes }) {
+// `pins`: the person's own admitted pins (valuePins), never a record's nodes (VALUE PINS). `record`: nodes a record names, only to say what a
+// node in use is. DISTINCT: the two nodes in use must be on different hosts (one machine at two ports, or two paths of one server, is one).
+const hostName = u => { try { return new URL(String(u).replace(/^ws/i, 'http')).hostname.toLowerCase(); } catch { return String(u); } };
+export function valueRefusal({ value, pins, nodes, record = [] }) {
   const n = Array.isArray(pins) ? pins.length : 0;
   if (!value) return null;
   if (n >= VALUE_PINS && !Array.isArray(nodes)) return VALUE_WHY + ', and two nodes you pinned are admitted, but this page could not tell which nodes this tab uses, so nothing of value is signed. Reload this page. Transactions its record says carry no value still sign';
   if (n >= VALUE_PINS) {
     const [first, second] = nodes, pinned = u => !!u && pins.some(p => sameNode(p, u));
-    if (pinned(first) && pinned(second) && !sameNode(first, second)) return null;
-    return VALUE_WHY + ', and two nodes you pinned are admitted, but this tab connected before they were: it uses '
-      + [first, second].map(u => (u ? hostOf(u) + (pinned(u) ? ' (pinned)' : ' (not pinned: named by Kaspa\'s public resolver)') : 'no second node')).join(' and ')
-      + (first && second && sameNode(first, second) ? ', which are one node' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Transactions its record says carry no value still sign';
+    const fromRecord = u => Array.isArray(record) && record.some(r => sameNode(r, u));
+    if (pinned(first) && pinned(second) && !sameNode(first, second) && hostName(first) !== hostName(second)) return null;
+    return VALUE_WHY + ', and two nodes you pinned are admitted, but ' + (first && second && pinned(first) && pinned(second) ? 'this tab uses ' : 'this tab connected before they were: it uses ')
+      + [first, second].map(u => (u ? hostOf(u) + (pinned(u) ? ' (pinned by you)' : fromRecord(u) ? ' (named by the app\'s record, not pinned by you)' : ' (not pinned: named by Kaspa\'s public resolver)') : 'no second node')).join(' and ')
+      + (first && second && sameNode(first, second) ? ', which are one node' : first && second && hostName(first) === hostName(second) ? ', which are on one host' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Transactions its record says carry no value still sign';
   }
-  return VALUE_WHY + ', and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by Kaspa\'s one public resolver)' : 'both nodes were named by Kaspa\'s one public resolver')
-    + ', whose operator could show you a false state: nothing of value is signed until two nodes you trust are pinned and admitted, run by different operators (this page can only check that they are different addresses; the Nodes button on the bar; '
+  return VALUE_WHY + ', and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by the app\'s record or by Kaspa\'s one public resolver)' : 'neither node is one you pinned (an app\'s record or Kaspa\'s one public resolver named them; a record\'s nodes serve reading only)')
+    + ': whoever runs a node you did not choose could show you a false state, so nothing of value is signed until two nodes you trust are pinned and admitted, run by different operators (this page can only check that they are different addresses, on different hosts; the Nodes button on the bar; '
     + 'a pin counts a day after you add it, once it agrees with the chain this page verified). Never paste anything into the browser\'s console to do it. Transactions its record says carry no value still sign';
 }
 

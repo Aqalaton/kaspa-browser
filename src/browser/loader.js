@@ -10,7 +10,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, valuePins, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
   recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
@@ -123,6 +123,8 @@ function findWitness(network, again = false, pins = null) {
 // SHIPPED: the records that came in this page's own name list (names.json): only their nodes count at once (host.js RECORD NODES)
 const SHIPPED = new WeakSet();
 const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })(), Date.now(), { shipped: SHIPPED.has(rec) }); return l.length ? l : null; };
+// VALUE PINS (host.js, twenty-fourth review): only the person's own admitted pins count for value; a record's nodes serve reading only
+const valuePinsOf = rec => valuePins(localStore(), rec, Date.now());
 // PINS WAIT (host.js A PIN IS WHAT AN ATTACKER WOULD SCRIPT): the bar names waiting pins' operators with a warning. A PIN IS CHECKED AT EVERY LANE
 // CHECK (host.js recheckPins, twentieth review): at each lane check every pin still in the running, waiting or admitted, is asked whether it has the
 // light client's verified tip of the round before as a chain block (the tip must be one the work check verified: host.js A PIN IS CHECKED AGAINST
@@ -134,7 +136,7 @@ const pinStrikes = new Map();          // url -> "no"s in a row (host.js PIN_STR
 let pinRound = -1, pinBusy = false, pinTipBefore = null, pinBroke = null;
 // the two nodes in use (connected once a tab): value needs both to be admitted pins (host.js THE NODES IN USE), so pins admitted later want a reload
 const nodesInUse = () => [rpc ? rpc.url : null, witness ? witness.url : null];
-const notInUse = rec => { const p = pinsOf(rec); if (!p || p.length < 2 || !rpc) return ''; const [a, b] = nodesInUse(); return p.some(u => sameNode(u, a)) && p.some(u => sameNode(u, b)) && !sameNode(a, b) ? '' : 'two pinned nodes are admitted but this tab still uses the nodes it connected to: reload to use them (nothing of value is signed until then). '; };
+const notInUse = rec => { const p = valuePinsOf(rec); if (!p || p.length < 2 || !rpc) return ''; const [a, b] = nodesInUse(); return p.some(u => sameNode(u, a)) && p.some(u => sameNode(u, b)) && !sameNode(a, b) ? '' : 'two nodes you pinned are admitted but this tab still uses the nodes it connected to: reload to use them (nothing of value is signed until then). '; };
 const showPins = rec => { const st = localStore(); if (!st) return; S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + notInUse(rec) + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
 async function pinNode(url, network) {
   if (rpc && sameNode(rpc.url, url)) return rpc;
@@ -180,7 +182,7 @@ function showNodes() {
       if (r.from === 'you') { const x = document.createElement('button'); x.textContent = 'Remove'; x.style.marginTop = '4px'; x.onclick = () => { removePin(st, network, r.url); $('n-msg').textContent = 'removed ' + r.host; draw(); }; const row = document.createElement('div'); row.append(x); box.append(row); }
       return box;
     });
-    const shippedNodes = shipped && Array.isArray(rec.nodes) && rec.nodes.length ? (() => { const p = document.createElement('div'); p.className = 'pin dim'; p.textContent = 'This app\'s record, which came with this page, names ' + rec.nodes.join(', ') + ': used at once, as part of the page.'; return [p]; })() : [];
+    const shippedNodes = shipped && Array.isArray(rec.nodes) && rec.nodes.length ? (() => { const p = document.createElement('div'); p.className = 'pin dim'; p.textContent = 'This app\'s record, which came with this page, names ' + rec.nodes.join(', ') + ': used at once for reading, as part of the page, but never for value: a transaction that carries value needs two nodes you pinned yourself (below), on different hosts.'; return [p]; })() : [];
     if (!els.length && !shippedNodes.length) { const p = document.createElement('p'); p.className = 'dim'; p.style.margin = '0'; p.textContent = 'No node pinned: both nodes come from the public resolver.'; els.push(p); }
     $('n-list').replaceChildren(...shippedNodes, ...els);
     $('n-export').value = exportPins(st, network);
@@ -323,7 +325,7 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
-      S.nodesFrom = nodeSourceNote(pinsOf(rec));
+      S.nodesFrom = nodeSourceNote(pinsOf(rec), valuePinsOf(rec));
       if (!live()) return;
       // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
       // null while it is being found, false if none was
@@ -434,7 +436,7 @@ window.addEventListener('message', async e => {
     // use are admitted pins (pins admitted after this tab connected need a reload), and waits for
     // a fresh state like a first-come one: viewing never waits, but acting on what one sees with value at stake should not act on a stale view
     const value = isValueOrder(rec, m.order, m.value === true);
-    const vr = valueRefusal({ value, pins: pinsOf(rec), nodes: nodesInUse() });
+    const vr = valueRefusal({ value, pins: valuePinsOf(rec), nodes: nodesInUse(), record: rec.nodes });
     if (vr) { reply({ ok: false, error: vr }); return; }
     const fresh = value || m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
     // UNPROVEN HISTORY (host.js historyHold): while a stretch no node could prove feeds this app's state, nothing is signed for it unless its record
@@ -475,7 +477,7 @@ window.addEventListener('message', async e => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
       if (pinBroke) throw new Error('the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing was signed');
-      if (value) { const v2 = valueRefusal({ value, pins: pinsOf(rec), nodes: nodesInUse() }); if (v2) throw new Error(v2); }   // the nodes in use, again right before signing
+      if (value) { const v2 = valueRefusal({ value, pins: valuePinsOf(rec), nodes: nodesInUse(), record: rec.nodes }); if (v2) throw new Error(v2); }   // the nodes in use, again right before signing
       if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) throw new Error(notSignable(host, fresh));
       const s = await senderFor(rec);
       // RE-ENTRY (host.js reentryNeed): the page knows when its wallet's coin is not in the lane's set of lane coins; the transaction would then
@@ -518,7 +520,7 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
-      S.nodesFrom = nodeSourceNote(pinsOf(rec));
+      S.nodesFrom = nodeSourceNote(pinsOf(rec), valuePinsOf(rec));
       const posKey = 'kb.kasia.pos.' + S.me;
       if (!live()) return;
       // Kasia reads no lane, but what it signs still rests on the node's chain: a second node must confirm it before anything is sent (host.js)
