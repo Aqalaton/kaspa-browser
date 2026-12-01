@@ -376,7 +376,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     const { connectBrowser } = await import('../src/browser/client.js?diverge');
     const applied = [];
     connectBrowser({ onReset: evs => applied.push('reset:' + evs.length), onEvents: (from, evs) => { if (evs.some(e => e.o.bad)) throw new Error('rule bug'); applied.push('events:' + from); }, onTick: t => applied.push('tick:' + t) });
-    const say = data => listeners.forEach(f => f({ source: parent, data }));
+    const say = data => listeners.forEach(f => { try { f({ source: parent, data }); } catch { /* the old client let a throw out of its listener: the next message still came */ } });
     say({ kb: 1, type: 'reset', events: [{ t: 1, a: 'x', o: { t: 'paint' } }], startTick: 0, tick: 1 });
     say({ kb: 1, type: 'events', from: 1, events: [{ t: 2, a: 'x', o: { t: 'paint', bad: 1 } }], tick: 2 });
     say({ kb: 1, type: 'events', from: 2, events: [{ t: 3, a: 'x', o: { t: 'paint' } }], tick: 3 });

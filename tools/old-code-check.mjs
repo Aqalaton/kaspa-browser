@@ -28,6 +28,12 @@ export const FIXES = [
   { commit: 'a8179f8', what: 'a fall in difficulty the light client verified moves the basis at once', test: 'test/lane.test.mjs', check: /100-fold honest fall verified by the light client/ },
   { commit: 'a8179f8', what: 'resetting chain checks keeps the wallet', test: 'test/lane.test.mjs', check: /resetting chain checks removes the basis/ },
   { commit: 'a8179f8', what: 'the bar marks nodes named by the resolver as not independent', test: 'test/browser.test.mjs', check: /marks nodes named by the resolver as not independent/ },
+  { commit: '74fa6b9', what: 'an app whose rules throw stops applying orders and tells the browser, which halts it', test: 'test/browser.test.mjs', check: /rules throw on a batch applies nothing after it/ },
+  { commit: '74fa6b9', what: 'signing buttons are held until the pointer has moved onto the dialog and 600 ms have passed', test: 'test/browser.test.mjs', check: /second half, 120 ms after the dialog appears, cannot approve/ },
+  { commit: '74fa6b9', what: 'grants for several apps are bounded together (one total per tab and per signer window)', test: 'test/browser.test.mjs', check: /grants together sign at most/ },
+  { commit: '74fa6b9', what: 'a device that verified before keeps the light client required however old its anchor', test: 'test/lightclient.test.mjs', check: /THE FIX: a device that verified before/ },
+  { commit: '74fa6b9', what: 'an order that asks for a fresh state waits while the second node is ahead', test: 'test/lane.test.mjs', check: /not fresh, so a first-come or trade order waits/ },
+  { commit: '74fa6b9', what: 'a reload reuses signatures it checked before, and the memo never changes an answer', test: 'test/senders.test.mjs', check: /second replay of 300 orders reuses the checked signatures/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

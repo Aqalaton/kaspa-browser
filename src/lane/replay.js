@@ -119,7 +119,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (a && laneCoin !== undefined) {
         const named = t.fromFeed ? null : spkHex(t.inputs[0].verboseData.utxoEntry.scriptPublicKey), own = addressOfSpk(lane.kaspa, laneCoin, network);
         if ((named !== null && named !== laneCoin) || a !== own) {
-          onLie('the ' + (t.fromFeed ? 'feed' : 'node') + ' credited an order (' + id.slice(0, 12) + ') to a coin other than the lane output it spends');
+          onLie('the ' + (t.fromFeed ? 'feed' : 'node') + ' credited an order (' + id.slice(0, 12) + ') to a coin other than the lane output it spends', t.fromFeed ? 'feed' : 'node');
           continue;
         }
         p = 'chained'; c = sameStretch ? 1 : 0;

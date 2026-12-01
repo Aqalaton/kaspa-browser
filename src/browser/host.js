@@ -188,7 +188,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const mc = createMinedCheck({ node: rpc, witness, onLie: (why, who) => lieSink(why, who) });
   stats.mined = mc.stats;
   const idx = createLaneReplay({ rpc: src, startHash: rec.startHash, startDaa: rec.startDaa, lane: { subnetworkId: sub, start: rec.lane.start, kaspa }, network: rec.network, targetOk,
-    onLie: why => lieSink(why, 'node'), onMined: (h, daa, who) => mc.note(h, daa, who), log,
+    // who: 'feed' when the replay knows the feed lied (it credited an order to a coin other than the lane's own): the app halts and a reload skips that feed
+    onLie: (why, who = 'node') => lieSink(why, who), onMined: (h, daa, who) => mc.note(h, daa, who), log,
     // a reorganisation deeper than the replay remembers: the app halts with the reason, and a reload replays the lane from its start through the
     // feeds and the lane archives (a node no longer keeps a start older than its pruning point)
     onDeep: why => lieSink(why + '. Reload to replay it from the feeds and archives of the lane', 'node') });   // not the feed's fault: it is not skipped
