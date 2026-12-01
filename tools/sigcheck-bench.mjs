@@ -36,7 +36,7 @@ function time(label, txs, f) {
   let okCount = 0;
   for (const t of txs) if (f(t) === 'ok') okCount++;
   const us = Number(process.hrtime.bigint() - t0) / 1000 / txs.length;
-  console.log(label.padEnd(44) + (us / 1000).toFixed(3) + ' ms each (' + txs.length + ' runs' + (okCount ? ', ' + okCount + ' verified' : '') + ')');
+  console.log(label.padEnd(50) + (us / 1000).toFixed(3) + ' ms each (' + txs.length + ' runs' + (okCount ? ', ' + okCount + ' verified' : '') + ')');
   return us;
 }
 

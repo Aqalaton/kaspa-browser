@@ -34,6 +34,13 @@ export const FIXES = [
   { commit: '74fa6b9', what: 'a device that verified before keeps the light client required however old its anchor', test: 'test/lightclient.test.mjs', check: /THE FIX: a device that verified before/ },
   { commit: '74fa6b9', what: 'an order that asks for a fresh state waits while the second node is ahead', test: 'test/lane.test.mjs', check: /not fresh, so a first-come or trade order waits/ },
   { commit: '74fa6b9', what: 'a reload reuses signatures it checked before, and the memo never changes an answer', test: 'test/senders.test.mjs', check: /second replay of 300 orders reuses the checked signatures/ },
+  { commit: 'd1093d2', what: 'nothing is signed while unproven history feeds an app\'s state, unless its record tolerates it', test: 'test/browser.test.mjs', check: /THE FIX: nothing is signed for an app while a stretch no node could prove/ },
+  { commit: 'd1093d2', what: 'a record pins its reader-rules version, and version 1 keeps the old c rule', test: 'test/senders.test.mjs', check: /THE FIX: a record pinning reader rules 1/ },
+  { commit: 'd1093d2', what: 'a record asking for unknown reader rules is refused', test: 'test/senders.test.mjs', check: /THE FIX: a record asking for reader rules this browser does not have/ },
+  { commit: 'd1093d2', what: 'the kasia ability is off where DNS leaks from the box', test: 'test/browser.test.mjs', check: /THE FIX: the kasia ability is off in Chromium/ },
+  { commit: 'd1093d2', what: 'Kastle is not offered at login', test: 'test/browser.test.mjs', check: /THE FIX: the login does not offer Kastle/ },
+  { commit: 'd1093d2', what: 'a transaction no reader takes as an order costs no signature check', test: 'test/browser.test.mjs', check: /THE FIX \(refusals first\)/ },
+  { commit: 'd1093d2', what: 'one node cannot relabel a made-up recent stretch as too old to prove', test: 'test/lane.test.mjs', check: /THE FIX: a made-up stretch ending minutes ago/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
