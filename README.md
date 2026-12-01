@@ -247,6 +247,16 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   exactly as a feed). The canvas has no archive yet, and its only feed is a quick tunnel on one machine: when it is down, the browser reads from a
   node, which no longer has the canvas's start (older than thirty hours), so the canvas cannot be rebuilt from its start.
 - Items on Arweave's testnet may not be kept for ever.
+- **Quiet lanes split into stretches.** A lane quiet for more than about 12 hours starts a new stretch, and a stretch older than nodes keep is
+  `unproven`. `tools/keepalive.mjs` sends a minimal `{ t: 'keepalive' }` order into a lane every 6 hours (at most 11) so it stays one stretch. It
+  spends test KAS from a key the lane's owner provides (`KB_KEEPALIVE_KEY_FILE`), so it is the owner's to run; it is not running for the canvas.
+- **Both nodes come from one resolver** unless you pin two (`kb.nodes.<network>` in this site's storage, a JSON list of `wss://` addresses): the
+  bar then says "not independent", because whoever runs the resolver could name both.
+- **Reset chain checks** (home page, and wherever a lane stops) forgets the difficulty basis, the light client's anchor and skipped feeds this
+  page saved, never the wallet: the next check starts from this version's built-in header.
+- **DNS is not closed in Chromium.** A `dns-prefetch` or `preconnect` link in an app makes Chromium look a name up even though the box's policy
+  refuses the connection, so an app can send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the
+  browser's own network log). The box turns DNS prefetching off, which stops it in Firefox 161, not in Chromium.
 
 - **The box and the key may share a process.** Desktop Chromium (from version 127) runs a sandboxed frame without `allow-same-origin` in a process
   of its own; Firefox and Safari (WebKit, every browser on iPhone and iPad) run it in the page's process, which holds the key, and Chrome on Android

@@ -1,0 +1,76 @@
+// "FAILS ON THE OLD CODE", REPRODUCIBLY. The paper and the tests say of several fixes that their test fails on the code before the fix. This
+// checks each claim: for every fix below it takes the commit's PARENT (the old code), puts the fix commit's test/ folder over it, runs the test,
+// and requires the named check to FAIL there (a "FAIL" line matching it, or the test stopping before it because the old code lacks what it
+// calls); then it takes the fix commit itself and requires the same check to pass ("ok" line). Nothing is changed in the repository: each tree is
+// unpacked with `git archive` into .oldcode/ (git-ignored, inside the repository so that the tests find node_modules), and removed afterwards.
+//   node tools/old-code-check.mjs              every fix (a few minutes: the light-client test replays a recording)
+//   node tools/old-code-check.mjs 4370fcf      one fix (an id, or the start of one)
+//   node tools/old-code-check.mjs --list       the list, with the commands to do the same by hand
+// By hand, for a fix F and its test T:  git worktree add ../old F^  &&  git -C ../old checkout F -- test  &&  (cd ../old && npm ci && node T)
+// shows the check FAIL; the same at F passes. (Remove that worktree's node_modules before removing the worktree.)
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+// each fix: the commit that made it, what it fixed (as the paper says it), the test file, and the check that must fail before and pass after
+export const FIXES = [
+  { commit: '113f182', what: 'one node can no longer raise the reference with a header it mined at an inflated target', test: 'test/lane.test.mjs', check: /one node showing an inflated header: it does not count/ },
+  { commit: 'f377701', what: 'a silent node no longer keeps a feed\'s private mining block pending for ever (silence counts after five minutes)', test: 'test/senders.test.mjs', check: /THE ATTACK: a second node that never answers no longer keeps/ },
+  { commit: 'f377701', what: 'a block the first node proves must be one the second node has, on its chain (step 1b)', test: 'test/lane.test.mjs', check: /THE ATTACK: a block the first node proves but the second node never saw/ },
+  { commit: '1d0733f', what: 'state rules grant only by lane-intrinsic senders (c): one registry from a feed, a node and a day later', test: 'test/senders.test.mjs', check: /THE FIX: a registry granting by ruleSender/ },
+  { commit: '4370fcf', what: 'only coins of the same stretch are lane-intrinsic: a dropped old stretch no longer changes c', test: 'test/senders.test.mjs', check: /a coin made in an earlier stretch is not lane-intrinsic/ },
+  { commit: '8232d43', what: 'a silent first node no longer switches the light client off: it verifies through the second node', test: 'test/lightclient.test.mjs', check: /THE FIX \(fails on the old code\): a silent first node/ },
+  { commit: '8232d43', what: 'signing waits while the light client could verify but has not', test: 'test/lightclient.test.mjs', check: /THE FIX: with no node answering, a light client that could verify/ },
+  { commit: 'a632d63', what: 'the basis hardens at most double a day however often it is updated', test: 'test/lane.test.mjs', check: /harden the basis at most double/ },
+  { commit: 'a8179f8', what: 'too little work since the anchor makes the light client unavailable, not refused (an honest fall in hash rate)', test: 'test/lightclient.test.mjs', check: /light client is UNAVAILABLE, not refused/ },
+  { commit: 'a8179f8', what: 'a fall in difficulty the light client verified moves the basis at once', test: 'test/lane.test.mjs', check: /100-fold honest fall verified by the light client/ },
+  { commit: 'a8179f8', what: 'resetting chain checks keeps the wallet', test: 'test/lane.test.mjs', check: /resetting chain checks removes the basis/ },
+  { commit: 'a8179f8', what: 'the bar marks nodes named by the resolver as not independent', test: 'test/browser.test.mjs', check: /marks nodes named by the resolver as not independent/ },
+];
+
+const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
+/** Unpacks `rev` (or only `paths` of it) into `dir`, over whatever is there. */
+function unpack(rev, dir, paths = []) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tar = git(['archive', '--format=tar', rev, ...paths]);
+  const r = spawnSync('tar', ['-x', '-f', '-', '-C', dir], { input: tar, maxBuffer: 1 << 26 });
+  if (r.status) throw new Error('tar: ' + String(r.stderr));
+}
+/** Runs `test` in `dir`; returns { ok, fail, stopped, out } for the lines matching `check`. */
+function run(dir, test, check) {
+  const r = spawnSync(process.execPath, [test], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 15 * 60000 });
+  const lines = String(r.stdout || '').split(/\r?\n/).filter(l => check.test(l));
+  return { ok: lines.some(l => l.startsWith('ok')), fail: lines.some(l => l.startsWith('FAIL')), stopped: !lines.length, err: String(r.stderr || '').trim().split(/\r?\n/).find(l => /Error/.test(l)) || '' };
+}
+
+function main() {
+  const want = process.argv.slice(2).filter(a => !a.startsWith('--'));
+  const fixes = FIXES.filter(f => !want.length || want.some(w => f.commit.startsWith(w)));
+  if (process.argv.includes('--list')) {
+    for (const f of fixes) console.log(f.commit + '  ' + f.test.padEnd(26) + f.what + '\n         old: git worktree add ../old ' + f.commit + '^ && git -C ../old checkout ' + f.commit + ' -- test && node ' + f.test + '   (the check ' + f.check.source.slice(0, 60) + ' FAILS)');
+    return 0;
+  }
+  const base = path.join(ROOT, '.oldcode');
+  let bad = 0;
+  try {
+    for (const f of fixes) {
+      const full = String(git(['rev-parse', f.commit])).trim(), parent = String(git(['rev-parse', f.commit + '^'])).trim();
+      const oldDir = path.join(base, full.slice(0, 7) + '-old'), newDir = path.join(base, full.slice(0, 7) + '-fix');
+      if (!fs.existsSync(oldDir)) { unpack(parent, oldDir); unpack(full, oldDir, ['test']); }   // the old code, with the fix's tests
+      if (!fs.existsSync(newDir)) unpack(full, newDir);
+      const before = run(oldDir, f.test, f.check), after = run(newDir, f.test, f.check);
+      const failedBefore = before.fail || (before.stopped && !before.ok);
+      const pass = failedBefore && after.ok && !after.fail;
+      if (!pass) bad++;
+      console.log((pass ? 'ok   ' : 'FAIL ') + f.commit + ' ' + f.what + ': on ' + parent.slice(0, 7) + ' (its parent) '
+        + (before.fail ? 'the check FAILS' : before.stopped ? 'the test stops before the check' + (before.err ? ' (' + before.err.slice(0, 100) + ')' : '') : 'the check PASSES (not a regression test)')
+        + '; on ' + f.commit + ' ' + (after.ok && !after.fail ? 'it passes' : 'it does NOT pass'));
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  console.log(bad ? bad + ' claim(s) not reproduced' : 'every "fails on the old code" claim reproduced (' + fixes.length + ')');
+  return bad ? 1 : 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main());

@@ -37,6 +37,15 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
 // ---- 3. the orders an app may ask the browser to sign
 {
   ok(orderRefusal({ t: 'paint', x: 1, y: 2, c: 3 }) === null, 'an app\'s own order may be signed');
+  // the lane keep-alive (tools/keepalive.mjs, not run: it spends test KAS): every reader takes its order, the canvas's rules ignore it, and it
+  // refuses an interval that would let the lane go quiet past the finality window
+  {
+    const { KEEPALIVE_ORDER, parseEvery } = await import('../tools/keepalive.mjs');
+    const { refusal, createCanvas } = await import('../src/apps/canvas/core.js');
+    let long = null; try { parseEvery('12h'); } catch (e) { long = e.message; }
+    ok(orderRefusal(KEEPALIVE_ORDER) === null && refusal(createCanvas(), 'kaspatest:x', KEEPALIVE_ORDER) === 'not a paint order' && parseEvery('6h') === 21600000 && /longer than 11 h/.test(long || ''),
+      'the keep-alive order passes every reader\'s limits, changes no canvas, and its interval stays under the finality window');
+  }
   for (const t of ['cv', 'ckpt', 'snap', 'save', 'challenge', 'batch']) ok(orderRefusal({ t }) !== null, '  an engine order "' + t + '" may not');
   ok(orderRefusal([1]) && orderRefusal('paint') && orderRefusal({ x: 1 }) && orderRefusal({ t: 'Paint!' }), 'nor anything but a plain object with a short lower-case kind');
   ok(orderRefusal({ t: 'paint', s: 'x'.repeat(3000) }) !== null && orderRefusal(JSON.parse('{"t":"paint","__proto__":{"a":1}}')) !== null, 'nor one too long, or with a reserved key');
