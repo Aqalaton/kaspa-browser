@@ -145,6 +145,20 @@ const signerSigns = json => { readLaneTx(json, { spk: MY_SPK, lane: LANE }); ret
   const win = { location: { origin: 'https://kb.example' }, addEventListener: (t, f, cap) => listeners.push({ t, f, cap }), open: (u, n) => { pop.url = u; pop.name = n; return pop; } };
   throws(() => signerWindow({ url: 'https://kb.example/signer/', win }), /another site/, 'a signer at the page\'s own origin is refused');
   throws(() => signerWindow({ url: 'http://signer.example/', win }), /https/, 'a signer over plain http (not this machine) is refused');
+  // another SITE, not only another origin (until 1 Dec 2026 only the page's own origin was refused)
+  const winAt = origin => ({ ...win, location: { origin } });
+  throws(() => signerWindow({ url: 'https://signer.kb.example/', win }), /another site/, 'a signer on a subdomain of the page\'s site is refused');
+  throws(() => signerWindow({ url: 'https://signer.ar.io/', win: winAt('https://kaspa.ar.io') }), /another site/, 'a signer at another <name>.ar.io while the browser is on ar.io is refused (ar.io is not a public suffix: one site)');
+  throws(() => signerWindow({ url: 'https://abcd.turbo-gateway.com/', win: winAt('https://efgh.turbo-gateway.com') }), /another site/, '...and so is another sandbox subdomain of the same gateway');
+  throws(() => signerWindow({ url: 'https://b.co.uk/', win: winAt('https://a.co.uk') }), /another site/, 'a suffix the bundled list lacks (co.uk) counts as the same site: if unsure, refused');
+  ok(!!signerWindow({ url: 'https://signer.arweave.net/', win: winAt('https://kaspa.ar.io') }) && !!signerWindow({ url: 'https://signer-kb.pages.dev/', win: winAt('https://aqalaton.github.io') })
+    && !!signerWindow({ url: 'https://other.github.io/', win: winAt('https://aqalaton.github.io') }) && !!signerWindow({ url: 'http://127.0.0.1:5196/', win: winAt('http://localhost:5173') }),
+    'other sites are taken: arweave.net for a browser on ar.io; <project>.pages.dev and another <account>.github.io (public suffixes); 127.0.0.1 for localhost');
+  {
+    const { siteOf } = await import('../src/browser/site.js');
+    ok(siteOf('Kaspa.AR.io.') === 'ar.io' && siteOf('a.b.arweave.net') === 'arweave.net' && siteOf('aqalaton.github.io') === 'aqalaton.github.io' && siteOf('x.y.pages.dev') === 'y.pages.dev' && siteOf('[::1]') === '[::1]' && siteOf('localhost') === 'localhost',
+      'siteOf: the registrable domain by the bundled suffixes, else the last label (ar.io, arweave.net; github.io and pages.dev are suffixes; addresses are their own site)');
+  }
   const w = signerWindow({ url: 'https://signer.example/s/', win });
   const fire = (data, source = pop, origin = 'https://signer.example') => { for (const l of listeners) if (l.t === 'message') l.f({ data, source, origin }); };
   const p = w.connect();

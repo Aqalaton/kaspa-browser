@@ -5,6 +5,7 @@
 // whose origin is the signer's; it posts only to the signer's origin. A window must be opened from a click (pop-up blockers), so connect() is
 // called from one; signTx() throws { code: 'closed' } when the window is gone, and the caller asks for a click to open it again.
 import { SIGNER_PROTOCOL } from '../signer/txcheck.js';
+import { sameSite } from './site.js';
 
 export const SIGNER_ANSWER_MS = 10 * 60000;          // the person may take their time over an order; then the request is given up
 export const SIGNER_READY_MS = 60000;                // the signer page (and its Kaspa SDK) must load within this
@@ -15,7 +16,10 @@ export function signerWindow({ url, network = 'testnet-10', win = window, featur
   const u = new URL(url);
   if (!(u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9-]+\.(test|localhost))$/i.test(u.hostname)))) throw new Error('the signer must be served over https');
   const origin = u.origin;
-  if (origin === win.location.origin) throw new Error('the signer must be on another site than this page');
+  // another SITE (registrable domain, site.js), not only another origin: browsers isolate by site, and a same-site pop-up may share this page's
+  // process (until 1 Dec 2026 only the page's own origin was refused, so a signer at another <name>.ar.io passed)
+  let pageHost = null; try { pageHost = new URL(win.location.origin).hostname; } catch { /* unreadable: the same site */ }
+  if (origin === win.location.origin || sameSite(u.hostname, pageHost)) throw new Error('the signer must be on another site (registrable domain) than this page: ' + u.host + ' is not');
   let pop = null, ready = null, readyOk = null, address = null, seq = 0, watch = 0;
   const waiting = new Map();
   const failAll = why => { for (const [, w] of waiting) w.reject(closed(why)); waiting.clear(); };

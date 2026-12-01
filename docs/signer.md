@@ -49,6 +49,7 @@ The protocol:
   - their origin is the one named in `#from`, and that origin is on the signer's list (`signer/allow.json`, fixed at build time).
 - The signer posts only to that origin. A page at another origin that opens the signer with someone else's `#from` gets nothing.
 - The page accepts messages only from the window it opened, at the signer's origin, and posts only to that origin.
+- The page refuses a signer on its own **site**, not only its own origin (`src/browser/site.js`, below).
 - The signer refuses to run inside a frame. A meta policy cannot set `frame-ancestors`, and gateways cannot be asked for headers.
 - The signer loads only its own files and connects nowhere else (`connect-src 'self'`).
 - Closing the signer window, or logging out there, logs the page out.
@@ -149,7 +150,8 @@ All findings below come from reading source. None of these extensions was instal
 
 ## Where the signer window can be hosted
 
-The signer must be on **another site** than the browser, meaning another registrable domain ("eTLD+1" by the Public Suffix List). If it is not:
+The signer must be on **another site** than the browser, meaning another registrable domain ("eTLD+1" by the Public Suffix List). The page refuses
+a signer on its own site (`src/browser/popsigner.js`, with `src/browser/site.js`). If it were not refused:
 
 - browsers may put the two pages in one process (the same-site pop-up in `tools/signer-e2e.mjs` shared the page's process);
 - the browser's isolation does not separate them.
@@ -160,6 +162,12 @@ Checked against the Public Suffix List on 1 Dec 2026:
   a gateway.
 - **`github.io`, `pages.dev`, `netlify.app`, `vercel.app`, `gitlab.io` and `codeberg.page` ARE public suffixes.** Each project's subdomain is its
   own site.
+
+The page's check (`site.js`) bundles only those six suffixes, not the whole list. Any other host falls back to the list's default rule: its last
+label is the suffix. A missing entry can only make two different sites look like one, never one site look like two. So when unsure, the check says
+"same site" and refuses: `a.co.uk` and `b.co.uk` are refused, though the list would allow them. An IP address is its own site, so a page on
+`localhost` and a signer on `127.0.0.1` are two sites, as the end-to-end test uses them. Before 1 Dec 2026 only the page's own origin was refused,
+so a signer at another `<name>.ar.io` passed.
 
 Options, if the browser lives at an ArNS name such as `https://kaspa.ar.io`:
 
