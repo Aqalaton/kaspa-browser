@@ -241,6 +241,7 @@ export function createChainRun(base, { nowFn = () => Date.now() } = {}) {
 /** A block source over the SDK's RpcClient: block(hash) -> { header, verbose }, chainFrom(hash) -> { added, removed }, sink() -> hash. */
 export function rpcSource(rpc) {
   return {
+    url: rpc.url || null,                                              // which node: the tip's `from` (host.js pinAnswer)
     async block(hash) {
       const b = (await rpc.getBlock({ hash, includeTransactions: false })).block;
       const v = b.verboseData;
@@ -583,7 +584,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     save();
     log('light client: verified from ' + st.anchorFrom + ' (' + st.headers + ' headers, ' + st.ms + ' ms)');
   }
-  const setTip = () => { const l = run.last; st.tip = { hash: l.hash, daa: l.daa, ts: l.ts }; st.target = l.target; st.passes = passes.length; st.placed = run.size + passes.reduce((s, p) => s + p.hashes.size, 0); };
+  const setTip = () => { const l = run.last; st.tip = { hash: l.hash, daa: l.daa, ts: l.ts, from: (active && active.url) || null }; st.target = l.target; st.passes = passes.length; st.placed = run.size + passes.reduce((s, p) => s + p.hashes.size, 0); };
   // the anchor for next time: a block a minute below the tip (a reorganisation that deep does not happen on an honest chain)
   function save() {
     if (!run) return;

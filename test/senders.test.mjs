@@ -394,7 +394,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     const state = x => JSON.stringify(x.map(({ seen: _shown, ...rest }) => rest));
     ok(state(view(ev, r4)) === state(view(other, r4)) && JSON.stringify(view(ev, r3)) !== JSON.stringify(view(other, r3)),
       '...so two sources that name different senders for an order paid from outside the lane hand state rules the same events under 4, and different ones under 3');
-    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 6, 'the published canvas record stays on reader rules 3 until its rebuilt app (cooldown for lane-intrinsic painters only) is published; 6 is the current version');
+    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 7, 'the published canvas record stays on reader rules 3 until its rebuilt app (cooldown for lane-intrinsic painters only) is published; 7 is the current version');
   }
   // ---- BOUNDED COIN SET (fourteenth review): reader rules 3 keep as lane coins only plain Schnorr keys of 0.1 KAS or more, the first four a
   // transaction, and only the current stretch's; 2 kept every plain output, Schnorr or ECDSA, of any value, for the whole replay

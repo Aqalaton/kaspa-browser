@@ -11,7 +11,7 @@ import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
-  recheckPins, pinVerdict, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia } from './host.js';
+  recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -124,13 +124,18 @@ const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.
 // CHECK (host.js recheckPins, twentieth review): at each lane check every pin still in the running, waiting or admitted, is asked whether it has the
 // light client's verified tip of the round before as a chain block (the tip must be one the work check verified: host.js A PIN IS CHECKED AGAINST
 // THE WORK CHECK). A pin that fails is never used again; if it is one of the two nodes in use (`pinBroke`), nothing more is signed until a reload.
+// NOT ITS OWN WORD (host.js pinAnswer, twenty-first review): a pin's "yes" counts only for a tip verified through another node (the light
+// client's `from`), or one another node in use also has as a chain block; each node is asked once a round.
 const pinConns = new Map();            // url -> a connection to that pin, kept for the next round (or the first node / witness when it is that pin)
 const pinStrikes = new Map();          // url -> "no"s in a row (host.js PIN_STRIKES)
 let pinRound = -1, pinBusy = false, pinTipBefore = null, pinBroke = null;
-const showPins = rec => { const st = localStore(); if (!st) return; S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
+// the two nodes in use (connected once a tab): value needs both to be admitted pins (host.js THE NODES IN USE), so pins admitted later want a reload
+const nodesInUse = () => [rpc ? rpc.url : null, witness ? witness.url : null];
+const notInUse = rec => { const p = pinsOf(rec); if (!p || p.length < 2 || !rpc) return ''; const [a, b] = nodesInUse(); return p.some(u => sameNode(u, a)) && p.some(u => sameNode(u, b)) && !sameNode(a, b) ? '' : 'two pinned nodes are admitted but this tab still uses the nodes it connected to: reload to use them (nothing of value is signed until then). '; };
+const showPins = rec => { const st = localStore(); if (!st) return; S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + notInUse(rec) + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
 async function pinNode(url, network) {
-  if (rpc && rpc.url === url) return rpc;
-  if (witness && witness.url === url) return witness;
+  if (rpc && sameNode(rpc.url, url)) return rpc;
+  if (witness && sameNode(witness.url, url)) return witness;
   if (!pinConns.has(url)) pinConns.set(url, connectNode(kaspa, network, { urls: [url], attempts: 1 }).catch(() => { pinConns.delete(url); return null; }));
   return pinConns.get(url);
 }
@@ -139,12 +144,16 @@ async function checkPins(rec, h, round) {
   if (round === pinRound || pinBusy) return;                        // one round of asking per lane check, never two at once
   pinRound = round; pinBusy = true;
   try {
-    const tip = pinTipBefore; pinTipBefore = pinCheckTip(lightClient);   // ask about the verified tip of the round before: settled on every honest node
-    if (!tip) return;
+    // ask about the verified tip of the round before (settled on every honest node), with the node it was verified through (lightclient.js `from`)
+    const before = pinTipBefore, now = pinCheckTip(lightClient);
+    pinTipBefore = now ? { hash: now, from: (() => { try { return lightClient.status().tip.from || null; } catch { return null; } })() } : null;
+    if (!before) return;
+    const tip = before.hash, asked = new Map();                       // url -> this round's verdict, so each node is asked once
+    const verdict = url => { if (!asked.has(url)) asked.set(url, pinNode(url, rec.network).then(n => (n ? pinVerdict(n, tip) : null), () => null)); return asked.get(url); };
+    const inUse = nodesInUse().filter(Boolean);
     const r = await recheckPins({ storage: st, rec, shipped: SHIPPED.has(rec), tip, strikes: pinStrikes,
-      ask: async url => { const n = await pinNode(url, rec.network); return n ? pinVerdict(n, tip) : null; } });
-    const inUse = [rpc && rpc.url, witness && witness.url].filter(Boolean);
-    const broke = r.failed.find(u => inUse.includes(u));
+      ask: url => pinAnswer({ url, tipFrom: before.from, verdict, others: inUse }) });
+    const broke = r.failed.find(u => inUse.some(x => sameNode(x, u)));
     if (broke) pinBroke = new URL(broke.replace(/^ws/, 'http')).host;
     for (const u of r.failed) { const c = pinConns.get(u); pinConns.delete(u); if (c) c.then(n => { if (n && n !== rpc && n !== witness) try { n.disconnect().catch(() => {}); } catch { /* gone */ } }); }
   } finally { pinBusy = false; showPins(rec); bar(); }
@@ -400,10 +409,11 @@ window.addEventListener('message', async e => {
     // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
     // FRESHNESS (lanefeed.js): an order whose kind the app's record lists as `lane.fresh` (a first-come name, a trade), or that the app asks for so,
     // waits for a check that found both nodes' tips close and nothing newer in the lane, at most FRESH_MS old
-    // VALUE (host.js VALUE NEEDS NODES YOU CHOSE): a transaction the app marks as carrying value is refused while no node is pinned, and waits for
+    // VALUE (host.js VALUE NEEDS NODES YOU CHOSE, THE NODES IN USE): a transaction the app marks as carrying value is refused unless both nodes in
+    // use are admitted pins (pins admitted after this tab connected need a reload), and waits for
     // a fresh state like a first-come one: viewing never waits, but acting on what one sees with value at stake should not act on a stale view
     const value = isValueOrder(rec, m.order, m.value === true);
-    const vr = valueRefusal({ value, pins: pinsOf(rec) });
+    const vr = valueRefusal({ value, pins: pinsOf(rec), nodes: nodesInUse() });
     if (vr) { reply({ ok: false, error: vr }); return; }
     const fresh = value || m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
     // UNPROVEN HISTORY (host.js historyHold): while a stretch no node could prove feeds this app's state, nothing is signed for it unless its record
@@ -444,6 +454,7 @@ window.addEventListener('message', async e => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
       if (pinBroke) throw new Error('the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing was signed');
+      if (value) { const v2 = valueRefusal({ value, pins: pinsOf(rec), nodes: nodesInUse() }); if (v2) throw new Error(v2); }   // the nodes in use, again right before signing
       if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) throw new Error(notSignable(host, fresh));
       const s = await senderFor(rec);
       // RE-ENTRY (host.js reentryNeed): the page knows when its wallet's coin is not in the lane's set of lane coins; the transaction would then

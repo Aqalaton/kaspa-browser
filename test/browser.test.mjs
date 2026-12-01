@@ -740,5 +740,77 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(undef.length === 0, 'THE FIX (kasia send): every kasia... function the loader calls is defined or imported (before: kasiaDnsOk, gone since 7e4bd19, made every Kasia send throw)' + (undef.length ? ': ' + undef.join() : ''));
 }
 
+// ---- TWENTY-FIRST REVIEW (1 Dec 2026). Each check falls back to what the old code did when the old code lacks the function, so it FAILS there.
+{
+  const H = await import('../src/browser/host.js');
+  const fs = await import('node:fs');
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 1, 12);
+  const A = 'wss://mine.example/kaspa/testnet-10/wrpc/borsh', B = 'wss://friend.example/kaspa/testnet-10/wrpc/borsh', RES = 'wss://resolver-picked.example/kaspa/testnet-10/wrpc/borsh';
+  const mem = () => { const m = new Map(); return { m, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
+  const same = H.sameNode || ((a, b) => a === b);
+  // TWO PINS FOR VALUE MEANS THE NODES IN USE. The exact scenario: pin A admitted, pin B added a day and a half later. The tab opens while only A
+  // is admitted: its first node is A, and connectWitness (fewer than two pins) takes the second from the resolver. B's day passes while the tab
+  // is open; two pins are now admitted, but the nodes in use are still A and the resolver's.
+  const st = mem(), rec = { network: 'testnet-10' };
+  st.setItem('kb.nodes.testnet-10', JSON.stringify([A, B]));
+  st.setItem('kb.nodes.seen.testnet-10', JSON.stringify({ [A]: { at: T0 - 2 * DAY, agreed: true }, [B]: { at: T0 - DAY / 2, agreed: true } }));
+  // a stand-in for the Kaspa SDK: a client made with a url connects to that node; one made with the resolver gets the resolver's pick
+  const kaspa = { Encoding: { Borsh: 0 }, Resolver: class {}, RpcClient: class { constructor(o) { this.url = o.url || RES; } async connect() {} async getServerInfo() { return { isSynced: true }; } async disconnect() {} } };
+  const pinsAtOpen = H.pinnedNodes(rec, st, T0);
+  const rpc = await H.connectNode(kaspa, 'testnet-10', { urls: pinsAtOpen.length ? pinsAtOpen : null });
+  const witness = await H.connectWitness(kaspa, 'testnet-10', rpc.url, pinsAtOpen.length ? pinsAtOpen : null);
+  const later = T0 + DAY / 2 + 60000, pinsLater = H.pinnedNodes(rec, st, later);
+  const refusal = H.valueRefusal({ value: true, pins: pinsLater, nodes: [rpc.url, witness.url] });
+  ok(pinsAtOpen.join() === A && rpc.url === A && witness.url === RES && pinsLater.length === 2 && !!refusal && /reload/.test(refusal) && /resolver/.test(refusal),
+    'THE FIX (value on the nodes in use): a tab that opened with one admitted pin (its second node from the resolver) does not sign value when a second pin is admitted later; it says to reload: "' + String(refusal).slice(0, 110) + '..." (before: two admitted pins signed, checked against the resolver\'s node)');
+  const rpc2 = await H.connectNode(kaspa, 'testnet-10', { urls: pinsLater }), wit2 = await H.connectWitness(kaspa, 'testnet-10', rpc2.url, pinsLater);
+  ok(H.valueRefusal({ value: true, pins: pinsLater, nodes: [rpc2.url, wit2.url] }) === null && same(rpc2.url, A) && same(wit2.url, B)
+    && !!H.valueRefusal({ value: true, pins: pinsLater, nodes: [A, A + '/'] }) && H.valueRefusal({ value: false, pins: null, nodes: [A, RES] }) === null,
+    '...after a reload both nodes are the admitted pins and value signs; one node twice (the same address) does not count as two; a plain transaction signs either way');
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  ok((loaderSrc.match(/valueRefusal\(\{ value, pins: pinsOf\(rec\), nodes: nodesInUse\(\) \}\)/g) || []).length === 2 && /const nodesInUse = \(\) => \[rpc \? rpc\.url : null, witness \? witness\.url : null\]/.test(loaderSrc),
+    '...and the loader passes the two nodes in use, when asked and again right before signing');
+
+  // A PIN'S AGREEMENT IS NOT ITS OWN WORD. pinVerdict: a header alone, without verboseData saying it is a chain block, is not a "yes"
+  const node = block => ({ getBlock: async () => ({ block }) });
+  const hdr = { hash: 'ab'.repeat(32) };
+  const bare = await H.pinVerdict(node({ header: hdr }), 'ab'.repeat(32)), proven = await H.pinVerdict(node({ header: hdr, verboseData: { isChainBlock: true } }), 'ab'.repeat(32));
+  const off = await H.pinVerdict(node({ header: hdr, verboseData: { isChainBlock: false } }), 'ab'.repeat(32));
+  ok(bare === false && proven === true && off === false,
+    'THE FIX (pin proof): a pin that returns the tip\'s header without verboseData proving it a chain block is not agreeing (it says ' + bare + '); with isChainBlock true it is (before: any header counted)');
+  // the circle: both pins are the nodes in use, and the light client's tip came through pin A. A's "yes" about that tip is its own word; it
+  // counts only if the other node in use has the tip too. A tip verified through another node counts at once.
+  const answer = H.pinAnswer || (async ({ url, verdict }) => verdict(url));
+  const says = map => async u => (u in map ? map[u] : null);
+  const own = await answer({ url: A, tipFrom: A, verdict: says({ [A]: true, [B]: null }), others: [A, B] });
+  const backed = await answer({ url: A, tipFrom: A, verdict: says({ [A]: true, [B]: true }), others: [A, B] });
+  const fromOther = await answer({ url: B, tipFrom: A, verdict: says({ [A]: true, [B]: true }), others: [A, B] });
+  const lone = await answer({ url: A, tipFrom: null, verdict: says({ [A]: true }), others: [A] });
+  ok(own === null && backed === true && fromOther === true && lone === null,
+    'THE FIX (not its own word): a pin agreeing with a tip the light client verified through that same pin says nothing (' + own + ') unless another node in use has the tip; a tip verified through another node counts (before: the pin vouched for its own tip)');
+  // the same through recheckPins: a pin that waits is not admitted on its own word
+  const w = mem();
+  w.setItem('kb.nodes.testnet-10', JSON.stringify([A]));
+  w.setItem('kb.nodes.seen.testnet-10', JSON.stringify({ [A]: { at: T0 - 2 * DAY, agreed: null } }));
+  for (let i = 0; i < 3; i++) await H.recheckPins({ storage: w, rec, tip: 'ab'.repeat(32), now: T0 + i * 10000, ask: u => answer({ url: u, tipFrom: A, verdict: says({ [A]: true }), others: [A] }) });
+  ok(H.pinnedNodes(rec, w, T0 + 60000).length === 0 && H.ownPins(w, 'testnet-10', T0 + 60000).waiting[0].agreed === null,
+    '...so a waiting pin whose "yes" only its own tip backs stays waiting, not admitted');
+  ok(/pinAnswer\(\{ url, tipFrom: before\.from, verdict, others: inUse \}\)/.test(loaderSrc) && /from: \(active && active\.url\) \|\| null/.test(fs.readFileSync(new URL('../src/chain/lightclient.js', import.meta.url), 'utf8')),
+    '...and the light client records which node its tip came through, which the loader hands to the check');
+
+  // READER RULES 7: an app is handed only orders the page would sign (2,000 bytes for every kind; no back, no batch)
+  const RR = await import('../src/lane/readerrules.js'), S = await import('../src/chain/sender.js');
+  const hex = o => Buffer.from(S.encodeOrder(o)).toString('hex');
+  const big = n => 'x'.repeat(n);
+  const back = hex({ t: 'back', d: big(3000) }), batch = hex({ t: 'batch', d: big(3000) }), paint2k = hex({ t: 'paint', d: big(1950) }), paint3k = hex({ t: 'paint', d: big(2100) }), odd = hex({ t: 'Paint!', x: 1 });
+  const r7 = RR.READER_RULE_SETS[7], r6 = RR.READER_RULE_SETS[6];
+  const take = (p, r) => !!RR.readerOrder(p, r);
+  ok(!!r7 && !take(back, r7) && !take(batch, r7) && take(paint2k, r7) && !take(paint3k, r7) && !take(odd, r7) && take(back, r6) && take(batch, r6) && RR.READER_RULES === 7
+    && RR.readerRulesOf({ readerRules: 6 }).version === 6 && RR.readerRulesOf({ readerRules: 7 }).version === 7,
+    'THE FIX (reader rules 7): under 7 an app is handed only orders the page would sign (a 3,000-byte back or batch order is refused, a 2,000-byte paint taken, a 2,100-byte one refused); 6 keeps its rules and stays selectable (before: back had no cap, batch 4,000 bytes)');
+  const replaySrc = fs.readFileSync(new URL('../src/lane/replay.js', import.meta.url), 'utf8');
+  ok((replaySrc.match(/readerOrder\(t\.payload, rules\)/g) || []).length === 2, '...and the replay applies the record\'s version when it decides what is an order');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

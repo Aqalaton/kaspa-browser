@@ -2,6 +2,7 @@
 // orders an app may ask the browser to sign. The browser reads the lane with src/lane/replay.js, which keeps every order of the lane with the tick it
 // landed on; replaying those events (advance to e.t, apply e.o as e.a) gives the state the app's rules give.
 import { encodeOrder, payloadDepth, hasBadKey, MAX_DEPTH } from '../chain/sender.js';
+import { APP_REFUSED_KINDS, APP_KIND } from '../lane/readerrules.js';
 import { WORDS } from './bip39-english.js';
 
 // an event: { t, a, o, p, c? } (p: how its sender was proven, README "proof levels"; c: 1 when the lane itself proves the sender, below); h: 1 when
@@ -61,7 +62,7 @@ export function replayEvents(rules, startTick, events, tick) {
 // ---- the messages between the loader and an app (both directions carry kb: 1)
 export const KB = 1;
 /** Order kinds an app may never send: the engine's own (snapshots, votes, checkpoints, saves...). */
-export const ENGINE_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'part', 'chunk', 'snap', 'challenge', 'save', 'back', 'batch', 'world', 'genesis', 'upgrade', 'fork', 'pause']);
+export const ENGINE_KINDS = APP_REFUSED_KINDS;   // kept in src/lane/readerrules.js: reader rules 7 hand an app only what this page would sign
 export const ORDER_MAX_CHARS = 2000;
 /**
  * Why the loader refuses to sign this order for an app, or null. The same limits every reader applies (src/chain/sender.js decodeOrder, src/lane/
@@ -70,7 +71,7 @@ export const ORDER_MAX_CHARS = 2000;
  */
 export function orderRefusal(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return 'an order is a plain object';
-  if (typeof o.t !== 'string' || !/^[a-z][a-z0-9_-]{0,23}$/.test(o.t)) return 'an order needs a short lower-case kind `t`';
+  if (typeof o.t !== 'string' || !APP_KIND.test(o.t)) return 'an order needs a short lower-case kind `t`';
   if (ENGINE_KINDS.has(o.t)) return 'apps may not send the engine\'s own orders (' + o.t + ')';
   let text; try { text = JSON.stringify(o); } catch { return 'the order cannot be written down'; }
   const bytes = encodeOrder(o).length;

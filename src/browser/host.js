@@ -166,7 +166,13 @@ export async function recheckPins({ storage, rec, shipped = false, tip, ask, str
   }
   return out;
 }
-/** For recheckPins' `ask`: true if `node` has block `tipHash` as a chain block, false if it answers that it has not, null if it does not answer. */
+/**
+ * For recheckPins' `ask` (through pinAnswer, below): true if `node` has block `tipHash` as a chain block, false if it answers that it has not, null
+ * if it does not answer. PROOF, NOT A HEADER (twenty-first review, 1 Dec 2026): a header alone counted as "yes", so a node could agree by
+ * returning any header it was asked about, without saying where the block stands; now only a block whose verboseData says isChainBlock === true
+ * is a "yes" (an honest node always sends verboseData with getBlock). A header without that proof is a "no": the node answered, and did not
+ * show the block on its chain.
+ */
 export async function pinVerdict(node, tipHash, ms = 6000) {
   let timer = null;
   const late = new Promise(r => { timer = setTimeout(() => r('late'), ms); });
@@ -174,9 +180,36 @@ export async function pinVerdict(node, tipHash, ms = 6000) {
     const got = await Promise.race([node.getBlock({ hash: tipHash, includeTransactions: false }).then(x => x, e => ({ err: e })), late]);
     if (got === 'late') return null;
     if (got && got.err) return /not found|cannot find|unknown|no such|does not exist|missing/i.test(String((got.err && got.err.message) || got.err)) ? false : null;
-    const b = got && got.block;
-    return !!(b && b.header && !(b.verboseData && b.verboseData.isChainBlock === false));
+    return chainProof(got && got.block);
   } finally { clearTimeout(timer); }
+}
+const chainProof = b => !!(b && b.header && b.verboseData && b.verboseData.isChainBlock === true);
+/** Do node addresses `a` and `b` name one node? (scheme, host and port, path without a trailing slash; case-insensitive host) */
+export function sameNode(a, b) {
+  const key = u => { try { const x = new URL(String(u).replace(/^ws/i, 'http')); return x.protocol + '//' + x.host.toLowerCase() + x.pathname.replace(/\/+$/, ''); } catch { return String(u); } };
+  return !!a && !!b && key(a) === key(b);
+}
+/**
+ * A PIN'S AGREEMENT IS NOT ITS OWN WORD (twenty-first review, 1 Dec 2026). A pin was asked whether it had the light client's verified tip; but
+ * once two pins are the nodes in use, that tip came from them (rpcSource of the first node, or of the second), so a pin vouched for a tip it had
+ * served itself: circular. Now a "yes" from pin `url` counts only if the tip was verified through a node OTHER than `url`: `tipFrom` (the node
+ * the light client verified the tip through, lightclient.js status().tip.from) is not `url`, or another node in use (`others`: the first node
+ * and the second, whether pinned or named by the resolver) also has the tip as a chain block. Otherwise the answer says nothing (null): the pin
+ * keeps waiting, or, if admitted, is not struck either. A "no" counts as before (the tip is work-checked, so a pin without it is behind or on a
+ * branch of its own). `verdict(url)`: pinVerdict for that node (the caller asks each node once a round). What this cannot do: tell two nodes of
+ * one operator apart. Against a malicious operator who runs both pins, the day's wait (PIN_DELAY_MS) is the main guard; this check catches an
+ * honest node that drifted onto another chain, and a single pin that serves a branch the other node in use does not have.
+ */
+export async function pinAnswer({ url, tipFrom = null, verdict, others = [] }) {
+  let v = null; try { v = await verdict(url); } catch { v = null; }
+  if (v !== true) return v;
+  if (tipFrom && !sameNode(tipFrom, url)) return true;
+  for (const o of others) {
+    if (!o || sameNode(o, url)) continue;
+    let w = null; try { w = await verdict(o); } catch { w = null; }
+    if (w === true) return true;
+  }
+  return null;
 }
 
 /**
@@ -254,7 +287,7 @@ export function importPins(storage, text, nowMs = Date.now()) {
 }
 /** Does `node` have block `tipHash` on its chain? (for notePinCheck; false when it does not answer) */
 export async function pinAgrees(node, tipHash) {
-  try { const b = (await node.getBlock({ hash: tipHash, includeTransactions: false })).block; return !!(b && b.header && !(b.verboseData && b.verboseData.isChainBlock === false)); } catch { return false; }
+  try { return chainProof((await node.getBlock({ hash: tipHash, includeTransactions: false })).block); } catch { return false; }
 }
 /** The bar's warning while pins wait (ownPins `waiting`), or ''. */
 export function pinWarning(waiting, when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') {
@@ -290,10 +323,24 @@ export const isValueOrder = (rec, order, asked = false) => asked === true
 // node was checked against a node the resolver's operator may run: A2 rested on that one pin alone, and a pin is what an attacker scripts. Now a
 // value-bearing transaction needs two admitted pins (both nodes chosen, none from the resolver). The message points to the pin panel, never to
 // the developer tools (THE PIN PANEL, above).
+// THE NODES IN USE, NOT THE PINS ADMITTED (twenty-first review, 1 Dec 2026): the count of admitted pins was read when the person signed, but the
+// two nodes are connected once a tab (the first node, then the second: connectWitness, which takes the resolver's with fewer than two pins). A
+// tab opened with one admitted pin had the resolver's node as its second; when another pin's day passed while it was open, two pins were
+// admitted and value signed, still checked against the resolver's node. Now `nodes` ([first node's url, second node's url], the ones in use)
+// must BOTH be admitted pins, and two different nodes. Pins admitted after the tab connected are not used until a reload, and the refusal says
+// so. Without `nodes` (older callers) only the count is judged.
 export const VALUE_PINS = 2;
-export function valueRefusal({ value, pins }) {
+export function valueRefusal({ value, pins, nodes }) {
   const n = Array.isArray(pins) ? pins.length : 0;
-  if (!value || n >= VALUE_PINS) return null;
+  if (!value) return null;
+  if (n >= VALUE_PINS && Array.isArray(nodes)) {
+    const [first, second] = nodes, pinned = u => !!u && pins.some(p => sameNode(p, u));
+    if (pinned(first) && pinned(second) && !sameNode(first, second)) return null;
+    return 'this app marks this transaction as carrying value, and two nodes you pinned are admitted, but this tab connected before they were: it uses '
+      + [first, second].map(u => (u ? hostOf(u) + (pinned(u) ? ' (pinned)' : ' (not pinned: named by Kaspa\'s public resolver)') : 'no second node')).join(' and ')
+      + (first && second && sameNode(first, second) ? ', which are one node' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Other transactions still sign';
+  }
+  if (n >= VALUE_PINS) return null;
   return 'this app marks this transaction as carrying value, and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by Kaspa\'s one public resolver)' : 'both nodes were named by Kaspa\'s one public resolver')
     + ', whose operator could show you a false state: nothing of value is signed until two nodes you trust are pinned and admitted (the Nodes button on the bar; '
     + 'a pin counts a day after you add it, once it agrees with the chain this page verified). Never paste anything into the browser\'s console to do it. Other transactions still sign';

@@ -132,7 +132,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       for (const i of coinOutputs(rules, spks)) { const kk = id + ':' + i; outs.set(kk, blueNow === null ? { s: spks[i].spk, n: sn } : { s: spks[i].spk, n: sn, b: String(blueNow) }); undo.added.push(kk); }
       // what every reader refuses (readerrules.js readerOrder: not an order, too long, the engine's own kinds) is skipped BEFORE its sender is
       // looked at: no signature check, no mining proof (REFUSALS FIRST)
-      const o = readerOrder(t.payload);
+      const o = readerOrder(t.payload, rules);
       if (!o) continue;
       // the sender. A feed's transactions were checked as they came (lanefeed.js checkTx). A node's are checked here: the signature of the first input
       // must match the coin the node says it spends (Kaspa's signature hash commits to that coin), and the address is worked out from that coin's
@@ -252,7 +252,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
   async function proveMined(blocks) {
     for (const cb of blocks) for (const t of cb.acceptedTransactions || []) {
       if (!isLaneTx(t, sub) || t.fromFeed) continue;
-      if (!readerOrder(t.payload)) continue;                          // refused by every reader: its signatures decide nothing (REFUSALS FIRST)
+      if (!readerOrder(t.payload, rules)) continue;                          // refused by every reader: its signatures decide nothing (REFUSALS FIRST)
       const bh = t.verboseData && t.verboseData.blockHash;
       const m = bh ? await minedBlock(String(bh).toLowerCase()) : { why: 'the node did not say which block mined it' };
       const path = m.hashes && m.hashes.has(txHash(t)) ? await linkedTo(cb, String(bh).toLowerCase()) : undefined;

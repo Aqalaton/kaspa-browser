@@ -47,6 +47,13 @@
 //      storage mass. Four inputs to four outputs of like value avoid the storage mass (6,622 + 6,214 grams: 0.0032 KAS a coin), with no such
 //      bound. Filling the set from empty, 50,000 coins, costs some 105 KAS; each later wave of 12,500 coins some 26 KAS. Since the set is the
 //      same in every reader, the page sees when its own coin has gone and re-enters (src/browser/host.js RE-ENTRY). 5 stays selectable.
+//   7  as 6, and an app is handed ONLY ORDERS THIS PAGE WOULD SIGN (twenty-first review, 1 Dec 2026): every kind at most ORDER_CHARS bytes as
+//      sent, a kind `t` of the page's form (a lower-case letter, then up to 23 of a-z 0-9 _ -), none of the kinds the page refuses to sign for an
+//      app (APP_REFUSED_KINDS, src/browser/protocol.js orderRefusal). Under 1 to 6 the reader followed the engine's indexer: `back` orders had no
+//      size cap at all (up to what a transaction's payload holds) and `batch` 4,000 bytes, though the page signs neither kind for an app and no
+//      order over 2,000 bytes; only a sender other than this page could make them, and every reader still decoded, checked and handed them over.
+//      So under 7 what a flood costs a reader, and what an app must replay, is bounded by the same 2,000 bytes an order as the page's own sends.
+//      6 stays selectable.
 // MANDATORY PINNING (sixteenth review). A record that names no version was read under the browser's current version, so the same record read
 // differently in each browser version. From the sixteenth review one created before PIN_REQUIRED_FROM got version 1, a fixed meaning, with a
 // warning; one created on or after it was refused.
@@ -61,21 +68,32 @@ export const ORDER_CHARS = 2000;               // an app order (encoded, it is t
 const BIG_KINDS = new Set(['back', 'save', 'snap', 'chunk', 'part', 'copy']);
 export const orderCap = o => (BIG_KINDS.has(o.t) ? Infinity : o.t === 'batch' ? 2 * ORDER_CHARS : ORDER_CHARS);   // as the engine's indexer
 export const ENGINE_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'save', 'part', 'chunk', 'snap', 'challenge']);
+// the kinds the page never signs for an app (src/browser/protocol.js orderRefusal), and the form of a kind it signs: under reader rules 7
+// (`orders: 'page'`) an app is handed nothing else
+export const APP_REFUSED_KINDS = new Set(['ckpt', 'cv', 'want', 'copy', 'part', 'chunk', 'snap', 'challenge', 'save', 'back', 'batch', 'world', 'genesis', 'upgrade', 'fork', 'pause']);
+export const APP_KIND = /^[a-z][a-z0-9_-]{0,23}$/;
 
 /**
  * REFUSALS FIRST (thirteenth review). The order a lane transaction carries, or null when every reader refuses it: no payload of ours, not JSON,
  * nested too deep, a reserved key, too long, or one of the engine's own kinds. A refused transaction is never handed to an app, so who sent it
  * does not matter: readers skip its signature check (and its mining proof) altogether. Its outputs still count as lane coins: its id covers them.
  */
-export function readerOrder(payload) {
+// `rules` (a READER_RULE_SETS entry): under 7 (`orders: 'page'`) the page's own limits (ONLY ORDERS THIS PAGE WOULD SIGN); without, 1 to 6's.
+// A caller that only decides whether to check a sender (lanefeed.js checkTx) may pass none: it then checks a superset, which costs, never changes.
+export function readerOrder(payload, rules = null) {
   const o = decodeOrder(payload || '');
   if (!o) return null;
+  if (rules && rules.orders === 'page') {
+    if (String(payload || '').length > 2 * ORDER_CHARS) return null;   // the page's limit, for every kind
+    if (typeof o.t !== 'string' || !APP_KIND.test(o.t) || APP_REFUSED_KINDS.has(o.t)) return null;
+    return o;
+  }
   if (String(payload || '').length > 2 * orderCap(o)) return null;     // an ordinary order padded with junk: ignored
   if (ENGINE_KINDS.has(o.t)) return null;                             // the engine's own kinds are not app orders
   return o;
 }
 
-export const READER_RULES = 6;                 // this browser's current version
+export const READER_RULES = 7;                 // this browser's current version
 export const PIN_REQUIRED_FROM = '2026-12-01T00:00:00Z';   // when pinning became mandatory (for the refusal's wording: every lane record must pin, readerRulesOf)
 export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
 export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
@@ -89,6 +107,7 @@ export const READER_RULE_SETS = Object.freeze({
   4: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', from: 'review15' }),
   5: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, from: 'review16' }),
   6: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, cap: COIN_CAP, from: 'review18' }),
+  7: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, cap: COIN_CAP, orders: 'page', from: 'review21' }),
 });
 
 /**
