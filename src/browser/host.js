@@ -328,19 +328,20 @@ export const isValueOrder = (rec, order, asked = false) => asked === true
 // tab opened with one admitted pin had the resolver's node as its second; when another pin's day passed while it was open, two pins were
 // admitted and value signed, still checked against the resolver's node. Now `nodes` ([first node's url, second node's url], the ones in use)
 // must BOTH be admitted pins, and two different nodes. Pins admitted after the tab connected are not used until a reload, and the refusal says
-// so. Without `nodes` (older callers) only the count is judged.
+// so. FAIL CLOSED (twenty-second review): without `nodes` as a list (a caller that does not say which nodes it uses) value is refused, never
+// judged by the count alone.
 export const VALUE_PINS = 2;
 export function valueRefusal({ value, pins, nodes }) {
   const n = Array.isArray(pins) ? pins.length : 0;
   if (!value) return null;
-  if (n >= VALUE_PINS && Array.isArray(nodes)) {
+  if (n >= VALUE_PINS && !Array.isArray(nodes)) return 'this app marks this transaction as carrying value, and two nodes you pinned are admitted, but this page could not tell which nodes this tab uses, so nothing of value is signed. Reload this page. Other transactions still sign';
+  if (n >= VALUE_PINS) {
     const [first, second] = nodes, pinned = u => !!u && pins.some(p => sameNode(p, u));
     if (pinned(first) && pinned(second) && !sameNode(first, second)) return null;
     return 'this app marks this transaction as carrying value, and two nodes you pinned are admitted, but this tab connected before they were: it uses '
       + [first, second].map(u => (u ? hostOf(u) + (pinned(u) ? ' (pinned)' : ' (not pinned: named by Kaspa\'s public resolver)') : 'no second node')).join(' and ')
       + (first && second && sameNode(first, second) ? ', which are one node' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Other transactions still sign';
   }
-  if (n >= VALUE_PINS) return null;
   return 'this app marks this transaction as carrying value, and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by Kaspa\'s one public resolver)' : 'both nodes were named by Kaspa\'s one public resolver')
     + ', whose operator could show you a false state: nothing of value is signed until two nodes you trust are pinned and admitted (the Nodes button on the bar; '
     + 'a pin counts a day after you add it, once it agrees with the chain this page verified). Never paste anything into the browser\'s console to do it. Other transactions still sign';
@@ -528,6 +529,7 @@ export function createWatchdog({ onStuck = () => {}, timers = { set: (f, ms) => 
  *   chainHold     why the light client (the paper's work check) holds signing, or null (chainHoldsSigning)
  *   historyHold   why unproven history holds signing, or null (historyHold: the record tolerates it, or the person confirmed)
  *   laneCheck     the lane check's stats: `covered` ({ tip, confirmed }), `stalled`, `clockHold`, `fresh` ({ at })
+ *   viewHold      THE VIEW HOLD (below): the app is dimmed as possibly false, or null
  *   shownTip      the lane tip of the state the app was last sent
  *   fresh, now    the order asks for a fresh state (FRESHNESS), and this page's clock
  * Returns why nothing may be signed, or null. maySign(app) is signingHold(app) === null.
@@ -546,6 +548,7 @@ export function signingHold(a) {
   const c = lc.covered;
   if (!c || c.tip !== (a.shownTip === undefined ? null : a.shownTip)) return NOT_COVERED;
   if (!c.confirmed) return 'the second node has not yet confirmed, as a block of its chain, the block whose lane proof shows the state this app is showing, so nothing was signed; try again in a few seconds';
+  if (a.viewHold) return 'nothing is signed while ' + a.viewHold.why + '; reload to read it through other nodes';
   const stale = a.fresh ? freshProblem(lc.fresh, a.now) : null;
   if (stale) return 'this order asks for the newest state, and ' + stale + ', so nothing was signed; try again in a moment';
   return null;
@@ -557,6 +560,42 @@ export function freshProblem(f, now = Date.now()) {
   return age > FRESH_MS ? 'the latest fresh check is ' + Math.round(age / 1000) + ' s old' : null;
 }
 export const maySign = a => signingHold(a) === null;
+
+/**
+ * THE VIEW HOLD (twenty-second review, 1 Dec 2026). A chain that stopped moving, a tip dated far from this device's clock, and a work check that
+ * cannot verify held SIGNING only: the app went on showing its last state as if current. So two nodes of one attacker could mine the few headers
+ * a false lane needs once (even in advance), stop there, and show that frozen state for as long as the person looked, and one such branch served
+ * every visitor they eclipsed; and on a device the work check should cover, they could make it "unavailable" and show the app under the two-node
+ * reference alone. Now, past VIEW_GRACE_MS, the page stops showing the app's state as current: the app is dimmed behind a banner ("what is shown
+ * may be false"), and its last state is kept only behind that banner. The view is held when
+ *   frozen  the newest verified chain tip has not grown for VIEW_GRACE_MS (`movedAt`, lanefeed.js; measured on this page's clock, so a check that
+ *           hangs counts too; before any tip is verified, from `startedAt`);
+ *   clock   a tip has been held by the wall clock (lanefeed.js tipClockProblem) for VIEW_GRACE_MS in a row;
+ *   chain   the work check is required here but has not verified (chainHoldsSigning) for VIEW_GRACE_MS in a row.
+ * It lifts by itself when the condition ends (the tip moves on, the clock agrees, the work check verifies); nothing is signed meanwhile (signingHold).
+ * What it leaves: within the grace the last state shows as current, so a frozen false lane is shown for at most a minute; keeping a false
+ * branch moving past the checks costs its mining, every hour (the paper's section 6.4).
+ */
+export const VIEW_GRACE_MS = 60000;
+export function createViewGuard({ grace = VIEW_GRACE_MS, startedAt = Date.now() } = {}) {
+  const since = { clock: null, chain: null };
+  const secs = ms => Math.round(ms / 1000);
+  return {
+    /** null, or { kinds: ['frozen' | 'clock' | 'chain', ...], why, since } (since: when the oldest of them began, on this page's clock) */
+    judge({ now = Date.now(), movedAt = null, clockHold = null, chainHold = null } = {}) {
+      const from = movedAt === null || movedAt === undefined ? Number(startedAt) : Number(movedAt);
+      since.clock = clockHold ? (since.clock === null ? now : since.clock) : null;
+      since.chain = chainHold ? (since.chain === null ? now : since.chain) : null;
+      const kinds = [], why = [], starts = [];
+      if (now - from > grace) { kinds.push('frozen'); why.push('the chain has not moved for ' + secs(now - from) + ' s'); starts.push(from); }
+      if (since.clock !== null && now - since.clock > grace) { kinds.push('clock'); why.push('for ' + secs(now - since.clock) + ' s ' + clockHold); starts.push(since.clock); }
+      if (since.chain !== null && now - since.chain > grace) { kinds.push('chain'); why.push('the chain cannot be checked for ' + secs(now - since.chain) + ' s (' + chainHold + ')'); starts.push(since.chain); }
+      return kinds.length ? { kinds, why: why.join('; and '), since: Math.min(...starts) } : null;
+    },
+  };
+}
+/** The banner over a held app (THE VIEW HOLD): what the person reads instead of the app's state. */
+export const viewHoldText = v => (v ? v.why.charAt(0).toUpperCase() + v.why.slice(1) + '. The app is dimmed and nothing is signed until the chain is current again; reload to read it through other nodes' : '');
 
 /** What a record asks the library to do when a rule throws (client.js ON_THROW): 'skip' only if it says so, else 'halt'. */
 export const onThrowOf = rec => (rec && rec.onThrow === 'skip' ? 'skip' : 'halt');
@@ -651,7 +690,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // must not show lane activity the feed has not sent; and each stretch of the lane's history is proven at its last block (src/chain/lanefeed.js)
   // A failed check HALTS the app: it gets no more orders and is told why, and the loader signs nothing more for it (stats.lie). Reading again
   // (a reload) is the way on; the loader then skips the feed that failed.
-  let sent = [], stopped = false, minedTimer = null, shown = null;   // shown: the lane entry the app's state reflects (what it was last sent)
+  let sent = [], stopped = false, minedTimer = null, viewTimer = null, shown = null;   // shown: the lane entry the app's state reflects (what it was last sent)
   // Orders in a stretch of history no node could prove (older than nodes keep, before a quiet spell longer than the finality window: lanefeed.js
   // checkStretches 'gone') rest on their source alone, whatever their sender's proof: such a stretch could have been made up whole. They are still
   // replayed and shown, marked p: 'unproven' (for showing people: an app's state rules never read p, only the lane-intrinsic c, which this keeps:
@@ -659,7 +698,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const marked = ev => markUnproven(ev, idx.stretches, stats.history && stats.history.states);
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
-    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer); wd.stop();
+    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer); clearInterval(viewTimer); stats.viewHold = null; wd.stop();
     post({ kb: KB, type: 'halt', why });
     if (stats.lieBy === 'feed') judgeFeed().then(() => onStatus({ ...stats })); else onStatus({ ...stats });
   };
@@ -710,6 +749,15 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const toApp = m => { if (stats.lie) return; post(m); wd.sent(m.events ? m.events.length : 0, m.type === 'tick' ? 'tick ' + m.tick : m.type === 'reset' ? 'a full list of ' + m.events.length + ' orders' : m.events.length + ' orders from number ' + m.from); };
   const sendAll = () => { if (stats.lie) return; const ev = view(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; toApp({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick, onThrow: stats.onThrow }); };
   sendAll();
+  // THE VIEW HOLD (above): judged every second on its own timer, so a feed or a node that never answers (a poll or a check that hangs) cannot stop it
+  const guard = createViewGuard();
+  const judgeView = () => {
+    if (stopped || stats.lie) return;
+    const was = stats.viewHold, v = guard.judge({ now: Date.now(), movedAt: lc.stats.movedAt, clockHold: lc.stats.clockHold || null, chainHold: chainHoldsSigning(lightClient) });
+    stats.viewHold = v;
+    if (v || was) { stats.laneCheck = lc.stats; onStatus({ ...stats, phase: 'live' }); }   // every second while held (the banner counts), and once when it lifts
+  };
+  viewTimer = setInterval(judgeView, 1000);
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
@@ -742,7 +790,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // ... and while the second node has not confirmed, in the latest check, the block whose proof shows the state shown (THE SIGNING PREDICATE, above)
   // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
   const signState = (fresh = false) => ({ halted: !!stats.lie, checked: lc.stats.proofs > 0, crossChecked: !!wit() && lc.stats.witness.checked > 0,
-    chainHold: chainHoldsSigning(lightClient), historyHold: histHold(), laneCheck: lc.stats, shownTip: shown ? shown.tip : null, fresh, now: Date.now() });
+    chainHold: chainHoldsSigning(lightClient), historyHold: histHold(), laneCheck: lc.stats, viewHold: stats.viewHold || null, shownTip: shown ? shown.tip : null, fresh, now: Date.now() });
   const signable = () => maySign(signState(false));
   const freshHold = () => freshProblem(lc.stats.fresh);
   const ready = fresh => maySign(signState(fresh));
@@ -764,7 +812,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     /** RE-ENTRY: is the coin 'txid:index' in this reader's set of lane coins now? and the reader rules this lane is read under */
     coinIn: key => idx.hasCoin(key, lc.stats.tip && lc.stats.tip.atBlue ? lc.stats.tip.atBlue : null), readerRules: rr.rules,
     /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
-    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); clearInterval(viewTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

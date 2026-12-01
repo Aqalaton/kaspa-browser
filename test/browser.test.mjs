@@ -93,8 +93,13 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
     'HTML from strings only through the box\'s own policy; WebTransport and HTMLLinkElement taken away (CI run 46659547594: Firefox sent WebTransport datagrams, WebKit preconnected)');
   const linkOk = await sealApp('<p>a <b>linked</b> list, &lt;link&gt; as text</p><link-card></link-card><script>var s = "<link rel=preconnect>";</script>');
   ok(linkOk.html.includes('<link-card>'), 'markup with the word link, an escaped <link>, a <link-card> element or a link tag inside the script is sealed');
+  const aOk = await sealApp('<abbr>a</abbr><article><aside>&lt;a href&gt;</aside></article><script>var s = "<a href=x>";</script>');
+  ok(aOk.html.includes('<abbr>') && /delete window\.HTMLAnchorElement;delete window\.HTMLAreaElement;/.test(NO_WEBRTC) && /n==="a"\|\|n==="area"/.test(NO_WEBRTC) && /createlink/.test(NO_WEBRTC),
+    'THE FIX (links the pointer presses): <abbr>, <article>, <aside>, an escaped <a> or one inside the script are sealed; the guard refuses the names a and area, deletes their constructors and refuses createLink');
   for (const [what, html] of [['no script', '<p>x</p>'], ['two scripts', '<script>a</script><script>b</script>'], ['a script from elsewhere', '<script src="https://x.example/a.js"></script>'], ['a module script', '<script type="module">a</script>'],
-    ['a preconnect link', '<link rel="preconnect" href="http://x.example"><script>a</script>'], ['an upper-case LINK tag', '<LINK\nrel=dns-prefetch href=//x.example><script>a</script>'], ['a link tag at the end', '<script>a</script><link/>']]) {
+    ['a preconnect link', '<link rel="preconnect" href="http://x.example"><script>a</script>'], ['an upper-case LINK tag', '<LINK\nrel=dns-prefetch href=//x.example><script>a</script>'], ['a link tag at the end', '<script>a</script><link/>'],
+    ['a link to press (twenty-second review)', '<a href="http://x.example/">x</a><script>a</script>'], ['an upper-case A tag', '<A\nHREF=//x.example>x</A><script>a</script>'],
+    ['an area tag', '<map><area href="http://x.example/"></map><script>a</script>'], ['an svg:a tag', '<svg:a href="http://x.example/">x</svg:a><script>a</script>']]) {
     let refused = null; try { await sealApp(html); } catch (e) { refused = e.message; }
     ok(refused, '  an app with ' + what + ' is refused (' + (refused || '').slice(0, 60) + ')');
   }
@@ -637,7 +642,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const isValue = H.isValueOrder || (() => false), refuse = H.valueRefusal || (() => null);
   const vrec = { network: 'testnet-10', lane: { value: ['pay', 'trade'] } };
   const pay = isValue(vrec, { t: 'pay', to: 'x', n: 5 }), paint = isValue(vrec, { t: 'paint' }), asked = isValue(vrec, { t: 'paint' }, true);
-  ok(pay && !paint && asked && /nodes you trust are pinned/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example', 'wss://yours.example'] }) === null && refuse({ value: false, pins: null }) === null,
+  ok(pay && !paint && asked && /nodes you trust are pinned/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example', 'wss://yours.example'], nodes: ['wss://mine.example', 'wss://yours.example'] }) === null && refuse({ value: false, pins: null }) === null,
     'THE FIX (value on resolver nodes): a transaction its record marks as value-bearing (lane.value), or the app sends so, is refused while no node is pinned (both from the public resolver), saying to pin one; with one pinned it signs; a plain transaction signs either way (before: every transaction signed on the resolver\'s nodes)');
   // RE-ENTRY: the page sees its own coin is not in the set; a coin it sent in the last two minutes counts as in
   const need = H.reentryNeed || (() => null), R6 = { senders: 'intrinsic' }, R3 = {};
@@ -658,7 +663,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   // TWO PINS: one admitted pin left the second node to the resolver; a value-bearing transaction now needs two, and the message names the panel
   const refuse = H.valueRefusal;
   const one = refuse({ value: true, pins: [U] }) || '', none = refuse({ value: true, pins: null }) || '';
-  ok(!!one && refuse({ value: true, pins: [U, V] }) === null && /Nodes button/.test(none) && !/kb\.nodes|browser storage|localStorage/.test(none + one) && /console/.test(none),
+  ok(!!one && refuse({ value: true, pins: [U, V], nodes: [U, V] }) === null && /Nodes button/.test(none) && !/kb\.nodes|browser storage|localStorage/.test(none + one) && /console/.test(none),
     'THE FIX (two pins): a value-bearing transaction is refused with only one admitted pin (its second node came from the resolver) and signs with two; the message points to the Nodes panel and warns against the console, never to browser storage (before: one pin signed, and the message said to edit kb.nodes)');
   // A PIN IS CHECKED AT EVERY LANE CHECK: an admitted pin that later stops agreeing is dropped after PIN_STRIKES "no"s in a row; silence says nothing
   const st = mem();
@@ -810,6 +815,22 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'THE FIX (reader rules 7): under 7 an app is handed only orders the page would sign (a 3,000-byte back or batch order is refused, a 2,000-byte paint taken, a 2,100-byte one refused); 6 keeps its rules and stays selectable (before: back had no cap, batch 4,000 bytes)');
   const replaySrc = fs.readFileSync(new URL('../src/lane/replay.js', import.meta.url), 'utf8');
   ok((replaySrc.match(/readerOrder\(t\.payload, rules\)/g) || []).length === 2, '...and the replay applies the record\'s version when it decides what is an order');
+}
+
+// ---- TWENTY-SECOND REVIEW (1 Dec 2026). Falls back to what the old code did, so it FAILS there.
+{
+  const H = await import('../src/browser/host.js');
+  const U = 'wss://mine.example', V = 'wss://friend.example';
+  // FAIL CLOSED: with two admitted pins but no list of the nodes in use, the old code judged the count alone and signed value
+  const noList = H.valueRefusal({ value: true, pins: [U, V] }), notArray = H.valueRefusal({ value: true, pins: [U, V], nodes: U + ',' + V });
+  ok(!!noList && !!notArray && /could not tell which nodes/.test(noList) && H.valueRefusal({ value: true, pins: [U, V], nodes: [U, V] }) === null && H.valueRefusal({ value: false, pins: [U, V] }) === null,
+    'THE FIX (value fails closed): two admitted pins but no list of the nodes this tab uses (missing, or not a list) refuse a value-bearing transaction; with the two pins as the nodes in use it signs; a plain one always does');
+  // THE VIEW HOLD reaches the page: the loader dims the app and the page has the banner
+  const fs = await import('node:fs');
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8'), page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  ok(/showViewHold\(f, !s\.lie && s\.viewHold \? s\.viewHold : null\)/.test(loaderSrc) && /frame\.setAttribute\('inert', ''\)/.test(loaderSrc) && /id="viewheld"/.test(page) && /#view\.viewheld iframe \{ opacity: \.06/.test(page)
+    && /dimmed and nothing is signed/.test(H.viewHoldText ? H.viewHoldText({ why: 'the chain has not moved for 90 s' }) : ''),
+    'THE FIX (view hold, page): a held view dims the app frame (inert, behind a banner saying what it shows may be false); the bar says NOT CURRENT');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

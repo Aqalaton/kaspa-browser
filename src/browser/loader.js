@@ -11,7 +11,7 @@ import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
-  recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia } from './host.js';
+  recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -240,7 +240,22 @@ async function allowApp(name, rec, loggedInForIt = false) {
 const tellMe = (name, post) => { if (S.me && granted.has(name + ':me')) post({ kb: KB, type: 'me', address: S.me }); };
 let boxSink = null;                    // where the open app's 'applied' and 'skipped' answers go (host.js hostLane onBind)
 let hosting = null, kasiaStarting = null;   // the frame a lane host / a Kasia host is being started for (one at a time, per app)
-const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (kasiaXc) { kasiaXc.stop(); kasiaXc = null; } hosting = kasiaStarting = null; boxSink = null; conflictOn = null; if (frame) { frame.remove(); frame = null; } };
+// THE VIEW HOLD (host.js): past its grace the app's frame is dimmed and inert behind a banner saying what is shown may be false; the last state can
+// be looked at, still dimmed, only behind that banner. It lifts when the lane check says the chain is current again (or the app is left).
+function showViewHold(f, v) {
+  const on = !!v && !!frame && frame === f, view = $('view');
+  view.classList.toggle('viewheld', on);
+  if (!on) view.classList.remove('peek');
+  if (frame) { if (on) frame.setAttribute('inert', ''); else frame.removeAttribute('inert'); }
+  $('viewheld').hidden = !on;
+  $('vh-text').textContent = on ? viewHoldText(v) : '';
+}
+document.addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('[data-act="vh-peek"], [data-act="vh-reload"]') : null;
+  if (!b) return;
+  if (b.getAttribute('data-act') === 'vh-reload') location.reload(); else $('view').classList.toggle('peek');
+});
+const stopApp = () => { showViewHold(null, null); if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (kasiaXc) { kasiaXc.stop(); kasiaXc = null; } hosting = kasiaStarting = null; boxSink = null; conflictOn = null; if (frame) { frame.remove(); frame = null; } };
 /** May this app use this ability? Only if its record lists it (`caps`): an app cannot ask for more than its record says. */
 const hasCap = (rec, cap) => !!rec && Array.isArray(rec.caps) && rec.caps.includes(cap);
 // what an app keeps between visits (`store`): the browser keeps it for it (a sealed app has no storage of its own), per app and per address
@@ -351,6 +366,9 @@ window.addEventListener('message', async e => {
         }
         else if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
+        // THE VIEW HOLD (host.js): past its grace the app is dimmed behind a banner, and the bar says it is not current
+        if (!s.lie && s.viewHold) S.phase = '<span class="bad">NOT CURRENT</span>: ' + esc(s.viewHold.why) + ', so what this app shows may be false (dimmed; nothing is signed)';
+        showViewHold(f, !s.lie && s.viewHold ? s.viewHold : null);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const gapNote = h && h.gapsUnproven ? ', <span class="dim">' + h.gapsUnproven + ' quiet spell' + (h.gapsUnproven > 1 ? 's' : '') + ' between stretches not read from a node (a stretch could be missing there)</span>' : '';
         const hist = !h ? '' : h.proven === h.stretches && !h.gapsUnproven ? ', <span class="ok">history proven</span> (every stretch, and every quiet spell between them)'

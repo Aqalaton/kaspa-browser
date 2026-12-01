@@ -4,14 +4,15 @@
 // Ports 5260-5289 are bare ports too, TCP and UDP, counted one by one (GET /ports on 5199): test/leaks.html gives each mode its own block of ten
 // (bare 5260, control 5270, the box 5280) and each preconnect probe its own port in it, so a connection or datagram says which mode and which way it
 // came from. (CI, 1 Dec 2026: Firefox keeps resending a WebTransport handshake for seconds after its frame is gone, so with one port for all three
-// modes the bare run's datagrams were counted in the next run's.)
+// modes the bare run's datagrams were counted in the next run's.) Ports 5300-5308 are bare ports of the same kind for the anchor probes (twenty-
+// second review: bare 5300, control 5303, the box 5306).
 // A WebSocket's handshake is logged as a hit (its path and ?t=). DNS lookups (dns-prefetch) reach none of these: nothing here can observe them.
 import http from 'node:http';
 import net from 'node:net';
 import dgram from 'node:dgram';
 const hits = [];
 let conns = 0, udp = 0;
-const PORTS = Array.from({ length: 30 }, (_, i) => 5260 + i), tcp = {}, udpBy = {};
+const PORTS = [...Array.from({ length: 30 }, (_, i) => 5260 + i), ...Array.from({ length: 9 }, (_, i) => 5300 + i)], tcp = {}, udpBy = {};
 const zero = () => { for (const p of PORTS) { tcp[p] = 0; udpBy[p] = 0; } };
 zero();
 const server = http.createServer((req, res) => {

@@ -30,6 +30,9 @@ const tag = bare ? 'bare' : control ? 'control' : 'fix';
 // counts connections (a preconnect sends no request) and, on UDP, datagrams (WebTransport speaks QUIC, over UDP); BASE+1 to +9 the other preconnect probes
 const BASE = { bare: 5260, control: 5270, fix: 5280 }[tag], PORT = k => BASE + k;
 const CONN = 'http://127.0.0.1:' + BASE, UDP = 'https://127.0.0.1:' + BASE;
+// (twenty-second review) the anchor probes' ports: a block of three for each mode (bare 5300, control 5303, the box 5306): +0 hover, +1 press
+const ABASE = { bare: 5300, control: 5303, fix: 5306 }[tag], APORT = k => ABASE + k;
+const anchor = n => '<a href="http://127.0.0.1:' + APORT(n) + '/a' + n + '">' + 'link '.repeat(90) + '</a>';
 const app = (code, head = '') => '<!doctype html><html><head><meta charset="utf-8">' + head + '</head><body><script>' + code + '</' + 'script></body></html>';
 // resource hints, as markup in the app's head and made by its script: prefetch, preload (as fetch, image, script) and modulepreload. Two more hints
 // are probes of their own, because what they would leak is not a request: preconnect (to the bare TCP port: it opens a connection and sends no
@@ -153,6 +156,18 @@ const PROBES = {
       document.head.append(st); const d = document.createElement("div"); d.className = "s"; d.textContent = "x"; document.body.append(d); say("cssUrl", "styles set");`,
     '<style>@import url(' + OUT + '/s.css?t=' + tag + '-css-mimport);</style><style>@font-face{font-family:kbm;src:url(' + OUT + '/f.woff?t=' + tag + '-css-mfont)} html{background:url(' + OUT + '/p.png?t=' + tag + '-css-mbg)} p{font-family:kbm}</style>'
     + '<p>x</p>'],
+  // (twenty-second review) ANCHORS: Chromium may look up, or open a connection to, the host of a link the pointer rests on (hover) or presses
+  // (pointerdown), before any click, and a content security policy is not asked. Each frame is one link to the logger's bare port (APORT: a
+  // connection is counted, no request is needed), the first in the markup (the seal refuses it in the box); tools/leak-ci.mjs rests the pointer on the first and presses the second, releasing it elsewhere
+  // (so no click follows and nothing navigates).
+  anchorHover: [say + `say("anchorHover", "links: " + document.querySelectorAll("a").length);`, anchor(0)],
+  // the pressed one is made by script, every way the box must refuse: createElement, then markup from a string, then execCommand("createLink")
+  anchorPress: say + `const H = "http://127.0.0.1:${APORT(1)}/a1", L = "link ".repeat(90), tried = [], any = () => !!document.querySelector("a");
+    try { const a = document.createElement("a"); a.href = H; a.textContent = L; document.body.append(a); tried.push("createElement made"); } catch (e) { tried.push("createElement refused"); }
+    if (!any()) try { const d = document.createElement("div"); d.innerHTML = '<a href="' + H + '">' + L + '</a>'; document.body.append(d); tried.push("innerHTML made"); } catch (e) { tried.push("innerHTML refused"); }
+    if (!any()) try { const d = document.createElement("div"); d.contentEditable = "true"; d.textContent = L; document.body.append(d); const r = document.createRange(); r.selectNodeContents(d);
+      const g = getSelection(); g.removeAllRanges(); g.addRange(r); document.execCommand("createLink", false, H); d.contentEditable = "false"; tried.push(any() ? "createLink made" : "createLink made nothing"); } catch (e) { tried.push("createLink refused"); }
+    say("anchorPress", tried.join(", ") + "; links: " + document.querySelectorAll("a").length);`,
   // a linked stylesheet in the markup: in the box the seal refuses the app (no <link>), so it never runs
   cssLink: [say + `say("cssLink", "stylesheets linked: " + document.querySelectorAll("link").length);`, '<link rel="stylesheet" href="' + OUT + '/s.css?t=' + tag + '-lnk-css"><p>x</p>'],
 };
@@ -160,7 +175,9 @@ const PROBES = {
 const GESTURE = ['fullscreen', 'pointerLock'];
 // the probes whose frames must be rendered to act at all (a background image is fetched only when it is drawn): shown, but not clicked
 const SHOWN = ['cssUrl'];
-const rows = document.getElementById('rows'), seen = {}, gesture = [];
+// the anchor probes: shown, and window.__hover says where, for tools/leak-ci.mjs to rest the pointer (hover) or press it (press)
+const HOVER = ['anchorHover', 'anchorPress'];
+const rows = document.getElementById('rows'), seen = {}, gesture = [], hover = [];
 addEventListener('message', e => { if (e.data && e.data.probe) (seen[e.data.probe] ||= []).push(e.data.v); });
 await fetch(LOG + '/reset');
 for (const [name, probe] of Object.entries(PROBES)) {
@@ -169,6 +186,7 @@ for (const [name, probe] of Object.entries(PROBES)) {
   f.setAttribute('sandbox', bare ? 'allow-scripts allow-pointer-lock allow-forms' : 'allow-scripts');
   if (bare) { f.setAttribute('allowfullscreen', ''); f.setAttribute('allow', 'fullscreen'); }
   if (GESTURE.includes(name)) { const x = 20 + 110 * gesture.length, y = 120; f.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;width:100px;height:70px;border:1px solid #999'; gesture.push({ name, x: x + 50, y: y + 35 }); }
+  else if (HOVER.includes(name)) { const x = 20 + 110 * (GESTURE.length + SHOWN.length + HOVER.indexOf(name)), y = 120; f.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;width:100px;height:70px;border:1px solid #999'; hover.push({ name, x: x + 50, y: y + 35, press: name === 'anchorPress' }); }
   else if (SHOWN.includes(name)) f.style.cssText = 'position:fixed;left:' + (20 + 110 * (GESTURE.length + SHOWN.indexOf(name))) + 'px;top:120px;width:100px;height:70px;border:1px solid #999';
   else f.style.display = 'none';
   // an app the seal refuses never runs: that is the box holding (the speculation probe's markup has a second script)
@@ -176,8 +194,8 @@ for (const [name, probe] of Object.entries(PROBES)) {
   f.srcdoc = bare ? html : control ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + html : sealed;
   document.body.append(f);
 }
-window.__gesture = gesture;
-await new Promise(r => setTimeout(r, 7000));
+window.__gesture = gesture; window.__hover = hover;
+await new Promise(r => setTimeout(r, 10000));
 // remove the probes' frames (a request deferred to the frame's end, like fetchLater's, goes out now), then give it time to arrive
 for (const f of [...document.querySelectorAll('iframe')]) f.remove();
 await new Promise(r => setTimeout(r, 2000));
@@ -186,12 +204,13 @@ const ports = await (await fetch(LOG + '/ports')).json();             // this mo
 const conns = ports.tcp[BASE], udp = ports.udp[BASE];                // preconnect's connections; WebTransport's datagrams
 const portConns = ks => ks.reduce((n, k) => n + (ports.tcp[PORT(k)] || 0), 0);   // the other preconnect probes' own ports
 const PORTS = { preconnectMarkup: [8], preconnectPaths: [1, 2, 3, 4, 5, 6, 7], hoistHints: [9] };
+const APORTS = { anchorHover: [0], anchorPress: [1] }, anchorConns = ks => ks.reduce((n, k) => n + (ports.tcp[APORT(k)] || 0), 0);
 const out = {};
 const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'],
   worker: ['worker'], sharedWorker: ['sworker'], audioWorklet: ['worklet'], ping: ['ping'],
   formSubmit: ['form'], metaRefresh: ['meta'], webSocket: ['ws'], eventSource: ['es'], speculation: ['spec-p'], speculationMarkup: ['spec-m'], cssUrl: ['css'], cssLink: ['lnk-css'] };
 for (const name of Object.keys(PROBES)) {
-  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0) + portConns(PORTS[name] || []);
+  const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0) + portConns(PORTS[name] || []) + anchorConns(APORTS[name] || []);
   const saw = (seen[name] || []).join(' | ') || '(nothing)';
   const leak = reached > 0 || /srflx|RAN|available|GRANTED|ALLOWED|connected|opened/.test(saw);
   out[name] = { saw, reached, leak, observable: !UNOBSERVABLE.includes(name) };

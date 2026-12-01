@@ -126,10 +126,10 @@ globalThis.fetch = async url => { const body = feedAnswer(String(url)); return {
 // ---- THE APP OPENS: hostLane with the canvas record (it tolerates unproven history), the mock node and the feed
 const canvasRec = { network: NET, created: '2026-11-28T23:46:42.270Z', startHash: START, startDaa: String(START_DAA), readerRules: 3,
   lane: { subnetworkId: SUB, start: null, feeds: [FEED], unprovenHistory: 'tolerate' } };
-async function open(rec) {
+async function open(rec, lightClient = null) {
   const node = mockNode(), posts = [], statuses = [];
   let h = null, err = null;
-  try { h = await hostLane({ kaspa: k, rpc: node, rec, post: m => posts.push(m), onStatus: s => statuses.push(s), witness: false, reference: null, lightClient: null }); }
+  try { h = await hostLane({ kaspa: k, rpc: node, rec, post: m => posts.push(m), onStatus: s => statuses.push(s), witness: false, reference: null, lightClient }); }
   catch (e) { err = e; }
   return { h, err, node, posts, statuses };
 }
@@ -155,6 +155,35 @@ async function open(rec) {
   ok(r.h && /older than nodes keep/.test(r.h.historyHold || '') && /mining header's work alone/.test(r.h.historyHold || ''), '...with signing held, saying why');
   ok(/mining header's work alone/.test(historyHold(strictRec, { stretches: 1, gone: 0, gapsUnproven: 0, unlinked: 1 }) || ''), 'an unlinked order alone, in a proven stretch, holds signing for a strict record');
   if (r.h) r.h.stop();
+}
+
+// ---- THE VIEW HOLD in the running app (twenty-second review). The mock node's chain never moves; and a work check required here that stays
+// unavailable. Before, both held signing only and the app's state stayed on show as current; now, past the grace, hostLane says the view is held
+// (stats.viewHold, sent with every status while it lasts), and the page dims the app behind a banner. Old code: stats.viewHold never set.
+{
+  const wait = ms => new Promise(z => setTimeout(z, ms));
+  const realNow = Date.now; let skew = 0;
+  Date.now = () => realNow() + skew;
+  try {
+    const frozen = await open(canvasRec);
+    await wait(1300);
+    const early = frozen.h && frozen.h.stats.viewHold;
+    skew = 120000; await wait(1300);                                   // two minutes later by this page's clock; the chain has not moved
+    const held = frozen.h && frozen.h.stats.viewHold, last = frozen.statuses[frozen.statuses.length - 1];
+    ok(frozen.h && !early && !!held && held.kinds.includes('frozen') && !!(last && last.viewHold),
+      'THE FIX (view hold, running app): a chain frozen past the grace holds the app VIEW (hostLane stats.viewHold, sent to the page), not only signing: ' + (held ? held.why : 'nothing held'));
+    if (frozen.h) frozen.h.stop();
+    skew = 0;
+    const st = { state: 'unavailable', why: 'no node answered', tip: null };
+    const fake = { get state() { return st.state; }, ready: false, required: true, outOfReach: false, target: null, status: () => ({ ...st }), retry() {} };
+    const down = await open(canvasRec, fake);
+    await wait(1300);
+    skew = 70000; await wait(1300);
+    const v = down.h && down.h.stats.viewHold;
+    ok(down.h && !!v && v.kinds.includes('chain') && /cannot be checked/.test(v.why),
+      'THE FIX (view hold, running app): a work check required here and unavailable past the grace holds the view: ' + (v ? v.why : 'nothing held'));
+    if (down.h) down.h.stop();
+  } finally { Date.now = realNow; }
 }
 
 console.log(fails ? fails + ' FAILED' : 'all passed');

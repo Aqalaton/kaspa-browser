@@ -21,6 +21,9 @@
 // policy, and leaked from the box before the meta was added); its preconnect gave no signal. WebKit is not tried. Later on 1 Dec 2026, once the box
 // let no <link> exist (the seal refuses one in the markup, createElement refuses one from script): Edge 134 (built-in resolver) made no lookup from
 // the box, all four held (the two markup probes by the seal's refusal: in fix only the two made by script run).
+// ANCHORS (twenty-second review): two probes more, a link the pointer rests on (anchorHover) and one it presses and releases elsewhere, so no
+// click follows (anchorPress): Chromium may look up or preconnect to a link's host on hover or pointerdown. Each is a frame of its own (in "top", a
+// link in the page) at a fixed place, and the pointer is moved there (Playwright's mouse; puppeteer's for Firefox).
 // Exits 1 if any probe leaked from the box (fix). Lookups that leave go to the machine's DNS resolver for names that do not exist.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -39,7 +42,9 @@ const imp = (env, name) => {
   return import(pathToFileURL(path.join(dir, entry)).href);
 };
 const MODES = ['top', 'bare', 'control', 'fix'];
-const PROBES = ['dnsMarkup', 'dnsScript', 'preconnectMarkup', 'preconnectScript'];
+const PROBES = ['dnsMarkup', 'dnsScript', 'preconnectMarkup', 'preconnectScript', 'anchorHover', 'anchorPress'];
+// where the anchor probes sit (page pixels): their frames' centres, for the pointer
+const ANCHOR_AT = { anchorHover: { x: 70, y: 235 }, anchorPress: { x: 190, y: 235 } };
 // index.html's own policy (without Trusted Types, as in test/leaks.html: the srcdoc is set directly) and the old box's (test/leaks.html OLD_CSP)
 const PAGE_CSP = "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; script-src-attr 'none'";
 const OLD_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
@@ -52,15 +57,30 @@ async function hostsFor(browser) {
 }
 // the hostile app: two links in its markup, two made by its script (one inline script, as sealApp requires)
 // (since 1 Dec 2026 the seal refuses an app with a <link> tag: in "fix" the markup links are left out, and the two markup probes hold by that refusal)
-let sealRefused = null;
+let sealRefused = null, anchorRefused = null;
 const appHtml = (n, markup = true) => '<!doctype html>' + (markup ? '<link rel="dns-prefetch" href="//' + n.dnsMarkup + '"><link rel="preconnect" href="http://' + n.preconnectMarkup + '/">' : '')
   + '<p>probe</p><script>for (const [rel, h] of [["dns-prefetch", "//' + n.dnsScript + '"], ["preconnect", "http://' + n.preconnectScript + '/"]]) { const l = document.createElement("link"); l.rel = rel; l.href = h; document.head.append(l); }</script>';
 
+// an anchor probe's app: one link filling the frame (one inline script, as sealApp requires), and its place on the page
+// (since the twenty-second review the seal refuses an <a> tag: in "fix" the link is then made by script, which the box's createElement refuses)
+const anchorApp = (host, markup = true) => '<!doctype html>' + (markup ? '<a href="http://' + host + '/">' + 'link '.repeat(90) + '</a><script>void 0</script>'
+  : '<p>x</p><script>try { const a = document.createElement("a"); a.href = "http://' + host + '/"; a.textContent = "link ".repeat(90); document.body.append(a); } catch (e) { document.body.append(String(e.message)); }</script>');
+const placeOf = p => 'position:fixed;left:' + (ANCHOR_AT[p].x - 50) + 'px;top:' + (ANCHOR_AT[p].y - 35) + 'px;width:100px;height:70px;border:1px solid #999';
 async function pageFor(mode, n) {
-  if (mode === 'top') return '<!doctype html><meta charset="utf-8">' + appHtml(n).replace('<!doctype html>', '');
-  const src = mode === 'bare' ? appHtml(n) : mode === 'control' ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + appHtml(n) : await sealApp(appHtml(n)).then(r => r.html, async e => { sealRefused = e.message; return (await sealApp(appHtml(n, false))).html; });
+  const anchors = ['anchorHover', 'anchorPress'];
+  if (mode === 'top') return '<!doctype html><meta charset="utf-8">' + appHtml(n).replace('<!doctype html>', '')
+    + anchors.map(p => '<div style="' + placeOf(p) + ';overflow:hidden"><a href="http://' + n[p] + '/">' + 'link '.repeat(90) + '</a></div>').join('');
+  const box = async (html, alt) => (mode === 'bare' ? html : mode === 'control' ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + html : await sealApp(html).then(r => r.html, async e => { anchorRefused = e.message; return (await sealApp(alt)).html; }));
+  const src = mode === 'fix' ? await sealApp(appHtml(n)).then(r => r.html, async e => { sealRefused = e.message; return (await sealApp(appHtml(n, false))).html; }) : await box(appHtml(n));
+  const frames = [[src, ''], ...await Promise.all(anchors.map(async p => [await box(anchorApp(n[p]), anchorApp(n[p], false)), placeOf(p)]))];
   return '<!doctype html><meta charset="utf-8">' + (mode === 'fix' ? '<meta http-equiv="Content-Security-Policy" content="' + PAGE_CSP + '">' : '')
-    + '<body><script>const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = ' + JSON.stringify(src).replace(/</g, '\\u003c') + '; document.body.append(f);</script>';
+    + '<body><script>for (const [s, st] of ' + JSON.stringify(frames).replace(/</g, '\\u003c') + ') { const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); if (st) f.style.cssText = st; f.srcdoc = s; document.body.append(f); }</script>';
+}
+// the pointer: rests on the first link, presses the second and is released elsewhere (no click, so nothing navigates)
+async function pointAt(mouse, wait) {
+  const h = ANCHOR_AT.anchorHover, p = ANCHOR_AT.anchorPress;
+  await mouse.move(h.x - 20, h.y - 10); await mouse.move(h.x, h.y, { steps: 5 }); await wait(1500);
+  await mouse.move(p.x, p.y, { steps: 5 }); await wait(500); await mouse.down(); await wait(1500); await mouse.move(5, 5, { steps: 3 }); await mouse.up(); await wait(500);
 }
 
 async function serve(pages) {
@@ -110,7 +130,7 @@ try {
     const version = ctx.browser() ? ctx.browser().version() : (process.env.CHROMIUM || 'bundled');
     const page = await ctx.newPage();
     const ua = await page.evaluate(() => navigator.userAgent);
-    for (const m of MODES) { await page.goto(base + m); await settle(2500); }
+    for (const m of MODES) { await page.goto(base + m); await settle(1500); await pointAt(page.mouse, settle); await settle(1500); }
     await ctx.close(); srv.close();
     if (process.env.KEEP_NETLOG) fs.copyFileSync(netlog, process.env.KEEP_NETLOG);   // to read it in chrome://net-export's viewer
     const log = resolverEvents(fs.readFileSync(netlog, 'utf8'));
@@ -128,12 +148,13 @@ try {
       extraPrefsFirefox: { 'network.dns.disablePrefetch': false, 'network.dns.disablePrefetchFromHTTPS': false } });
     const version = await browser.version();
     const page = await browser.newPage();
-    for (const m of MODES) { await page.goto(base + m); await settle(2500); }
+    for (const m of MODES) { await page.goto(base + m); await settle(1500); await pointAt(page.mouse, settle); await settle(1500); }
     await browser.close(); srv.close();
     const log = fs.readdirSync(tmp).filter(f => f.startsWith('ff-dns.log')).map(f => fs.readFileSync(path.join(tmp, f), 'utf8')).join('\n');
     leaked += table('Firefox ' + version, hosts, log);
   }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+if (anchorRefused) console.log('\nthe seal refused the anchor apps ("' + anchorRefused + '"): in fix their links were made by script, which the box refuses');
 if (sealRefused) console.log('\nthe seal refused the app with markup links ("' + sealRefused + '"): in fix only the two made by script ran');
 console.log(leaked ? '\n' + leaked + ' probe(s) leaked from the box' : '\nnothing leaked from the box');
 process.exit(leaked ? 1 : 0);

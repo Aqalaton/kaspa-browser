@@ -53,18 +53,27 @@ const NET_NAMES = ['WebTransport', 'WebSocketStream'];
 // replacing a prototype's method later (String.prototype.toLowerCase, Function.prototype.call, RegExp.prototype.exec) changes nothing it does.
 // Where the engine has no Trusted Types (Firefox before 148, Safari before 26) the string sinks are not covered: there an app's innerHTML can
 // still write a <link>, and in such a Safari it would preconnect.
+// LINKS THE POINTER PRESSES (twenty-second review, 1 Dec 2026; tools/dns-leaks.mjs probe anchorPress). Chromium (Chrome 157, Edge 134) looks up the
+// host of an <a href> link the moment the pointer is pressed on it (pointerdown, before any click, and whether or not a click follows), from inside
+// the box, whatever the policy says; a listener that removes the href on pointerdown comes too late (the lookup is made before the event reaches
+// script). Resting the pointer on a link (hover) made no lookup from a frame. So an app could send a few hundred bytes, in a hostname, each time
+// the person pressed on it. The box therefore lets no <a> or <area> element exist either (an app in the box has no use for a link: it cannot
+// navigate, and a button does the rest), by the same means as <link>: the seal refuses the tags in the markup, createElement / createElementNS /
+// createDocument refuse the names, HTMLAnchorElement and HTMLAreaElement are deleted, the string sinks refuse markup holding the tags, and
+// execCommand("createLink") (which makes an <a href> in editable content) is refused. Left: where there are no Trusted Types (above); and a link
+// the PERSON puts in an editable part of an app by pasting or dropping it (the browser makes that element, no script of the app does).
 const NO_HINTS = '(function(d){var C=d.createElement.call,u=function(f){return C.bind.call(C,f)},own=u({}.hasOwnProperty),low=u("".toLowerCase),'
   + 'lix=u("".lastIndexOf),sl=u("".slice),ex=u(/x/.exec),TE=(function(){try{null.f}catch(e){return e.constructor}})(),'
-  + 're=/<(?:[^\\s\\/>]*:)?link(?![^\\s\\/>])|<!entity/,'
+  + 're=/<(?:[^\\s\\/>]*:)?(?:link|a|area)(?![^\\s\\/>])|<!entity/,'
   + 'at=function(o,k){while(o&&!own(o,k))o=o.__proto__;return o},'
-  + 'isLink=function(s){var q=low(s),i=lix(q,":");return (i<0?q:sl(q,i+1))==="link"},'
+  + 'isLink=function(s){var q=low(s),i=lix(q,":"),n=i<0?q:sl(q,i+1);return n==="link"||n==="a"||n==="area"},'
   + 'bad=function(s){return ex(re,low(s))!==null},'
-  + 'no=function(){throw new TE("the box allows no <link> element (a resource hint reaches the network in some browsers)")},'
+  + 'no=function(){throw new TE("the box allows no <link>, <a> or <area> element (a resource hint, or a link pressed, reaches the network in some browsers)")},'
   + 'P=at(d,"createElement"),ce=u(P.createElement),cen=u(P.createElementNS),I=at(d.implementation,"createDocument"),cd=u(I.createDocument);'
   + 'P.createElement=function(n,o){var s=""+n;if(isLink(s))no();return ce(this,s,o)};'
   + 'P.createElementNS=function(ns,n,o){var s=""+n;if(isLink(s))no();return cen(this,ns,s,o)};'
   + 'I.createDocument=function(ns,n,t){var s=n===null?"":""+n;if(isLink(s))no();return cd(this,ns,s,t)};'
-  + 'var X=at(d,"execCommand");if(X){var xc=u(X.execCommand);X.execCommand=function(c,ui,v){c=""+c;if(low(c)==="inserthtml"){v=v===void 0?"":""+v;if(bad(v))no()}return xc(this,c,ui,v)}}'
+  + 'var X=at(d,"execCommand");if(X){var xc=u(X.execCommand);X.execCommand=function(c,ui,v){c=""+c;var l=low(c);if(l==="createlink")no();if(l==="inserthtml"){v=v===void 0?"":""+v;if(bad(v))no()}return xc(this,c,ui,v)}}'
   + 'var html=function(o,k){if(!o||typeof o[k]!=="function")return;var f=u(o[k]);o[k]=function(h,opt){h=""+h;if(bad(h))no();return f(this,h,opt)}};'
   + 'html(at(d.documentElement,"setHTML"),"setHTML");html(P.constructor,"parseHTML");'
   + 'if(d.documentElement.attachShadow)html(at(d.createElement("div").attachShadow({mode:"open"}),"setHTML"),"setHTML");'
@@ -73,13 +82,15 @@ const NO_HINTS = '(function(d){var C=d.createElement.call,u=function(f){return C
 // Then, where the browser has Trusted Types: the box's policy requires them and allows only a policy named "default" (appCsp), and the box makes
 // that policy here, before the app's code, so an app writes HTML from a string only through the test above. An app that replaces `trustedTypes`
 // with a function of its own (a top-level function declaration) only stops its own HTML writes: with no default policy every string sink throws.
-export const NO_WEBRTC = [...RTC_NAMES, ...NET_NAMES, 'HTMLLinkElement', 'XSLTProcessor'].map(n => 'delete window.' + n + ';').join('') + NO_HINTS + '\n';
+export const NO_WEBRTC = [...RTC_NAMES, ...NET_NAMES, 'HTMLLinkElement', 'HTMLAnchorElement', 'HTMLAreaElement', 'XSLTProcessor'].map(n => 'delete window.' + n + ';').join('') + NO_HINTS + '\n';
 
 /** The policy for an app whose one script has this SHA-256 (base64): nothing from the network, no script but that one, and HTML from strings only
  * through the box's own Trusted Types policy (NO_HINTS). */
 export const appCsp = scriptHashB64 => "default-src 'none'; script-src 'sha256-" + scriptHashB64 + "'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types default";
 /** A link tag in the app's markup: refused by the seal (RESOURCE HINTS above). `<link` followed by anything that ends a tag name. */
 const LINK_TAG = /<link(?![^\s/>])/i;
+/** An <a> or <area> tag in the app's markup, also a namespaced one (<svg:a>): refused by the seal (LINKS THE POINTER PRESSES above). */
+const ANCHOR_TAG = /<(?:[^\s/>]*:)?(?:a|area)(?![^\s/>])/i;
 
 /**
  * Seal an app's HTML for the box: refuse it unless it has exactly one plain inline script; put NO_WEBRTC in front of that script; and put the
@@ -93,6 +104,7 @@ export async function sealApp(html) {
   if (scripts[0][1].trim()) throw new Error('the app\'s script must be a plain inline <script> (no src, type or other attributes)');
   if (/<script\b/i.test(text.slice(0, scripts[0].index) + text.slice(scripts[0].index + scripts[0][0].length))) throw new Error('the app has another script tag');
   if (LINK_TAG.test(text.slice(0, scripts[0].index) + text.slice(scripts[0].index + scripts[0][0].length))) throw new Error('the app has a <link> tag: the box allows none (a resource hint reaches the network in some browsers)');
+  if (ANCHOR_TAG.test(text.slice(0, scripts[0].index) + text.slice(scripts[0].index + scripts[0][0].length))) throw new Error('the app has an <a> or <area> tag: the box allows none (pressing a link makes some browsers look its host up)');
   const combined = NO_WEBRTC + scripts[0][2];
   const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combined)))));
   const body = text.slice(0, scripts[0].index) + '<script>' + combined + '</script>' + text.slice(scripts[0].index + scripts[0][0].length);

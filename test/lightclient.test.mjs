@@ -202,6 +202,17 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   const shortForged = LC.createLightClient({ kaspa: k, source: fakeSrc, everVerified: true, anchors: [{ from: 'this page\'s last visit', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt + 6 * 3600000 });
   await shortForged.start();
   ok(shortForged.state !== 'verified' && shortForged.required && !shortForged.outOfReach && chainHoldsSigning(shortForged) !== null, '...but a device six hours away (its anchor within reach) shown a branch with too little work still signs nothing (the downgrade attack: it can make the client unavailable, not bring the weaker check back)');
+  // THE VIEW HOLD (twenty-second review): that downgrade held signing only; the app went on showing its state, judged by the two-node reference the
+  // attacker's nodes supply. Now a work check required here and unavailable past the grace holds the VIEW too (dimmed as possibly false). The
+  // chain is moving all along (movedAt = now), so the work check alone holds it. Old code: no view guard, so nothing holds the view.
+  const H22 = await import('../src/browser/host.js');
+  const T22 = 1_000_000, guard = H22.createViewGuard ? H22.createViewGuard({ startedAt: T22 }) : { judge: () => null };
+  const at = (dt, lc) => guard.judge({ now: T22 + dt, movedAt: T22 + dt, clockHold: null, chainHold: chainHoldsSigning(lc) });
+  const v0 = at(0, shortForged), v30 = at(30000, shortForged), v61 = at(61000, shortForged), vUn = at(65000, un);
+  ok(v0 === null && v30 === null && !!v61 && v61.kinds.join() === 'chain' && /cannot be checked for 61 s/.test(v61.why) && !!vUn && /cannot be checked/.test(vUn.why),
+    'THE FIX (view hold): the work check required here (a device six hours away, or a first visit with a recent build) and unavailable past the grace holds the VIEW, not only signing: ' + (v61 && v61.why));
+  ok(at(66000, viaTwo) === null && at(67000, seen) === null && H22.createViewGuard && H22.createViewGuard({ startedAt: T22 }).judge({ now: T22 + 999999, movedAt: T22 + 999999, chainHold: chainHoldsSigning(stale) }) === null,
+    '...it lifts once the work check verifies; and where no node could verify (anchors older than nodes keep: AWAY, or a first visit with an old build) it holds nothing');
 }
 
 // ---- the lane check with a light client: a proof at a block off the verified chain is a lie; the difficulty is the verified one

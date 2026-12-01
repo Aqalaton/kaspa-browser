@@ -397,6 +397,21 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
       ok(fresh && lc4.stats.stalled && lc4.stats.covered === null, 'a verified tip that has not moved for ' + STALL_MS / 1000 + ' s: the chain counts as stalled and nothing is vouched for (signing waits)');
       head = later; clock += 10000; await lc4.check();
       ok(!lc4.stats.stalled && !!lc4.stats.covered, '...and once the verified tip moves on, it is vouched for again');
+      // THE VIEW HOLD (twenty-second review): a stalled chain held SIGNING only, and the app went on showing its frozen state as current. Now, past
+      // the grace, the page stops showing it as current. Old code: no view guard, so nothing holds the view (the check below fails).
+      const H22 = await import('../src/browser/host.js');
+      const guard = H22.createViewGuard ? H22.createViewGuard({ startedAt: clock }) : { judge: () => null };
+      const viewNow = () => guard.judge({ now: Date.now(), movedAt: lc4.stats.movedAt, clockHold: lc4.stats.clockHold || null, chainHold: null });
+      const t0 = clock, atStart = viewNow();
+      clock += 30000; await lc4.check(); const within = viewNow();       // frozen for 30 s: still within the grace
+      clock += 31000 + 60000; await lc4.check(); const past = viewNow(); // frozen for two minutes, checks still running
+      clock += 600000; const hung = viewNow();                           // ten minutes more with no check finishing at all (a node that never answers)
+      ok(atStart === null && within === null && !!past && past.kinds.includes('frozen') && /has not moved for 121 s/.test(past.why) && !!hung && /has not moved for 721 s/.test(hung.why),
+        'THE FIX (view hold): a frozen tip beyond the grace (' + ((H22.VIEW_GRACE_MS || 60000) / 1000) + ' s) holds the VIEW, not only signing (dimmed as possibly false), checks running or hung; within the grace it shows: ' + (past && past.why));
+      ok(H22.signingHold && /has not moved/.test(H22.signingHold({ checked: true, crossChecked: true, laneCheck: { covered: { tip: 't', confirmed: 'h' } }, shownTip: 't', viewHold: past }) || ''),
+        '...and a held view signs nothing (the signing predicate names it)');
+      head = mineHdr(parent.hash, 0x207fffff, 5200n); clock += 1000; await lc4.check();
+      ok(viewNow() === null, '...it lifts once the verified tip moves on (' + (t0 && 'after ' + Math.round((clock - t0) / 1000) + ' s') + ')');
     } finally { Date.now = realNow; }
   }
 

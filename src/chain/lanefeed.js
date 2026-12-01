@@ -557,6 +557,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       const now = Date.now();
       if (tipDaa !== null && (moved.daa === null || tipDaa > moved.daa)) moved = { daa: tipDaa, at: now };
       stats.stalled = moved.daa !== null && now - moved.at > STALL_MS;
+      stats.movedAt = moved.daa !== null ? moved.at : null;             // when the verified tip last grew (host.js THE VIEW HOLD measures from it)
       // 7. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
       stats.clockHold = clockHold;

@@ -43,12 +43,19 @@ try {
       // (pointer lock first: a frame gone full screen covers the page, and its exit takes a moment)
       const gs = (await page.evaluate(() => window.__gesture)).sort((a, b) => (a.name === 'fullscreen') - (b.name === 'fullscreen'));
       for (const g of gs) { await page.mouse.click(g.x, g.y); await page.waitForTimeout(500); if (await page.evaluate(() => !!document.fullscreenElement || !!document.pointerLockElement)) { await page.keyboard.press('Escape'); await page.waitForTimeout(500); } }
+      // the anchor probes (twenty-second review): the pointer rests on one link, and presses the other and is released elsewhere (no click, no navigation)
+      for (const h of await page.evaluate(() => window.__hover || [])) {
+        await page.mouse.move(h.x - 20, h.y - 10); await page.mouse.move(h.x, h.y, { steps: 5 }); await page.waitForTimeout(1200);
+        if (h.press) { await page.mouse.down(); await page.waitForTimeout(1200); await page.mouse.move(5, 5, { steps: 3 }); await page.mouse.up(); }
+        await page.mouse.move(5, 5);
+      }
       await page.waitForFunction(() => window.__leaks, null, { timeout: 60000 });
       const r = await page.evaluate(() => window.__leaks);
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); result[mode + 'All'] = r.out;
       result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'preconnect', 'preconnectMarkup', 'preconnectPaths', 'hoistHints', 'later'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
       result[mode + 'New'] = ['fullscreen', 'pointerLock', 'worker', 'sharedWorker', 'audioWorklet', 'webTransport', 'ping'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
       result[mode + 'R18'] = ['formSubmit', 'metaRefresh', 'webSocket', 'eventSource', 'speculation', 'speculationMarkup', 'cssUrl', 'cssLink', 'webrtc'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
+      result[mode + 'R22'] = ['anchorHover', 'anchorPress'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
     }
     // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
     // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)
@@ -78,6 +85,7 @@ try {
     for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' hints: ' + result[m + 'Hints']);
     for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' round-4 probes: ' + result[m + 'New']);
     for (const m of ['bare', 'control', 'fix']) console.log('     ' + name.padEnd(9) + m + ' round-18 probes: ' + result[m + 'R18']);
+    for (const m of ['bare', 'control', 'fix']) console.log('     ' + name.padEnd(9) + m + ' anchor probes (hover, press): ' + result[m + 'R22']);
     console.log('     ' + name.padEnd(9) + 'blank frame: bare [' + result.bareAll.blankFrame.saw + '], box [' + result.fixAll.blankFrame.saw + ']');
     const all = Object.keys(result.fixAll), signal = all.filter(k => result.fixAll[k].observable && result.bare.includes(k)), none = all.filter(k => !signal.includes(k));
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;
