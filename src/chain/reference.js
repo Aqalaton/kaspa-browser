@@ -92,7 +92,7 @@ export function checkReference(kaspa, ref, network, nowMs = Date.now(), seen = n
   const timestamp = Number(ref.header.timestamp);
   const useSeen = !!(seen && seen.target > 0n && Number(seen.at) > timestamp);
   const basis = useSeen ? { target: seen.target, at: Number(seen.at) } : { target: v.target, at: timestamp };
-  return { hash: ref.hash, target: v.target, timestamp, daaScore: String(ref.header.daaScore), basis, basisFrom: useSeen ? 'seen' : 'shipped', floor: floorTarget(basis.target, basis.at, nowMs) };
+  return { hash: ref.hash, header: ref.header, target: v.target, timestamp, daaScore: String(ref.header.daaScore), basis, basisFrom: useSeen ? 'seen' : 'shipped', floor: floorTarget(basis.target, basis.at, nowMs) };
 }
 
 /** Fetches and checks the reference served with the page (`reference-header.json`). Throws when it is missing or does not check out. */

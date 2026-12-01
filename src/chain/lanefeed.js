@@ -236,7 +236,10 @@ export function tipStepProblem(prev, cur, easiest = null) {
   return null;
 }
 // `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), applied always, with or without a second node.
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
+// `lightClient` (optional, src/chain/lightclient.js): once it has verified the chain from an anchor, a proof counts only at a block ON that chain, a block
+// it shows is NOT on it is a lie, and the chain's difficulty is the one it verified instead of the build's floor. Until then (or when it could not run)
+// the floor judges, as before; stats.difficulty says which.
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
   // stats.covered: what the LATEST check vouched for, for signing (src/browser/host.js signable): { tip } of the page's newest lane entry that
@@ -260,7 +263,9 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   // its own. Both nodes come from one public list and could both be an attacker's, so neither alone nor the two together may set a reference easier
   // than the floor (and the floor alone judges the first headers). The same rule judges mining blocks (host.js).
   const tipTargets = { node: null, witness: null };
-  const tooEasy = t => { const ref = checkReferenceOf({ ...tipTargets, floor }); return ref !== null && t > ref * EASY_FACTOR; };
+  const lcReady = () => !!(lightClient && lightClient.ready && lightClient.target !== null);
+  const tooEasy = t => { const ref = lcReady() ? lightClient.target : checkReferenceOf({ ...tipTargets, floor }); return ref !== null && t > ref * EASY_FACTOR; };
+  stats.difficulty = 'floor'; stats.onChain = { yes: 0, unknown: 0 };
   // The newest verified tip's DAA score and when (by this page's clock) it last grew: signing waits while it has stood still for STALL_MS.
   let moved = { daa: null, at: 0 };
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
@@ -294,6 +299,14 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       const hv = verifyHeader(kaspa, b.header, hash, ph), pv = verifyHeader(kaspa, p.header, ph);
       if (!hv.ok) return { bad: 'its header failed: ' + hv.why };
       if (!pv.ok) return { bad: 'its parent\'s header failed: ' + pv.why };
+      if (lcReady()) {
+        // the light client: is this block on the chain it verified? (it follows the node first if the block is newer than what it has)
+        let on = lightClient.onChain(hash, b.header.daaScore);
+        if (on === 'unknown' && typeof lightClient.follow === 'function') { await lightClient.follow(); on = lcReady() ? lightClient.onChain(hash, b.header.daaScore) : 'unknown'; }
+        if (on === 'no') return { bad: 'it is not on the chain the light client verified from its anchor (a branch the node shows)' };
+        stats.onChain[on === 'yes' ? 'yes' : 'unknown']++;
+      }
+      stats.difficulty = lcReady() ? 'light client' : 'floor';
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
       try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), blueWork: blueWorkOf(b.header), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }

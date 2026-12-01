@@ -1,0 +1,65 @@
+{
+ "node": "wss://vector-10.kaspa.green/kaspa/testnet-10/wrpc/borsh",
+ "at": "2026-12-01T00:50:51.615Z",
+ "anchorAgeH": 1.4197152777777777,
+ "verify": {
+  "state": "verified",
+  "why": null,
+  "proof": {
+   "mu": 25,
+   "counted": 64,
+   "headers": 155,
+   "share": "97.44%"
+  },
+  "stretch": {
+   "blocks": 323,
+   "headers": 381
+  },
+  "headers": 536,
+  "bytes": 2211402,
+  "ms": 17364
+ },
+ "follow": {
+  "seconds": 60,
+  "blocks": 448,
+  "bytes": 1840947,
+  "state": "verified",
+  "why": null
+ },
+ "dense": {
+  "seconds": 300,
+  "blocks": 1551,
+  "headers": 1609,
+  "bytes": 6496272,
+  "ms": 52642
+ },
+ "deep": [
+  {
+   "hours": 1.939021111111111,
+   "ok": true,
+   "mu": 26,
+   "counted": 37,
+   "headers": 64,
+   "bytes": 263680,
+   "ms": 2365
+  },
+  {
+   "hours": 7.499725833333334,
+   "ok": true,
+   "mu": 28,
+   "counted": 49,
+   "headers": 89,
+   "bytes": 360193,
+   "ms": 3096
+  },
+  {
+   "hours": 7.500591111111111,
+   "ok": true,
+   "mu": 28,
+   "counted": 49,
+   "headers": 89,
+   "bytes": 360193,
+   "ms": 3086
+  }
+ ]
+}

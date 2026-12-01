@@ -8,7 +8,8 @@
     "build": "node tools/reference-header.mjs && vite build && node -e \"require('fs').copyFileSync('dist/index.html', 'dist/404.html')\"",
     "build-app": "node tools/build-app.mjs",
     "reference-header": "node tools/reference-header.mjs",
-    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/archive.test.mjs"
+    "lightclient-bench": "node tools/lightclient-bench.mjs --follow 60 --dense 300 --deep",
+    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/archive.test.mjs && node test/lightclient.test.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^1.3.0",

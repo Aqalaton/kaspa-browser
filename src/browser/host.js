@@ -103,7 +103,8 @@ export function markUnproven(ev, stretches, states) {
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {} }) {   // onTips(target): both nodes' tips verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
+export const LIGHT_WAIT_MS = 45000;      // how long a lane waits for the light client (src/chain/lightclient.js) to finish verifying before going on without it
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null }) {   // lightClient: src/chain/lightclient.js, started by the loader (null: the floor alone, as before)   // onTips(target): both nodes' tips verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
@@ -118,12 +119,19 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const tipTarget = async n => { try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); return v.ok ? v.target : null; } catch { return null; } };
   const refreshTarget = async () => {
     const w = wit(), nt = await tipTarget(rpc), wt = w ? await tipTarget(w) : null, t = referenceTarget({ node: nt, witness: wt, floor });
-    if (t !== null) refTarget = t;
+    // the light client's verified difficulty, once it has one, instead of the floor (it checked the chain under Kaspa's rules from an anchor)
+    if (lightClient && lightClient.ready && lightClient.target !== null) refTarget = lightClient.target; else if (t !== null) refTarget = t;
     if (nt !== null && wt !== null) try { onTips(t); } catch { /* storage: not this page's concern */ }
   };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });
   for (let t = 0; t < WITNESS_WAIT_MS && (wit() === null || wit() === undefined); t += 500) await sleep(500);   // false: none was found
+  if (lightClient) {
+    onStatus({ phase: 'verifying the chain (light client)' });
+    for (let t = 0; t < LIGHT_WAIT_MS && lightClient.state === 'starting'; t += 500) await sleep(500);
+    // a chain that BROKE Kaspa\'s rules is a lying node: no lane from it. One that could not be checked leaves the floor to judge (stats.chain says so).
+    if (lightClient.state === 'refused') throw new Error('the node\'s chain failed the light client: ' + lightClient.status().why + '. Reload to try other nodes');
+  }
   await refreshTarget();
   for (let i = 0; i < 20 && refTarget === null; i++) { await sleep(3000); await refreshTarget(); }
   if (refTarget === null) throw new Error("no node gave a tip that checks out, so the chain's difficulty is unknown: reload to try other nodes");
@@ -168,7 +176,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     post({ kb: KB, type: 'halt', why });
     onStatus({ ...stats });
   };
-  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor,
+  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor, lightClient,
     onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
   // the history is proven again whenever any stretch's last block changes (a new stretch, or a block added to the newest one), not only when their
   // number does: a feed adding orders to a quiet lane's last stretch must meet a proof at its own new block
@@ -197,6 +205,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       shown = idx.world.lane;
       stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length + ev.filter(e => e.h).length; stats.laneCheck = lc.stats;
       stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
+      if (lightClient) {                                               // the light client follows the chain; a rule broken later halts the app too
+        const ls = lightClient.status();
+        stats.chain = { state: ls.state, why: ls.why, anchorFrom: ls.anchorFrom, followed: ls.followed };
+        if (ls.state === 'refused') halt('the light client refused the node\'s chain: ' + ls.why, 'node');
+      }
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));
     }

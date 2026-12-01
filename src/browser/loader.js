@@ -12,6 +12,7 @@ import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
 import { loadReference, nextBasis, saveBasis } from '../chain/reference.js';
+import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
@@ -48,6 +49,7 @@ function bar() {
 }
 
 let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
+let lightClient = null;               // the header light client (src/chain/lightclient.js): verifies the node's chain from an anchor, for lane apps
 let reference = null, kasiaXc = null;  // the build's checked reference header (src/chain/reference.js); Kasia's cross-check of the node (host.js)
 /**
  * A second, independent node, found in the background (once; `again` after none was found). `witness`: null while it is being looked for, false when
@@ -166,10 +168,18 @@ window.addEventListener('message', async e => {
       const store = (() => { try { return window.localStorage; } catch { return null; } })();
       if (!reference) reference = await loadReference(kaspa, rec.network, { storage: store });
       if (!live()) return;
+      // the light client: from the chain block this page verified on its last visit, or the build\'s reference header, to the node\'s tip, under Kaspa\'s
+      // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background; the lane waits for it (host.js LIGHT_WAIT_MS).
+      if (!lightClient) {
+        const saved = store ? loadAnchor(store, rec.network) : null;
+        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), network: rec.network, storage: store, log: t => console.info(t),
+          anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
+        lightClient.begin();
+      }
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
       const keepBasis = t => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now()); saveBasis(store, rec.network, reference.basis); };
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, onStatus: s => {
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';
@@ -178,6 +188,9 @@ window.addEventListener('message', async e => {
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
         S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
+        if (!s.lie && ch) S.lane += ch.state === 'verified' ? ', <span class="ok">chain verified</span> (light client, from ' + esc(ch.anchorFrom) + ')'
+          : ', <span class="dim">chain not verified (' + esc(ch.why || ch.state) + '): difficulty judged by the build\'s floor</span>';
         const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
         if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
         bar();
