@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The signer window (docs/signer.md). It holds the key, on a site of its own, apart from the browser's page and the apps it runs. It talks only to
+     the window that opened it, and only if that window's origin is on its list (main.js). It loads nothing but its own files (the Kaspa SDK among
+     them, from blob: once its pieces are checked), connects nowhere else, and is never framed (main.js refuses to run in a frame; a meta policy
+     cannot say frame-ancestors). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Kaspa signer</title>
+<style>
+  :root { --bg: #111116; --card: #1c1c24; --ink: #ecebe6; --dim: #9b9aa6; --line: #33333e; --ok: #6fd49a; --bad: #ff8a8a; --accent: #49c5b6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 14px 16px 24px; }
+  header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  header .dot { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffe08a, #c99a2e); flex: none; }
+  header b { font-size: 15px; }
+  header .net { font-size: 11px; color: #ffd28a; background: #2e2516; border: 1px solid #5c4520; border-radius: 99px; padding: 1px 8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  .card h2 { margin: 0 0 6px; font-size: 16px; }
+  .dim { color: var(--dim); } .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+  pre { background: #0d0d11; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 38vh; font-size: 12.5px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 8px 0; font-size: 13px; }
+  dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; }
+  label { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: #c9c8d2; margin-top: 8px; }
+  .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  button { background: #2a2a35; color: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 9px 14px; font: inherit; cursor: pointer; }
+  button.main { background: var(--accent); color: #062220; border-color: transparent; font-weight: 650; }
+  .warn { color: #ffd9a3; background: #2a1f12; border: 1px solid #6b4a1c; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+  ul.log { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <header><span class="dot" aria-hidden="true"></span><b>Kaspa signer</b><span class="net">testnet-10</span></header>
+  <section class="card" id="state"><p class="dim" style="margin:0">Starting...</p></section>
+  <section class="card" id="ask" hidden>
+    <h2 id="a-title"></h2>
+    <p class="dim" style="margin:0" id="a-from"></p>
+    <dl>
+      <dt>Lane</dt><dd class="mono" id="a-lane"></dd>
+      <dt>Network fee</dt><dd id="a-fee"></dd>
+      <dt>Pays</dt><dd>nobody: its only output is the change back to you</dd>
+      <dt>From</dt><dd class="mono" id="a-addr"></dd>
+    </dl>
+    <p class="dim" style="margin:0">The order, read from the transaction itself:</p>
+    <pre id="a-order"></pre>
+    <p class="bad" id="a-note" hidden></p>
+    <label id="a-again-box"><input type="checkbox" id="a-again"> <span>Don't ask again for "<span id="a-kind"></span>" orders in this lane <span id="a-limits"></span>.
+      Within that, an app can publish what you type into it without you seeing it: never type your key or secret phrase into an app.</span></label>
+    <div class="row"><button id="a-no">Cancel</button><button id="a-ok" class="main">Sign</button></div>
+  </section>
+  <section class="card" id="done" hidden><p class="dim" style="margin:0 0 4px">Signed in this window:</p><ul class="log" id="log"></ul></section>
+</main>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

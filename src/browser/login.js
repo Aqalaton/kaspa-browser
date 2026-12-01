@@ -161,8 +161,9 @@ function field(labelText, input, hint = '') {
 }
 const busy = (btn, on, text) => { btn.setAttribute('aria-busy', on ? 'true' : 'false'); if (text) btn.textContent = text; };
 
-/** Show the login panel. Resolves { privateKeyHex, address }, or null if the person closes it. */
-export function showLogin(network = 'testnet-10') {
+/** Show the login panel. Resolves { privateKeyHex, address }, or null if the person closes it. `warn`: false in the signer window (signer/),
+ * whose page runs no app, so the warning about sharing a process with apps does not apply there. */
+export function showLogin(network = 'testnet-10', { warn = true } = {}) {
   if (!document.getElementById('kblogin-css')) document.head.append(h('style', { id: 'kblogin-css' }, CSS));
   const d = h('dialog', { id: 'kblogin', 'aria-label': 'Kaspa wallet' }), card = h('div', { class: 'card' }), body = h('div', { class: 'body' });
   const anchor = document.getElementById('wallet');                 // the panel hangs just under the wallet button
@@ -180,7 +181,7 @@ export function showLogin(network = 'testnet-10') {
     const head = (title, sub, step) => [step ? h('div', { class: 'step' }, step) : null, h('h2', {}, title), h('p', { class: 'sub' }, sub)];
     const show = (...els) => { body.textContent = ''; body.append(...els.flat().filter(Boolean)); const f = body.querySelector('input:not([type=checkbox]), button.big, button.main'); if (f) setTimeout(() => f.focus(), 30); };
     // on a browser where an app's box shares this page's process (engine.js): said before any words or key are typed, and before unlocking
-    const sharedWarn = () => { const w = processWarning(); return w ? h('p', { class: 'warn', id: 'kb-process' }, w) : null; };
+    const sharedWarn = () => { const w = warn ? processWarning() : null; return w ? h('p', { class: 'warn', id: 'kb-process' }, w) : null; };
     const enter = (inputs, go) => { for (const el of inputs) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); };
 
     // ---- welcome back

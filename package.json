@@ -6,9 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "node tools/reference-header.mjs && vite build && node -e \"require('fs').copyFileSync('dist/index.html', 'dist/404.html')\"",
+    "build-signer": "vite build --config vite.signer.config.js",
     "build-app": "node tools/build-app.mjs",
     "reference-header": "node tools/reference-header.mjs",
-    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/archive.test.mjs"
+    "test": "node test/browser.test.mjs && node test/seed.test.mjs && node test/lane.test.mjs && node test/senders.test.mjs && node test/archive.test.mjs && node test/signer.test.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^1.3.0",

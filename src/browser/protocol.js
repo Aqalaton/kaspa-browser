@@ -81,6 +81,12 @@ export function secretInOrder(o) {
   return null;
 }
 
+/** Text as the person must see it: characters that reorder or hide text (direction overrides, zero-width marks) shown as \u codes, so an order
+ * cannot look like something it is not. The order signed is the one built from the app's object, not from this text. (The browser's dialogs,
+ * loader.js, and the signer window's, signer/main.js.) */
+export const visible = t => String(t).replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u2028\u2029\u0000-\u0008\u000b-\u001f\u007f-\u009f\u115f\u1160\u3164\uffa0]/gu,
+  c => { const n = c.codePointAt(0); return n > 0xffff ? '\\u{' + n.toString(16) + '}' : '\\u' + n.toString(16).padStart(4, '0'); });
+
 // ---- the markup the browser page writes (loader.js, through its Trusted Types policy "kb-page")
 // Only markup is judged (inside a tag), never text, so an escaped node message that happens to read "on=" or "javascript:" passes. Markup that
 // could make a frame, a script, a handler or a link to script is written as escaped text instead, so it shows and runs nothing.
