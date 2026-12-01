@@ -3,6 +3,27 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 14 (1 Dec 2026): `7e4bd19` and the commit adding this entry
+
+- **Reader rules 3, a bounded coin set** (`src/lane/readerrules.js` coinOutputs, `replay.js`): an output joins the set of lane coins only if
+  it is a plain Schnorr key worth at least 0.1 KAS, among the first four that qualify in its transaction, and the set empties when a new
+  stretch begins (KaspaVerse's rule). Under 1 and 2 every plain output of every lane transaction joined for good, up to some 1,270 a
+  transaction. A reader now holds at most four coins (about 370 bytes each) per lane transaction of the current stretch. Version 3 is the
+  current one; 2 stays selectable. The canvas pins 3: its rules read t, a and o only, and a does not depend on the version.
+- **Kasia off by default in every engine** (`engine.js` kasiaWarning, `loader.js` kasiaAllowed): Firefox's closed DNS does not stop an app
+  that holds the inbox from carrying it out a few bits at a time in transactions. On per app (that version of its code) after a warning.
+- **A reset is what an attacker wants** (`reference.js` lockoutEvidence, resetForEvidence, scheduleReset, applyDueReset; `host.js`
+  onLockout; `loader.js`): Reset chain checks resets at once only on evidence the page checks itself (an anchor older than nodes keep, by the
+  device's clock: forgets the anchor only; tips both nodes know more than four times easier than the floor, seen within the hour: forgets
+  the basis only), and otherwise schedules a full reset a day later, cancellable from the bar. The dialog shows the evidence and says that a
+  reset is what an attacker would want; the bar shows what was reset, when and why.
+- **The signature check stays** for orders whose coin the lane fixes: it is redundant only under A2, and by default two nodes of one attacker
+  can show a branch whose tips commit to transactions no honest node validated (comment in `lanefeed.js`). Replay and flood figures unchanged.
+- `tools/old-code-check.mjs`: the six claims of `7e4bd19` (31 in all).
+- The paper: the default-configuration guarantee leads, in KAS (block rewards of 1 Dec 2026 from the public indexers); the flood priced in
+  bytes; a worked attack; exact KaspaVerse comparisons (throws, branch prices, reset, shared code); the separate-origin loader as the design's
+  direction; Van Acker et al.'s catalogue mapped to the leak probes.
+
 ## Round 13 (1 Dec 2026): `d1093d2`, `eac31d4`
 
 - **No signing on unproven history.** `host.js` historyHold: while a stretch no node could prove feeds an app's state, nothing is signed for

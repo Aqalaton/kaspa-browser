@@ -41,6 +41,12 @@ export const FIXES = [
   { commit: 'd1093d2', what: 'Kastle is not offered at login', test: 'test/browser.test.mjs', check: /THE FIX: the login does not offer Kastle/ },
   { commit: 'd1093d2', what: 'a transaction no reader takes as an order costs no signature check', test: 'test/browser.test.mjs', check: /THE FIX \(refusals first\)/ },
   { commit: 'd1093d2', what: 'one node cannot relabel a made-up recent stretch as too old to prove', test: 'test/lane.test.mjs', check: /THE FIX: a made-up stretch ending minutes ago/ },
+  { commit: '7e4bd19', what: 'reader rules 3 count only plain Schnorr coins of 0.1 KAS or more, the first four a transaction', test: 'test/senders.test.mjs', check: /THE FIX \(bounded coin set\): reader rules 3 count only/ },
+  { commit: '7e4bd19', what: 'under reader rules 3 a new stretch empties the coin set', test: 'test/senders.test.mjs', check: /THE FIX \(bounded coin set\): under reader rules 3 a new stretch/ },
+  { commit: '7e4bd19', what: 'the kasia ability is off by default in every engine, Firefox included', test: 'test/browser.test.mjs', check: /THE FIX: the kasia ability is off by default in every engine/ },
+  { commit: '7e4bd19', what: 'without evidence of a lockout, a reset of chain checks is only scheduled, a day later', test: 'test/lane.test.mjs', check: /THE FIX: with no evidence of a lockout/ },
+  { commit: '7e4bd19', what: 'an anchor older than nodes keep is evidence, and that reset forgets the anchor only', test: 'test/lane.test.mjs', check: /THE FIX: an anchor older than nodes keep is evidence/ },
+  { commit: '7e4bd19', what: 'easy tips both nodes know are evidence, and that reset forgets the basis only', test: 'test/lane.test.mjs', check: /THE FIX: tips both nodes know far easier than the floor/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
