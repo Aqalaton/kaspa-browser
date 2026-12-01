@@ -537,7 +537,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     'THE ATTACK: a re-signed old order in a private mining header, sent with no parent path (and no node keeps the blocks to give one), is not believed from the feed');
   const canvas = await viaFeed([{ ...atk, noLinks: true }], anyTarget, { workSenders: true });
   ok(canvas.senders && canvas.senders[0] === attacker.addr && canvas.proofs[0] === 'mined',
-    '...an app whose record accepts senders proven by work alone (lane.senders "work", the canvas) still takes it, marked p: "mined" (the old behaviour, now labelled)');
+    '...an app whose record accepts senders proven by work alone (lane.senders "work"; the canvas record no longer says so, twentieth review) still takes it, marked p: "mined" (the old behaviour, now labelled)');
   // the real accepting chain block names the real mining block, not the private one: the path cannot be made from it
   const realAcc = acceptOver([minedBlock.hash]);
   const wrong = await viaFeed([{ ...atk, mined: { ...atk.mined, links: linkOf(realAcc) } }]);

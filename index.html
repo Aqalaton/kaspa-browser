@@ -56,6 +56,13 @@
   /* signing dialogs open at the top, over the browser's own bar; their approving buttons stay held (arm.js) until the pointer has moved onto them */
   #confirm, #kconfirm, #perm, #warn { margin: 10px auto auto; }
   dialog button:disabled { opacity: .45; cursor: not-allowed; }
+  #nodesd { max-width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+  #n-list { display: grid; gap: 6px; margin: 8px 0; }
+  #n-list .pin { background: #0d0d11; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; overflow-wrap: anywhere; }
+  #n-list .pin b { display: block; font-size: 13px; }
+  #nodesd input, #nodesd textarea { width: 100%; background: #0d0d11; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: 12.5px ui-monospace, monospace; }
+  #nodesd .row { justify-content: flex-start; flex-wrap: wrap; }
+  @media (max-width: 480px) { #nodes { padding: 6px 8px; } }
   .held { font-size: 12px; color: var(--dim); margin: 6px 0 0; text-align: right; min-height: 1.2em; }
 </style>
 </head>
@@ -65,6 +72,7 @@
     <button id="homebtn" title="home" aria-label="home">&#8962;</button>
     <input id="addr" placeholder="canvas.kaspa" aria-label="app name" autocomplete="off" spellcheck="false">
     <button id="go">Open</button>
+    <button id="nodes" title="nodes you pinned instead of the public resolver">Nodes</button>
     <a id="report" class="btn" href="https://github.com/Aqalaton/kaspa-browser/issues" target="_blank" rel="noopener noreferrer" title="report an app or its content">Report</a>
     <button id="wallet" class="main">Log in</button>
   </div>
@@ -111,6 +119,18 @@
   <div id="w-list"></div>
   <p id="w-msg" aria-live="polite"></p>
   <div class="row"><button id="w-close">Cancel</button></div>
+</dialog>
+<dialog id="nodesd" aria-label="Pinned nodes">
+  <h2>Nodes you pinned (<span id="n-net"></span>)</h2>
+  <p class="bad" style="margin:0 0 6px">Never paste anything into this browser's console (developer tools) because a page, a message or a helper told you to: that is how a wallet is stolen. Pins are added here, and nowhere else.</p>
+  <p class="dim" style="margin:0 0 6px">Pinned nodes are used instead of Kaspa's public resolver, whose operator names both nodes for everyone else. Pin nodes you run or trust: whoever urges you to pin theirs may be the attacker. A pin is used a day after you add it, and only once it agrees with the chain this page verified; it is asked again at every lane check, and one that disagrees is never used again. Transactions an app marks as carrying value need two admitted pins.</p>
+  <div id="n-list"></div>
+  <div class="row"><input id="n-url" placeholder="wss://your-node.example/..." aria-label="node address" autocomplete="off" spellcheck="false"><button id="n-add">Pin this node</button></div>
+  <p id="n-msg" class="dim" aria-live="polite" style="margin:4px 0 0;min-height:1.3em;font-size:12.5px"></p>
+  <p class="dim" style="margin:8px 0 4px;font-size:12.5px">Pins are kept in this browser for this copy of the page only. Every version of the browser on Arweave is a site of its own, so a new version starts with no pins (and checks the chain again from its own built-in header). Copy the line below to carry your pins to another version and paste it there: imported pins wait a day again, because such a line is text anyone could write.</p>
+  <div class="row"><input id="n-export" readonly aria-label="your pins, to copy"><button id="n-copy">Copy</button></div>
+  <div class="row"><input id="n-import" placeholder="kaspa-pins testnet-10 wss://..." aria-label="pins to import" autocomplete="off" spellcheck="false"><button id="n-imp">Import</button></div>
+  <div class="row" style="justify-content:flex-end"><button id="n-close" class="main">Close</button></div>
 </dialog>
 <dialog id="xcheck">
   <h2>Nothing is signed for <span id="x-app"></span> yet</h2>

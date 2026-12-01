@@ -10,7 +10,8 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
+  recheckPins, pinVerdict, pinRows, pinStateText, addPin, removePin, exportPins, importPins } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -26,6 +27,10 @@ import { openSigMemo } from './sigmemo.js';
 import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } from './extsigner.js';
+import { refuseFramed } from './frameguard.js';
+
+// NOT IN ANOTHER PAGE'S FRAME (frameguard.js, twentieth review): framed, the page shows only a link that opens it directly, and nothing else runs
+if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kaspa Browser runs only in a tab of its own');
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -115,26 +120,69 @@ function findWitness(network, again = false, pins = null) {
 // SHIPPED: the records that came in this page's own name list (names.json): only their nodes count at once (host.js RECORD NODES)
 const SHIPPED = new WeakSet();
 const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })(), Date.now(), { shipped: SHIPPED.has(rec) }); return l.length ? l : null; };
-// PINS WAIT (host.js A PIN IS WHAT AN ATTACKER WOULD SCRIPT): the bar names waiting pins' operators with a warning; once a lane check of this page has
-// proved a chain tip, each waiting pin is asked whether it has that tip on its chain (once a page load), and the answer is kept
-let pinsChecked = false;
-async function checkPins(rec, h) {
-  const st = localStore(); if (!st) return;
-  const network = rec.network, waitingNow = () => waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) });
-  S.pins = pinWarning(waitingNow()); bar();
-  if (pinsChecked) return; pinsChecked = true;
-  // the tip must be one the light client verified by its header-chain work check (host.js A PIN IS CHECKED AGAINST THE WORK CHECK), not merely one the
-  // lane check proved through the resolver's nodes; without a verified light client, pins keep waiting
-  for (let i = 0; i < 30 && !pinCheckTip(lightClient) && !h.halted; i++) await new Promise(r => setTimeout(r, 2000));
-  const tip = pinCheckTip(lightClient);
-  if (!tip || h.halted) return;
-  for (const w of waitingNow().filter(x => x.agreed === null)) {
-    let n = null; try { n = await connectNode(kaspa, network, { urls: [w.url], attempts: 1 }); notePinCheck(st, network, w.url, await pinAgrees(n, tip)); } catch { /* not reached: asked again next load */ }
-    if (n) try { n.disconnect().catch(() => {}); } catch { /* gone */ }
-  }
-  S.pins = pinWarning(waitingNow()); bar();
+// PINS WAIT (host.js A PIN IS WHAT AN ATTACKER WOULD SCRIPT): the bar names waiting pins' operators with a warning. A PIN IS CHECKED AT EVERY LANE
+// CHECK (host.js recheckPins, twentieth review): at each lane check every pin still in the running, waiting or admitted, is asked whether it has the
+// light client's verified tip of the round before as a chain block (the tip must be one the work check verified: host.js A PIN IS CHECKED AGAINST
+// THE WORK CHECK). A pin that fails is never used again; if it is one of the two nodes in use (`pinBroke`), nothing more is signed until a reload.
+const pinConns = new Map();            // url -> a connection to that pin, kept for the next round (or the first node / witness when it is that pin)
+const pinStrikes = new Map();          // url -> "no"s in a row (host.js PIN_STRIKES)
+let pinRound = -1, pinBusy = false, pinTipBefore = null, pinBroke = null;
+const showPins = rec => { const st = localStore(); if (!st) return; S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
+async function pinNode(url, network) {
+  if (rpc && rpc.url === url) return rpc;
+  if (witness && witness.url === url) return witness;
+  if (!pinConns.has(url)) pinConns.set(url, connectNode(kaspa, network, { urls: [url], attempts: 1 }).catch(() => { pinConns.delete(url); return null; }));
+  return pinConns.get(url);
 }
-const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
+async function checkPins(rec, h, round) {
+  const st = localStore(); if (!st || !h || h.halted) return;
+  if (round === pinRound || pinBusy) return;                        // one round of asking per lane check, never two at once
+  pinRound = round; pinBusy = true;
+  try {
+    const tip = pinTipBefore; pinTipBefore = pinCheckTip(lightClient);   // ask about the verified tip of the round before: settled on every honest node
+    if (!tip) return;
+    const r = await recheckPins({ storage: st, rec, shipped: SHIPPED.has(rec), tip, strikes: pinStrikes,
+      ask: async url => { const n = await pinNode(url, rec.network); return n ? pinVerdict(n, tip) : null; } });
+    const inUse = [rpc && rpc.url, witness && witness.url].filter(Boolean);
+    const broke = r.failed.find(u => inUse.includes(u));
+    if (broke) pinBroke = new URL(broke.replace(/^ws/, 'http')).host;
+    for (const u of r.failed) { const c = pinConns.get(u); pinConns.delete(u); if (c) c.then(n => { if (n && n !== rpc && n !== witness) try { n.disconnect().catch(() => {}); } catch { /* gone */ } }); }
+  } finally { pinBusy = false; showPins(rec); bar(); }
+}
+// THE PIN PANEL (host.js, twentieth review): the Nodes button. Adds and removes pins by address, shows each pin's state (waiting with the day's
+// countdown, admitted, failed and why), exports and imports them as one line, and warns never to paste anything into the console. Built with DOM
+// calls only (textContent), so no node address is ever written as markup.
+function showNodes() {
+  if (confirming) return;
+  const st = localStore(), d = $('nodesd');
+  const rec = (current && names[current]) || { network: netNow() }, network = rec.network, shipped = SHIPPED.has(rec);
+  $('n-net').textContent = network; $('n-msg').textContent = st ? '' : 'This browser keeps no storage for this page: pins cannot be kept.';
+  const draw = () => {
+    if (!st) return;
+    const rows = pinRows(st, rec, Date.now(), { shipped }), now = Date.now();
+    const els = rows.map(r => {
+      const box = document.createElement('div'); box.className = 'pin';
+      const b = document.createElement('b'); b.textContent = r.url + (r.from === 'record' ? ' (named by this app\'s record)' : '');
+      const t = document.createElement('span'); t.textContent = pinStateText(r, now); t.className = r.state === 'failed' ? 'bad' : r.state === 'admitted' ? 'ok' : 'dim';
+      box.append(b, t);
+      if (r.from === 'you') { const x = document.createElement('button'); x.textContent = 'Remove'; x.style.marginTop = '4px'; x.onclick = () => { removePin(st, network, r.url); $('n-msg').textContent = 'removed ' + r.host; draw(); }; const row = document.createElement('div'); row.append(x); box.append(row); }
+      return box;
+    });
+    const shippedNodes = shipped && Array.isArray(rec.nodes) && rec.nodes.length ? (() => { const p = document.createElement('div'); p.className = 'pin dim'; p.textContent = 'This app\'s record, which came with this page, names ' + rec.nodes.join(', ') + ': used at once, as part of the page.'; return [p]; })() : [];
+    if (!els.length && !shippedNodes.length) { const p = document.createElement('p'); p.className = 'dim'; p.style.margin = '0'; p.textContent = 'No node pinned: both nodes come from the public resolver.'; els.push(p); }
+    $('n-list').replaceChildren(...shippedNodes, ...els);
+    $('n-export').value = exportPins(st, network);
+  };
+  draw();
+  const tick = setInterval(draw, 1000);                                // the day's countdown
+  $('n-add').onclick = () => { if (!st) return; const r = addPin(st, network, $('n-url').value); $('n-msg').textContent = r.ok ? 'pinned: it waits a day, and must agree with the chain this page verifies' : r.why; if (r.ok) $('n-url').value = ''; draw(); };
+  $('n-copy').onclick = () => { $('n-export').select(); try { navigator.clipboard.writeText($('n-export').value).then(() => { $('n-msg').textContent = 'copied'; }, () => { $('n-msg').textContent = 'select the line and copy it'; }); } catch { $('n-msg').textContent = 'select the line and copy it'; } };
+  $('n-imp').onclick = () => { if (!st) return; const r = importPins(st, $('n-import').value); $('n-msg').textContent = r.why ? r.why : r.added.length ? 'imported ' + r.added.length + ' pin' + (r.added.length > 1 ? 's' : '') + ' for ' + r.network + ': each waits a day again' : 'nothing new to import'; if (!r.why) $('n-import').value = ''; draw(); };
+  const done = () => { clearInterval(tick); d.onclose = null; d.close(); confirming = false; ['n-add', 'n-copy', 'n-imp', 'n-close'].forEach(id => { $(id).onclick = null; }); if (current && names[current]) { showPins(names[current]); bar(); } };
+  $('n-close').onclick = done; d.onclose = () => { clearInterval(tick); confirming = false; };
+  confirming = true; d.showModal();
+}
+const LANE_WAIT_MS = 30000;           // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 // THE SIGNING PREDICATE (host.js signingHold): the one condition every signature waits for, and why it is not met
 const notSignable = (h, fresh = false) => (h && typeof h.signHold === 'function' && h.signHold(fresh)) || NOT_COVERED;
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
@@ -298,7 +346,9 @@ window.addEventListener('message', async e => {
         const gapNote = h && h.gapsUnproven ? ', <span class="dim">' + h.gapsUnproven + ' quiet spell' + (h.gapsUnproven > 1 ? 's' : '') + ' between stretches not read from a node (a stretch could be missing there)</span>' : '';
         const hist = !h ? '' : h.proven === h.stretches && !h.gapsUnproven ? ', <span class="ok">history proven</span> (every stretch, and every quiet spell between them)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '') + gapNote;
-        const rrNote = (s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="bad">(' + esc(s.readerRules.warn || 'not pinned by the record') + ')</span>') : '')
+        // OLDER READER RULES ARE SAID ON THE BAR (readerrules.js oldRulesWarning, twentieth review): a record pinning 1, 2 or 3 gets the warning
+        const rrNote = (s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="bad">(' + esc(s.readerRules.warn || 'not pinned by the record') + ')</span>')
+          + (s.readerRules.old ? ' <span class="bad">(' + esc(s.readerRules.old) + ')</span>' : '') : '')
           + (s.skipped ? ', <span class="dim">' + s.skipped + ' order' + (s.skipped > 1 ? 's' : '') + ' its rules threw on, skipped as its record asks</span>' : '');
         S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie && s.lieBy === 'conflict' ? '<span class="bad">' + esc(s.lie) + '</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         if (!s.lie) S.lane += rrNote + (s.history && (s.history.gone || s.history.gapsUnproven) ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
@@ -313,10 +363,12 @@ window.addEventListener('message', async e => {
         const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
         if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
         bar();
+        // A PIN IS CHECKED AT EVERY LANE CHECK (checkPins above): one round of asking for each lane check that ends
+        if (host && s.laneCheck && !s.lie) checkPins(rec, host, s.laneCheck.rounds);
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
       host = h;
-      checkPins(rec, h);                                              // pins the person added wait a day and must agree with the chain (host.js ownPins, RECORD NODES)
+      showPins(rec); bar();                                           // pins wait a day and must agree with the chain (host.js ownPins, RECORD NODES)
     } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'applied') {
@@ -336,6 +388,7 @@ window.addEventListener('message', async e => {
   } else if (m.type === 'send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
     const why = !rec.lane ? 'this app has no lane to send orders into' : !host || !host.checked ? 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has'
+      : pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here until you reload'
       : host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
     // single-node mode signs nothing: the person is told why, and may look for a second node again
@@ -389,6 +442,7 @@ window.addEventListener('message', async e => {
     const go = sendLine.then(async () => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
+      if (pinBroke) throw new Error('the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing was signed');
       if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) throw new Error(notSignable(host, fresh));
       const s = await senderFor(rec);
       // RE-ENTRY (host.js reentryNeed): the page knows when its wallet's coin is not in the lane's set of lane coins; the transaction would then
@@ -447,7 +501,8 @@ window.addEventListener('message', async e => {
     } finally { if (kasiaStarting === f) kasiaStarting = null; }
   } else if (m.type === 'kasia.send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
-    if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me || !kasiaDnsOk(name, rec)) { reply({ ok: false, error: 'not allowed' }); return; }
+    if (!hasCap(rec, 'kasia') || !granted.has(name + ':kasia') || !S.me || !kasiaOn(name, rec)) {   // (until the twentieth review this called kasiaDnsOk, gone since 7e4bd19: every Kasia send threw)
+      reply({ ok: false, error: 'not allowed' }); return; }
     const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
     const why = kasiaRefusal(req);
     if (why) { reply({ ok: false, error: why }); return; }
@@ -685,6 +740,7 @@ const go = () => {
 $('go').addEventListener('click', go);
 $('addr').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 $('homebtn').addEventListener('click', () => goTo(null));
+$('nodes').addEventListener('click', showNodes);
 // The bar's Log in: logging in while an app is open is logging in for it (it may then know the address); already logged in, nothing is told.
 $('wallet').addEventListener('click', async () => {
   if (S.me && outside && outside.focus) { outside.focus(); return; }   // logged in through the signer window: bring it forward

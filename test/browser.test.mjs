@@ -531,7 +531,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   // Kasia is off where DNS leaks from the box (engine.js boxLeaksDns): Chromium, and engines not measured; on in Firefox, where it was measured closed
   const E = await import('../src/browser/engine.js');
   const leaks = E.boxLeaksDns || (() => false), warn = E.kasiaDnsWarning || (() => null);
-  const chromium = { engine: 'chromium', version: 159, shared: false }, gecko = { engine: 'gecko', shared: true }, webkit = { engine: 'webkit', shared: true };
+  const chromium = { engine: 'chromium', version: 159, shared: false }, gecko = { engine: 'gecko', shared: true, trustedTypes: true }, webkit = { engine: 'webkit', shared: true };
   ok(leaks(chromium) && leaks(webkit) && !leaks(gecko) && /DNS/.test(warn(chromium) || ''),
     'the kasia warning names DNS where it leaks from the box (Chromium, and engines not measured)');
   // KASIA OFF BY DEFAULT (fourteenth review): DNS is not the only way out; transactions carry bits. Off in every engine, Firefox included
@@ -637,7 +637,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const isValue = H.isValueOrder || (() => false), refuse = H.valueRefusal || (() => null);
   const vrec = { network: 'testnet-10', lane: { value: ['pay', 'trade'] } };
   const pay = isValue(vrec, { t: 'pay', to: 'x', n: 5 }), paint = isValue(vrec, { t: 'paint' }), asked = isValue(vrec, { t: 'paint' }, true);
-  ok(pay && !paint && asked && /pin a node you trust/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example'] }) === null && refuse({ value: false, pins: null }) === null,
+  ok(pay && !paint && asked && /nodes you trust are pinned/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example', 'wss://yours.example'] }) === null && refuse({ value: false, pins: null }) === null,
     'THE FIX (value on resolver nodes): a transaction its record marks as value-bearing (lane.value), or the app sends so, is refused while no node is pinned (both from the public resolver), saying to pin one; with one pinned it signs; a plain transaction signs either way (before: every transaction signed on the resolver\'s nodes)');
   // RE-ENTRY: the page sees its own coin is not in the set; a coin it sent in the last two minutes counts as in
   const need = H.reentryNeed || (() => null), R6 = { senders: 'intrinsic' }, R3 = {};
@@ -647,6 +647,97 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const poor = need({ rules: R6, coin: { ...coin, amount: 10_500_000n }, inSet: () => false, now: T0 });
   ok(!!out && out.canEnter === true && /count for nobody/.test(out.why) && in3 === null && pending === null && need({ rules: R6, coin, inSet: () => true, now: T0 }) === null && poor && poor.canEnter === false,
     'THE FIX (re-entry): under reader rules 4 and later the page tells when its wallet\'s coin is not in the lane\'s coin set (its next transaction would count for nobody) and whether it can re-enter (a change of 0.11 KAS or more); not under 3, not for a coin in the set, not for the change of a transaction it sent minutes ago');
+}
+
+// ---- TWENTIETH REVIEW (1 Dec 2026). Each check falls back to what the old code did when the old code lacks the function, so it FAILS there.
+{
+  const H = await import('../src/browser/host.js');
+  const fs = await import('node:fs');
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 1, 12), U = 'wss://mine.example/kaspa/testnet-10/wrpc/borsh', V = 'wss://friend.example';
+  const mem = () => { const m = new Map(); return { m, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
+  // TWO PINS: one admitted pin left the second node to the resolver; a value-bearing transaction now needs two, and the message names the panel
+  const refuse = H.valueRefusal;
+  const one = refuse({ value: true, pins: [U] }) || '', none = refuse({ value: true, pins: null }) || '';
+  ok(!!one && refuse({ value: true, pins: [U, V] }) === null && /Nodes button/.test(none) && !/kb\.nodes|browser storage|localStorage/.test(none + one) && /console/.test(none),
+    'THE FIX (two pins): a value-bearing transaction is refused with only one admitted pin (its second node came from the resolver) and signs with two; the message points to the Nodes panel and warns against the console, never to browser storage (before: one pin signed, and the message said to edit kb.nodes)');
+  // A PIN IS CHECKED AT EVERY LANE CHECK: an admitted pin that later stops agreeing is dropped after PIN_STRIKES "no"s in a row; silence says nothing
+  const st = mem();
+  st.setItem('kb.nodes.testnet-10', JSON.stringify([U, V]));
+  st.setItem('kb.nodes.seen.testnet-10', JSON.stringify({ [U]: { at: T0 - 2 * DAY, agreed: true }, [V]: { at: T0 - 2 * DAY, agreed: true } }));
+  const rec = { network: 'testnet-10' };
+  const before = H.pinnedNodes(rec, st, T0).join();
+  // the old code asked a pin once, only while it waited (agreed null), and a "yes" stood for good
+  const recheck = H.recheckPins || (async ({ storage, rec: r, ask }) => { for (const w of H.waitingPins(storage, r).filter(x => x.agreed === null)) H.notePinCheck(storage, r.network, w.url, await ask(w.url)); return { agreed: [], failed: [] }; });
+  const strikes = new Map(), answers = { [U]: [false, false, false], [V]: [null, false, true] };
+  const results = [];
+  for (let i = 0; i < 3; i++) results.push(await recheck({ storage: st, rec, tip: 'ab'.repeat(32), strikes, now: T0 + i * 10000, ask: async u => answers[u][i] }));
+  const after = H.pinnedNodes(rec, st, T0 + 60000).join();
+  ok(before === U + ',' + V && after === V && results[2].failed.join() === U,
+    'THE FIX (pin re-check): a pin admitted after a day is asked again at every lane check; one that no longer has the verified tip on its chain three checks in a row is dropped for good (' + after + '), while a silent answer or one "no" between "yes"es is not (before: asked once, and a "yes" stood for good)');
+  const rowsU = (H.pinRows || (() => []))(st, rec, T0 + 60000).find(r => r.url === U);
+  ok(!!rowsU && rowsU.state === 'failed' && /three|3 checks in a row/.test(rowsU.why || '') && /failed/.test(H.pinStateText(rowsU, T0)), '...and the pin panel shows it failed, and why');
+  // THE PIN PANEL: add, show (waiting with a countdown), remove; export and import a short line that carries no admission
+  const add = H.addPin || (() => ({ ok: false })), p = mem();
+  const added = add(p, 'testnet-10', U, T0), bad = add(p, 'testnet-10', 'https://not-a-node.example', T0), dup = add(p, 'testnet-10', U, T0);
+  const rows = (H.pinRows || (() => []))(p, rec, T0 + 3600000);
+  const text = rows[0] ? H.pinStateText(rows[0], T0 + 3600000) : '';
+  ok(added.ok && !bad.ok && !dup.ok && rows.length === 1 && rows[0].state === 'waiting' && /in 23 h 00 min/.test(text) && H.pinnedNodes(rec, p, T0 + 3600000).length === 0,
+    'THE FIX (pin panel): the page adds a pin by address (wss:// only, no repeats) and shows it waiting, with the day\'s countdown: "' + text.slice(0, 90) + '" (before: only by editing browser storage in the developer tools)');
+  const line = H.exportPins ? H.exportPins(p, 'testnet-10', T0) : '';
+  const q = mem();
+  // a line claiming the pin was seen long ago and agreed: an import takes the addresses only
+  const imp = H.importPins ? H.importPins(q, line + ' ', T0 + 5000) : { added: [] };
+  const forged = H.parsePins ? H.parsePins('kaspa-pins testnet-10 ' + U + ' {"at":0,"agreed":true}') : { urls: [U] };
+  ok(line === 'kaspa-pins testnet-10 ' + U && imp.added.join() === U && H.pinnedNodes(rec, q, T0 + 6000).length === 0 && H.ownPins(q, 'testnet-10', T0 + 6000).waiting[0].since === T0 + 5000 && !!forged.why,
+    'THE FIX (pin export): pins export as one line ("' + line.slice(0, 40) + '...") and import into another copy of the page, where they wait a day again; a line with anything but addresses is refused');
+  H.removePin && H.removePin(p, 'testnet-10', U, T0);
+  ok(H.ownPins(p, 'testnet-10', T0).waiting.length === 0 && !/browser storage/.test(H.pinWarning([{ url: U, host: 'mine.example', until: T0, agreed: null, from: 'you' }])), '...removing a pin forgets it, and the bar\'s warning names the Nodes button, not browser storage');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  ok(/id="nodes"/.test(html) && /<dialog id="nodesd"/.test(html) && /Never paste anything into this browser's console/.test(html) && /a new version starts with no pins/.test(html),
+    '...the bar has a Nodes button; its panel warns never to paste anything into the console and says pins are lost with each new version (export them)');
+
+  // NOT IN ANOTHER PAGE'S FRAME: the page refuses to build its wallet UI inside a frame, and shows a link that opens it directly
+  let G = null; try { G = await import('../src/browser/frameguard.js'); } catch { /* the old code has no guard */ }
+  const fakeDoc = () => { const body = { kids: null, replaceChildren(...k) { this.kids = k; } }; return { body, createElement: tag => ({ tag, kids: [], append(...k) { this.kids.push(...k); } }) }; };
+  const top = {}, framedWin = { top, self: null, location: { href: 'https://example.github.io/kaspa-browser/canvas.kaspa' } }; framedWin.self = framedWin;
+  const ownWin = { location: { href: 'x' } }; ownWin.top = ownWin; ownWin.self = ownWin;
+  const d1 = fakeDoc(), d2 = fakeDoc();
+  const refused = G ? G.refuseFramed(framedWin, d1) : false, notRefused = G ? G.refuseFramed(ownWin, d2) : true;
+  const link = d1.body.kids && d1.body.kids[0] && d1.body.kids[0].kids.find(k => k.tag === 'a');
+  const throwing = G ? G.framed({ get top() { throw new Error('denied'); } }) : false;
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  const guardAt = loaderSrc.indexOf('refuseFramed(window, document)'), firstUse = Math.min(...['sandboxAddress(location)', "document.getElementById", 'TT.createPolicy'].map(x => { const i = loaderSrc.indexOf(x); return i < 0 ? Infinity : i; }));
+  ok(refused && !notRefused && d2.body.kids === null && !!link && link.href === framedWin.location.href && link.target === '_blank' && /noopener/.test(link.rel) && throwing && guardAt > 0 && guardAt < firstUse,
+    'THE FIX (frame guard): inside another page\'s frame the page replaces itself with a link that opens it directly (and refuses when the check itself throws), before the loader does anything else; in a tab of its own it runs (before: it ran framed, and the meta policy cannot say frame-ancestors)');
+
+  // OLDER READER RULES ARE SAID ON THE BAR
+  const RR = await import('../src/lane/readerrules.js');
+  const w3 = RR.readerRulesOf({ readerRules: 3 }).old || '', w1 = RR.readerRulesOf({ readerRules: 1 }).old || '', w6 = RR.readerRulesOf({ readerRules: 6 }).old;
+  ok(/reader rules 3/.test(w3) && /senders may be forged/.test(w3) && /memory is unbounded/.test(w3) && /4 or later/.test(w3) && /reader rules 1/.test(w1) && !w6 && RR.readerRulesOf({ readerRules: 4 }).old === undefined,
+    'THE FIX (older reader rules): a record pinning reader rules 3 or older gets a warning for the bar (senders may be forged, memory unbounded, S3 needs 4 or later); 4 and later none (before: only the number)');
+  const loaderBar = /s\.readerRules\.old/.test(loaderSrc);
+  ok(loaderBar, '...and the loader puts it on the bar');
+
+  // THE CANVAS RECORD: its published rules start a cooldown by sender, so it no longer accepts senders proven by a mining header's work alone
+  const names = JSON.parse(fs.readFileSync(new URL('../public/names.json', import.meta.url), 'utf8')).names;
+  ok(names.canvas.lane.senders === undefined && names.canvas.readerRules === 3 && /reader rules 3/.test(RR.readerRulesOf(names.canvas).old || ''),
+    'THE FIX (canvas record): the canvas record takes the strict default for senders (no "work": a feed\'s mined-only proof is not believed), keeps reader rules 3 (its rules 2 build is not uploaded), and its bar shows the older-rules warning (before: senders "work" while its cooldown grants by sender)');
+
+  // DNS BY TRUSTED TYPES: since 8db0022 no <link> can exist in the box where the engine has Trusted Types; elsewhere DNS is taken to leak
+  const E = await import('../src/browser/engine.js');
+  const L = E.boxLeaksDns;
+  const chromeTT = { engine: 'chromium', version: 159, shared: false, trustedTypes: true }, oldFirefox = { engine: 'gecko', shared: true, trustedTypes: false };
+  const oldSafari = { engine: 'webkit', shared: true, trustedTypes: false }, newSafari = { engine: 'webkit', shared: true, trustedTypes: true }, unknownTT = { engine: 'unknown', shared: true, trustedTypes: true };
+  const env = { trustedTypes: { createPolicy() {} }, navigator: { userAgentData: { brands: [{ brand: 'Chromium', version: '159' }], platform: 'Windows', mobile: false } } };
+  ok(!L(chromeTT) && L(oldFirefox) && L(oldSafari) && !L(newSafari) && L(unknownTT) && E.processRisk(env).trustedTypes === true && E.processRisk({ navigator: {} }).trustedTypes === false
+    && !/DNS lookups its sealed box/.test(E.kasiaWarning(chromeTT)) && /DNS lookups/.test(E.kasiaWarning(oldFirefox)) && /off for every app/.test(E.kasiaWarning(chromeTT)),
+    'THE FIX (DNS by Trusted Types): DNS from the box is taken as closed where the engine has Trusted Types (Chromium; Firefox 148+, Safari 26+) and as leaking without them or in an unknown engine; Kasia stays off by default everywhere (before: Chromium was taken to leak, Firefox never)');
+
+  // KASIA SEND: the loader called kasiaDnsOk, a function gone since 7e4bd19, so every Kasia send threw
+  const calls = [...loaderSrc.matchAll(/\b(kasia[A-Za-z]*)\(/g)].map(x => x[1]);
+  const defined = name => new RegExp('(const|function|let)\\s+' + name + '\\b|import \\{[^}]*\\b' + name + '\\b').test(loaderSrc);
+  const undef = [...new Set(calls)].filter(n => !defined(n));
+  ok(undef.length === 0, 'THE FIX (kasia send): every kasia... function the loader calls is defined or imported (before: kasiaDnsOk, gone since 7e4bd19, made every Kasia send throw)' + (undef.length ? ': ' + undef.join() : ''));
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

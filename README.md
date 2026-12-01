@@ -94,8 +94,9 @@ What this protects, and what it does not:
    nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
 
    **Value needs a node you chose.** An order whose kind the record lists in `lane.value` (a payment, a trade), or that the app sends with
-   `kb.send(order, { value: true })`, is fresh as above and, while no node is pinned (both named by the public resolver, whose operator could
-   show you a false state), refused with a message saying to pin one. Other orders still sign, with the bar's warning.
+   `kb.send(order, { value: true })`, is fresh as above and, until two nodes you pinned are admitted (otherwise at least one is named by the
+   public resolver, whose operator could show you a false state), refused with a message pointing to the pin panel (the **Nodes** button).
+   Other orders still sign, with the bar's warning. Until the twentieth review one pin was enough, and the message said to edit browser storage.
 
    **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
    for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
@@ -174,7 +175,8 @@ When a limit is reached, the next order is shown, saying which limit. Before thi
 - **`kasia`**: the browser follows the chain for Kasia messages, opens the ones sealed for the person's key (the key never leaves the
   browser's page), and streams them to the app; it seals and sends the app's handshakes and messages after showing the person the recipient
   and the text. The app sees the text of its user's own messages, and has no network to pass it on (until 1 Dec 2026 it had DNS lookups through resource
-  hints in Chromium, and, untested, WebKit; see "DNS" below): there Kasia is still OFF for apps unless the person turns it on for one app, after a warning (kept per app version on the device).
+  hints in Chromium; engines without Trusted Types still may: see "DNS" below). Kasia is still OFF for apps unless the person turns it on for one
+  app, after a warning (kept per app version on the device): any transaction it asks for can carry a few bits of what it read.
 - **`store`**: what the app keeps between visits (a sealed app has no storage of its own), kept by the browser per app and per address.
 
 ### Kasia, compatibly
@@ -300,8 +302,17 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **Quiet lanes split into stretches.** A lane quiet for more than about 12 hours starts a new stretch, and a stretch older than nodes keep is
   `unproven`. `tools/keepalive.mjs` sends a minimal `{ t: 'keepalive' }` order into a lane every 6 hours (at most 11) so it stays one stretch. It
   spends test KAS from a key the lane's owner provides (`KB_KEEPALIVE_KEY_FILE`), so it is the owner's to run; it is not running for the canvas.
-- **Both nodes come from one resolver** unless you pin two (`kb.nodes.<network>` in this site's storage, a JSON list of `wss://` addresses): the
-  bar then says "not independent", because whoever runs the resolver could name both.
+- **Both nodes come from one resolver** unless you pin two (the **Nodes** button on the bar): the bar then says "not independent", because
+  whoever runs the resolver could name both.
+- **Pins and the basis are per origin.** Pins, their sightings, the difficulty basis and the light client's anchor live in this page's browser
+  storage. Every version of the browser on Arweave is an origin of its own (its sandbox subdomain), so a new version starts with none: the pin
+  panel exports your pins as one line (`kaspa-pins <network> <addresses>`) to paste into the next version, where they wait a day again (such a
+  line is text anyone could write, so it carries no admission). The GitHub Pages copy keeps one origin across updates.
+- **Not in another page's frame.** The page's policy is a meta tag, which cannot carry `frame-ancestors`, and neither GitHub Pages nor an Arweave
+  gateway lets it send `X-Frame-Options` or a policy header. So the page checks for itself (`src/browser/frameguard.js`): inside any frame it
+  shows only a link that opens it directly, and builds no wallet, bar or app. The signer window does the same.
+- **Older reader rules are said on the bar.** A record pinning reader rules 1, 2 or 3 gets a warning on the bar (senders may be forged; readers'
+  memory unbounded): S3 holds for an app's own rules only from version 4. The canvas pins 3, so its bar says so.
 - **A feed may send its blocks' own headers and lane proof** (`end` on a block, as an archive item ends). When such a feed and the nodes disagree
   and the feed's evidence holds (headers at no less than the reference's work, a proof matching its blocks) while the nodes' chain cannot hold
   that block, the app halts on CONFLICTING EVIDENCE with both shown, and the feed is not skipped. A feed without them is skipped as before.
@@ -313,7 +324,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   an app could send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the browser's own network
   log). Turning DNS prefetching off stopped it in Firefox 161, not in Chromium. Since 1 Dec 2026 the box lets no `<link>` exist, and the same tool
   saw no lookup from the box in Edge 134 (Windows) or Chrome for Testing 159 (Linux). Other ways to make an engine look a name up are not known
-  to us, and WebKit's lookups are not measured.
+  to us, and WebKit's lookups are not measured. The string sinks are covered only where the engine has Trusted Types, so the page takes DNS to
+  leak from the box in Firefox before 148, Safari before 26 and engines it does not recognise (`engine.js` boxLeaksDns), and closed elsewhere.
 
 - **Trusted Types, by engine.** The page's policy allows inline scripts (a `srcdoc` frame inherits it) and requires Trusted Types. Enforced in
   Chromium 83 and later, Safari 26 and later and Firefox 148 and later (tested: Chromium 159, WebKit 27.2 and Firefox 161 refuse a string written
@@ -357,7 +369,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   is not believed for that block, and the page reads its node.
   The mining block must also be in the past of the chain block that accepted the order (a short path of headers through parents, 1 to 4 hops
   on testnet-10): the feed or archive sends it, or the page asks a node while nodes keep those blocks. Without one only an app whose record says
-  `"lane": { "senders": "work" }` (the canvas, which grants nothing by sender) takes the order, marked `p: "mined"`. Each order carries how its
+  `"lane": { "senders": "work" }` takes the order, marked `p: "mined"` (until the twentieth review the canvas said so; its published rules
+  start a cooldown by sender, so its record now takes the strict default). Each order carries how its
   sender was proven (`p`, above).
 - Lane history older than the nodes keep cannot be proven (the bar says so): such a stretch is still replayed and shown, its orders marked
   `p: "unproven"`; a source could have made it up. While one feeds an app's state, NOTHING is signed for it, unless its record says
@@ -382,8 +395,10 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   kaspa.stream) names both nodes, over https, and the page connects to them over wss (TLS; a page served over https cannot open an unencrypted
   socket). So a network attacker without a valid certificate for those names cannot hand out nodes, but whoever runs the resolver, or holds such
   a certificate, can hand out two nodes of one attacker: then only the shipped difficulty floor stands. A record may pin its own nodes
-  (`"nodes": ["wss://..."]`), and so may you, in browser storage: `localStorage.setItem('kb.nodes.testnet-10', JSON.stringify(['wss://...']))`.
-  A node you pin is used only a day after the page first sees it, and only if, meanwhile, it had on its chain a chain tip this page verified;
+  (`"nodes": ["wss://..."]`), and so may you, with the **Nodes** button (never by pasting anything into the browser's console: the panel warns
+  that this is how wallets are stolen). A node you pin is used only a day after the page first sees it, and only if it had on its chain a chain
+  tip the light client verified; it is asked again at every lane check, and one that says no three checks in a row is never used again (if it
+  was one of the two nodes in use, nothing more is signed until a reload);
   the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once only
   while the record came in the page's own name list (`public/names.json`); a record from anywhere else (the registry, once built) has its
   nodes wait in the same way.

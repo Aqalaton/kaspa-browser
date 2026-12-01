@@ -134,5 +134,20 @@ export function readerRulesOf(rec) {
     return { refused: 'this app\'s record asks for reader rules version ' + String(want).slice(0, 12) + ', which this browser does not have (it has '
       + Object.keys(READER_RULE_SETS).join(' and ') + '). Reading its lane by other rules could hand it other orders than other browsers do, so it is not opened: use a browser version that has them' };
   }
-  return { version: want, rules: READER_RULE_SETS[want], pinned: true };
+  return { version: want, rules: READER_RULE_SETS[want], pinned: true, ...(oldRulesWarning(want) ? { old: oldRulesWarning(want) } : {}) };
+}
+
+/**
+ * OLDER READER RULES ARE SAID ON THE BAR (twentieth review, 1 Dec 2026). A record may still pin 1, 2 or 3 on purpose, and the bar named only the
+ * number, so a person could not tell that what the app shows rests on weaker rules. Under 1 and 2 a feed can drop or add a stretch and so forge
+ * lane-intrinsic senders, and every reader keeps every coin the lane ever made; under 3 an app's state rules are handed the sender of every order,
+ * lane-intrinsic or not, so a re-signed copy of an order paid from outside the lane can name another sender (at the linked, node or mined proof
+ * levels), and its coin set has no expiry and no cap. S3 (every browser computes the same state from the same lane) holds for an app's own rules
+ * only from version 4. Returns the warning for `version`, or null from 4 on.
+ */
+export function oldRulesWarning(version) {
+  if (!Number.isInteger(version) || version >= 4) return null;
+  const what = version <= 2 ? 'a feed can forge senders (by leaving out or adding a stretch of history) and readers\' memory is unbounded (every coin the lane ever made is kept)'
+    : 'senders may be forged (a re-signed copy of an order paid from outside the lane can name someone who did not sign it, and this app\'s rules are handed that name) and readers\' memory is unbounded within a stretch (coins never expire and are not capped)';
+  return 'this app uses reader rules ' + version + ': ' + what + '. The same state in every browser (S3) needs reader rules 4 or later';
 }

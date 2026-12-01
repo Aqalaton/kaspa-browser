@@ -18,6 +18,12 @@ export const ISOLATED_FROM = 127;                  // the first desktop Chromium
 
 /** { engine: 'chromium' | 'chromium-android' | 'gecko' | 'webkit' | 'unknown', version, shared: boolean, how } for this browser (`env`: window). */
 export function processRisk(env = globalThis) {
+  const r = engineOf(env);
+  // TRUSTED TYPES (twentieth review): whether this engine has them decides whether the box's markup sinks are covered (boxLeaksDns, below)
+  r.trustedTypes = !!(env && typeof env.trustedTypes === 'object' && env.trustedTypes && typeof env.trustedTypes.createPolicy === 'function');
+  return r;
+}
+function engineOf(env) {
   const nav = (env && env.navigator) || {};
   const ua = String(nav.userAgent || '');
   const uad = nav.userAgentData;
@@ -95,18 +101,24 @@ export function signerWindowWarning(r = processRisk(), ua = String((globalThis.n
 }
 
 /**
- * DNS FROM THE BOX (thirteenth review, 1 Dec 2026). A dns-prefetch or preconnect hint makes a web browser look a name up even where the app's policy
- * refuses the connection, so in Chromium an app can write what it holds into names under a domain whose DNS server its author runs (tools/
- * dns-leaks.mjs: every probe looked up from the box in Edge 134 and Chrome for Testing 159; none in Firefox 161, which honours the box's
- * x-dns-prefetch-control off; WebKit not measured). Does DNS leak from an app's box in this browser? True unless it is Firefox (Gecko), where it
- * was measured closed: Chromium leaks, and an engine not measured is taken to leak.
+ * DNS FROM THE BOX (thirteenth review, 1 Dec 2026; measured again in the twentieth). A dns-prefetch or preconnect hint makes a web browser look a
+ * name up even where the app's policy refuses the connection, so an app could write what it holds into names under a domain whose DNS server its
+ * author runs. Before 8db0022 every probe looked a name up from the box in Edge 134 and Chrome for Testing 159 (tools/dns-leaks.mjs), none in
+ * Firefox 161 (which honours the box's x-dns-prefetch-control off). Since 8db0022 the box lets no <link> element exist (fetch.js NO_HINTS: the
+ * seal refuses one in the markup, script cannot make one, and every string written as markup passes the box's Trusted Types policy), and
+ * dns-leaks.mjs found no lookup from the box in Edge 134 or Chrome for Testing 159; the leak tests found WebKit 27.2's preconnect connection
+ * closed (its DNS was not measured). The string sinks are covered only where the engine has Trusted Types: Chromium (from 83), Firefox from
+ * 148, Safari from 26. Where it has none (an older Firefox or Safari), an app's innerHTML can still write a <link>, so DNS is taken to leak.
+ * Does DNS leak from an app's box in this browser? False where the engine is known and has Trusted Types; true otherwise (no Trusted Types, or an
+ * engine not recognised).
  */
 export function boxLeaksDns(r = processRisk()) {
-  return !(r && r.engine === 'gecko');
+  if (!r || r.engine === 'unknown') return true;
+  return r.trustedTypes !== true;
 }
 /**
- * KASIA OFF BY DEFAULT, IN EVERY ENGINE (fourteenth review, 1 Dec 2026). The `kasia` ability hands an app the whole inbox. DNS is one way out of the
- * box (Chromium, and engines not measured), but not the only one: every transaction the app asks for is public, and can carry what it read a few
+ * KASIA OFF BY DEFAULT, IN EVERY ENGINE (fourteenth review, 1 Dec 2026). The `kasia` ability hands an app the whole inbox. DNS was one way out of the
+ * box (Chromium until 8db0022; engines without Trusted Types still), but not the only one, and closing it changes nothing here (twentieth review): every transaction the app asks for is public, and can carry what it read a few
  * bits at a time in fields that look harmless when shown (a cell's colour and place), and a "don't ask again" grant would let up to 512 bytes of
  * transaction text go unseen (an app holding an ability is never offered that grant, but the bits in shown transactions remain). So the ability is
  * off in every engine, Firefox included, until the person turns it on for one app (that version of its code, on this device) after this warning.
@@ -114,9 +126,9 @@ export function boxLeaksDns(r = processRisk()) {
  */
 export function kasiaWarning(r = processRisk()) {
   const dns = boxLeaksDns(r);
-  const where = r && r.engine === 'webkit' ? 'Safari and other WebKit browsers' : r && r.engine === 'gecko' ? 'Firefox' : r && r.engine === 'unknown' ? 'this browser' : 'Chromium browsers (Chrome, Edge, Brave)';
+  const where = r && r.engine === 'webkit' ? 'this version of Safari (WebKit)' : r && r.engine === 'gecko' ? 'this version of Firefox' : r && r.engine === 'unknown' ? 'this browser' : 'Chromium browsers (Chrome, Edge, Brave)';
   return 'With Kasia an app reads your whole inbox. Whatever it reads it can send out: '
-    + (dns ? 'in ' + where + (r && (r.engine === 'webkit' || r.engine === 'unknown') ? ' (not measured)' : '') + ' at once and unseen, through DNS lookups its sealed box does not stop; and ' : 'in ' + where + ' DNS from the box was measured closed, but ')
+    + (dns ? 'in ' + where + ', which lacks Trusted Types or was not recognised, at once and unseen, through DNS lookups its sealed box may not stop; and ' : 'in ' + where + ' the sealed box closes DNS lookups (no <link> can exist in it), but ')
     + 'a few bits at a time in the transactions it asks you to sign, in fields that look harmless (a colour, a place). '
     + 'So Kasia is off for every app until you turn it on for one. Turn it on only if you trust the code of this app with every message you have.';
 }

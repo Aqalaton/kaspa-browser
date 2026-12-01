@@ -21,7 +21,6 @@
    "lane": {
     "subnetworkId": "73fac52e00000000000000000000000000000000",
     "start": null,
-    "senders": "work",
     "feeds": [
      "https://impose-widescreen-debug-date.trycloudflare.com"
     ],
