@@ -3,6 +3,30 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 23 (1 Dec 2026): `b8a41d3` and the commit adding this entry
+
+A review that checked the paper against the code found two blocking holes and called the paper very hard to read.
+- **Not in a window another page opened** (`frameguard.js` refuseOpened, called by `loader.js` right after the frame guard): a page that
+  `window.open()`s the genuine copy keeps a handle to its window and can send it to a lookalike asking for the phrase after the person
+  logged in; once the window has moved nothing of the page is left to warn. Now, in a window whose `window.opener` is set, the page nulls
+  it and builds no wallet, login or app, saying to open it from an address typed or bookmarked. Links on other sites open it with no opener
+  (`target="_blank"` implies `noopener` in every current engine). The signer window keeps its opener: it answers only that window.
+- **Value by default** (`host.js` isValueOrder): an unmarked transaction counted as plain, so an app that moves value but did not say so
+  signed on the resolver's nodes. Now every transaction counts as value-bearing unless the record opts out, `lane.plain: true` or
+  `lane.value` listing the kinds that do (an empty list: none). The canvas record says `lane.plain: true` (it grants nothing of value), so
+  it still paints without pins; `tools/publish-app.mjs` keeps a record's lane policy (`plain`, `value`, `fresh`, `unprovenHistory`) when
+  it republishes. The refusal asks for two nodes run by different operators, saying the page can only check they are different addresses.
+- Stale comments: `headers.js` and `sigcheck.js` named game orders, `witness.js` and `online.js`, none of which exist here.
+- Paper: the guarantees stated once, in one box that defines S1 to S5 (S5 now says which half holds by default), with the plain-words
+  overview inside it listing the three cases where what the page shows may be false; the abstract rewritten for a newcomer, commit ids
+  moved out of the abstract, the box, Table 1 and the body into Table 2 and Appendix B; A9 (timing) added, and "a prefix of those the chain
+  accepted" defined under reorganisations; the worked attack under the new default; the work check's 9,000 W an hour set beside what a pool
+  above a quarter of the hash rate pays; the one-transaction halt said to be general (the canvas's rules never throw); quick-tunnel
+  restarts force a new version and a phrase retyped; Trusted Types' `default` policy explained; SVG links covered, pasted links open;
+  the terms table and Table 1 re-set.
+- Tests: four new "fails on the old code" claims (81 in all, `tools/old-code-check.mjs`). Local leak run (Windows, Playwright 1.65.1,
+  Node 22): Chromium 23 of 23 held.
+
 ## Round 22 (1 Dec 2026): `f0cc739` and the commit adding this entry
 
 The last fix round before publishing: a review that checked the paper against the code found one blocking item.

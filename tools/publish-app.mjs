@@ -40,8 +40,12 @@ fs.mkdirSync(path.join(ROOT, 'public/apps'), { recursive: true });
 fs.writeFileSync(path.join(ROOT, 'public/apps', sha256 + '.html'), data);
 const listFile = path.join(ROOT, 'public/names.json');
 const list = JSON.parse(fs.readFileSync(listFile, 'utf8'));
+// the record's own policy for its lane (plain / value / fresh / unprovenHistory: host.js VALUE BY DEFAULT and others) is kept from the record
+// before, and lane.json may set it; dropping `plain` would make every order of the app value-bearing
+const POLICY = ['plain', 'value', 'fresh', 'unprovenHistory'], policyOf = l => Object.fromEntries(POLICY.filter(k => l && l[k] !== undefined).map(k => [k, l[k]]));
+const before = list.names[name], policy = { ...policyOf(before && before.lane), ...policyOf(app.lane) };
 list.names[name] = { title: app.title || name, about: app.about || '', arweave: up.id, sha256, gateways: GATEWAYS, mirrors: ['apps/' + sha256 + '.html'],
   network: app.network, ...(Array.isArray(app.caps) && app.caps.length ? { caps: app.caps } : {}),
-  ...(laneFile ? { created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [] } } : {}) };
+  ...(laneFile ? { created: app.created, startHash: app.startHash, startDaa: app.startDaa, lane: { subnetworkId: app.lane.subnetworkId, start: app.lane.start, feeds: app.lane.feeds || [], ...policy } } : {}) };
 fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
 console.log('record written to public/names.json');

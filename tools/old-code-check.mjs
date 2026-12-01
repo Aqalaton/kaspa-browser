@@ -93,6 +93,10 @@ export const FIXES = [
   { commit: 'f0cc739', what: 'the page dims a held app behind a banner (the loader and index.html)', test: 'test/browser.test.mjs', check: /THE FIX \(view hold, page\)/ },
   { commit: 'f0cc739', what: 'value is refused when two pins are admitted but the nodes in use are not given as a list (fails closed)', test: 'test/browser.test.mjs', check: /THE FIX \(value fails closed\)/ },
   { commit: 'f0cc739', what: 'the box lets no <a> or <area> exist (pressing a link made Chromium look its host up)', test: 'test/browser.test.mjs', check: /THE FIX \(links the pointer presses\)/ },
+  { commit: 'b8a41d3', what: 'in a window another page opened, the page nulls the opener and builds no wallet, login or app', test: 'test/browser.test.mjs', check: /THE FIX \(opener guard\)/ },
+  { commit: 'b8a41d3', what: 'a transaction its record does not mark counts as value-bearing unless the record opts out (lane.plain, or lane.value listing kinds)', test: 'test/browser.test.mjs', check: /THE FIX \(value by default\)/ },
+  { commit: 'b8a41d3', what: 'the canvas record opts out of value explicitly (it grants nothing of value)', test: 'test/browser.test.mjs', check: /canvas record opts out explicitly/ },
+  { commit: 'b8a41d3', what: 'the value refusal asks for two nodes run by different operators', test: 'test/browser.test.mjs', check: /run by different operators, saying the page/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

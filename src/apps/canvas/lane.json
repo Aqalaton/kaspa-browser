@@ -8,7 +8,9 @@
   "start": null,
   "feeds": [
    "https://impose-widescreen-debug-date.trycloudflare.com"
-  ]
+  ],
+  "unprovenHistory": "tolerate",
+  "plain": true
  },
  "title": "Kaspa Canvas",
  "about": "a shared pixel canvas: one cell every 6 seconds"

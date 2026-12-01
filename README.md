@@ -95,12 +95,15 @@ What this protects, and what it does not:
    first-come name, a trade), or that the app sends with `kb.send(order, { fresh: true })`, waits for a check at most 15 s old that found both
    nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
 
-   **Value needs a node you chose.** An order whose kind the record lists in `lane.value` (a payment, a trade), or that the app sends with
-   `kb.send(order, { value: true })`, is fresh as above and, until both nodes the tab uses are nodes you pinned and that are admitted
-   (otherwise at least one is named by the public resolver, whose operator could show you a false state), refused with a message pointing to
-   the pin panel (the **Nodes** button). The nodes are connected once a tab, so pins admitted later count after a reload, which the message
-   says. Other orders still sign, with the bar's warning. Until 6181a9d one pin was enough, and the message said to edit browser storage; until
-   b93ef35 two admitted pins were enough even if the tab still used a node from the resolver.
+   **Value needs nodes you chose.** Every order counts as value-bearing unless the app's record opts out: `lane.plain: true` (nothing its
+   orders do carries value) or `lane.value`, a list of the kinds that do (a payment, a trade; an empty list: none). An app may still mark one
+   order with `kb.send(order, { value: true })`. A value-bearing order is fresh as above and, until both nodes the tab uses are nodes you
+   pinned and that are admitted (otherwise at least one is named by the public resolver, whose operator could show you a false state),
+   refused with a message pointing to the pin panel (the **Nodes** button) and asking for two nodes run by different operators (the page can
+   only check that they are different addresses). The nodes are connected once a tab, so pins admitted later count after a reload, which the
+   message says. Orders the record says carry no value still sign, with the bar's warning. The canvas record says `lane.plain: true`. Until
+   6181a9d one pin was enough; until b93ef35 two admitted pins were enough even if the tab still used a node from the resolver; until b8a41d3
+   an order nobody marked counted as plain.
 
    **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
    for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
@@ -204,7 +207,7 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | From | Type | Fields |
 |---|---|---|
 | app | `ready` | (the browser answers with `reset`) |
-| app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on), `value?` (refused unless a node is pinned; fresh) |
+| app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on), `value?` (marks this order value-bearing: refused unless both nodes in use are admitted pins; fresh) |
 | app | `diverged` | `what`, `why` (the app's rules threw applying orders: the browser halts it) |
 | app | `applied` | `n`, `ms` (how long the last reset, batch or tick took: the watchdog) |
 | app | `skipped` | `count`, `last` (orders skipped under `onThrow: "skip"`) |
@@ -260,6 +263,8 @@ snapshot is built. The name registry's draft counts a reveal only at `c` (`docs/
 3. Give it a lane: a fresh subnetwork id and a start block (`src/apps/canvas/lane.json` shows the fields), and a lane feed that serves it.
 4. `AR_KEY=<arweave key file> node tools/publish-app.mjs NAME` uploads it to Arweave (ar.io's free testnet), reads it back, checks the hash,
    and writes its record into `public/names.json`.
+5. Say in the record whether its orders carry value. By default every order does, and is refused until both nodes in use are nodes the
+   person pinned; `"lane": { "plain": true }` says none does (the canvas), `"lane": { "value": ["pay", "trade"] }` names the kinds that do.
 
 ## Run it yourself
 
@@ -318,6 +323,11 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **Not in another page's frame.** The page's policy is a meta tag, which cannot carry `frame-ancestors`, and neither GitHub Pages nor an Arweave
   gateway lets it send `X-Frame-Options` or a policy header. So the page checks for itself (`src/browser/frameguard.js`): inside any frame it
   shows only a link that opens it directly, and builds no wallet, bar or app. The signer window does the same.
+- **Not in a window another page opened.** A page that opens this one with `window.open()` keeps a handle to the window and can send it to a
+  lookalike at any moment, say after you logged in, where it asks for your recovery phrase; once the window has moved, nothing of this page
+  is left to warn you. So in a window whose `window.opener` is set the page nulls it and builds no wallet, login or app, saying to open it
+  from an address you typed or bookmarked (`refuseOpened`, since b8a41d3). Links on other sites open it without an opener, as every current
+  engine does for `target="_blank"`. The signer window, which this page opens on purpose, keeps its opener and answers only it.
 - **Older reader rules are said on the bar.** A record pinning reader rules 1, 2 or 3 gets a warning on the bar (senders may be forged; readers'
   memory unbounded): S3 holds for an app's own rules only from version 4. The canvas pins 3, so its bar says so.
 - **A feed may send its blocks' own headers and lane proof** (`end` on a block, as an archive item ends). When such a feed and the nodes disagree
