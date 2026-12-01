@@ -66,6 +66,18 @@ export function pinnedNodes(rec, storage = null) {
   return [...new Set(all)].slice(0, 8);
 }
 
+/**
+ * NOT INDEPENDENT (tenth review, 1 Dec 2026): where the two nodes came from, for the browser's bar. With fewer than two pinned (pinnedNodes), at least
+ * the second node, and with none both, are named by Kaspa's one public resolver, so A2 (one of the two is honest) is not met in practice: whoever runs
+ * the resolver can name both. The bar says so on every lane, rather than leave "checked against a second node" to read as independence.
+ */
+export function nodeSourceNote(pins) {
+  const n = Array.isArray(pins) ? pins.length : 0;
+  if (n >= 2) return "both nodes pinned (by the app's record or by you)";
+  if (n === 1) return 'second node named by the public resolver: not independent of it';
+  return 'both nodes named by one public resolver: not independent (pin your own nodes)';
+}
+
 export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
 
 /**
@@ -135,6 +147,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     // the light client's verified difficulty, once it has one (it checked the chain under Kaspa's rules from an anchor); otherwise THE REFERENCE
     if (lightClient && lightClient.ready && lightClient.target !== null) refTarget = lightClient.target; else if (r.reference !== null) refTarget = r.reference;
     if (r.cross) try { onTips(r.reference); } catch { /* storage: not this page's concern */ }   // the stored basis moves only on a tip both nodes know
+    // A VERIFIED CHAIN MAY LOWER THE BASIS (tenth review): the light client's target comes with a work proof from the anchor, so a fall in difficulty
+    // it verified is the network's, not two nodes' word; the basis may follow it down at once (reference.js nextBasis `verified`), so an honest drop
+    // of more than 64-fold, followed by the light client, no longer leaves the two-node reference refusing the honest chain once it is unavailable
+    if (lightClient && lightClient.ready && lightClient.target !== null) try { onTips(lightClient.target, { verified: true }); } catch { /* as above */ }
   };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });

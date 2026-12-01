@@ -146,6 +146,29 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     let h = b0;
     for (let d2 = 1; d2 <= 60; d2++) h = nextBasis(h, 2_000_000n, d2 * DAY);                   // honest: difficulty halved, daily visits
     ok(h.target === 2_000_000n, 'an honest halving of difficulty is followed within a month of daily visits');
+    // A VERIFIED CHAIN MAY LOWER THE BASIS (tenth review): an honest 100-fold fall in difficulty (a large miner leaving testnet) was followed at double
+    // a month, so for months the floor (basis x 16, x 4 more for EASY_FACTOR) refused the honest chain whenever the light client was not verified,
+    // with no attacker. The light client's target comes with a work proof: the basis takes it at once. (Fails on the old code, which ignored it.)
+    {
+      const { floorTarget } = await import('../src/chain/reference.js');
+      const { EASY_FACTOR } = await import('../src/chain/headers.js');
+      const honest = b0.target * 100n, now = 2 * DAY;
+      const words = nextBasis(b0, honest, now), verified = nextBasis(b0, honest, now, { verified: true });
+      const passes = bs => honest <= floorTarget(bs.target, bs.at, now) * EASY_FACTOR;
+      ok(verified.target === honest && passes(verified) && !passes(words),
+        'a 100-fold honest fall verified by the light client moves the basis at once, so the floor no longer refuses the honest chain (two nodes\' word alone: ' + (Number(words.target) / Number(b0.target)).toFixed(2) + '-fold, refused)');
+      ok(nextBasis(b0, b0.target / 1000n, 60_000, { verified: true }).target * 100n >= b0.target * 99n, '...while a harder verified tip still raises it no faster than double a day');
+    }
+    // RESET CHAIN CHECKS (tenth review): what the page keeps to judge the chain is removed alone, never the wallet, pinned nodes or apps' data
+    {
+      const { resetChainChecks } = await import('../src/chain/reference.js');
+      const m = new Map([['kb.vault', 'w'], ['pmmo.vault.main', 'w0'], ['kb.basis.testnet-10', 'b'], ['kb.basis.mainnet', 'b2'], ['kb.lc.testnet-10', 'a'], ['kb.lc.follow', '1'], ['kb.badfeeds', '{}'], ['kb.nodes.testnet-10', '[]'], ['kb.store.canvas.x', 's'], ['kb.kasia.pos.x', 'p']]);
+      const st = { get length() { return m.size; }, key: i => [...m.keys()][i] ?? null, getItem: x => (m.has(x) ? m.get(x) : null), setItem: (x, v) => m.set(x, String(v)), removeItem: x => m.delete(x) };
+      const gone = resetChainChecks(st);
+      ok(gone.sort().join() === 'kb.badfeeds,kb.basis.mainnet,kb.basis.testnet-10,kb.lc.testnet-10' && [...m.keys()].sort().join() === 'kb.kasia.pos.x,kb.lc.follow,kb.nodes.testnet-10,kb.store.canvas.x,kb.vault,pmmo.vault.main',
+        'resetting chain checks removes the basis, the light client\'s anchor and the skipped feeds, and keeps the wallet, pinned nodes, settings and apps\' data');
+      ok(resetChainChecks({ get length() { throw new Error('denied'); } }).length === 0, '...and never throws on a refused storage');
+    }
     const s = mem();
     ok(saveBasis(s, 'testnet-10', { target: 12345n, at: 678 }) && loadBasis(s, 'testnet-10').target === 12345n && loadBasis(s, 'testnet-10').at === 678 && loadBasis(s, 'mainnet') === null && basisKey('mainnet') !== basisKey('testnet-10'),
       'the basis is saved per network and read back');

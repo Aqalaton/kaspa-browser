@@ -17,6 +17,10 @@ export async function sha256Hex(bytes) {
 //     attribute, no eval, no javascript: link runs. A frame the app makes inside the box inherits the policy, so it too can run only the
 //     combined script, which takes WebRTC away there first (an empty frame is another origin: the app cannot reach into it).
 // The page that holds the box forbids its frames to navigate anywhere (index.html: frame-src), so an app cannot leave carrying data in a URL.
+// DNS IS NOT CLOSED (tenth review, 1 Dec 2026; tools/dns-leaks.mjs, which watches the browser's own network log). A <link rel=dns-prefetch> or
+// rel=preconnect, in the markup or made by script, makes the browser look a name up although the policy refuses the connection, so an app can send
+// a few hundred bytes a lookup, in a hostname, to a DNS server its author runs. The box puts `x-dns-prefetch-control: off` first (it cannot be
+// turned back on): Firefox 161 then made no lookup; Chromium (Edge 134) still looked up all four probes. In Chromium the box leaks through DNS.
 // It is written with nothing the app could replace. The app's code is in the same script, and a top-level function declaration in it (say
 // `function Object(){}`) replaces that global before ANY code of the script runs, this removal included: an earlier version that called
 // Object.defineProperty was switched off that way (found by review, 29 Nov 2026; test/leaks.html probe hoistObject). So it is only `delete` (an
@@ -49,7 +53,7 @@ export async function sealApp(html) {
   const combined = NO_WEBRTC + scripts[0][2];
   const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combined)))));
   const body = text.slice(0, scripts[0].index) + '<script>' + combined + '</script>' + text.slice(scripts[0].index + scripts[0][0].length);
-  return { html: '<meta http-equiv="Content-Security-Policy" content="' + appCsp(hash) + '">' + body, hash };
+  return { html: '<meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="' + appCsp(hash) + '">' + body, hash };
 }
 
 export const FETCH_TIMEOUT_MS = 10000;          // a source that does not answer in this long is passed over

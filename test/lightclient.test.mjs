@@ -160,7 +160,11 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   ok(!lr.ok && /of the work the network made/.test(lr.why || ''), 'a branch from the anchor mined at 1/4096 of its difficulty, stamped up to now, is refused by the work proof: ' + lr.why);
   const lcl = LC.createLightClient({ kaspa: k, source: fakeSrc, anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt });
   await lcl.start();
-  ok(lcl.state === 'refused', '...and the light client REFUSES that node (a broken rule, not a node that did not answer): ' + lcl.status().why);
+  // TOO LITTLE WORK IS NOT A BROKEN RULE (tenth review): the same chain is what the honest network looks like after its hash rate fell 4096-fold, so the
+  // client is 'unavailable' (the lane is read under section 6.4's reference, nothing signed while it is required), not 'refused' (every lane app halted
+  // for good, with no attacker). Fails on the old code, which refused it.
+  ok(lcl.state === 'unavailable' && /hash rate fell, or the nodes show a branch/.test(lcl.status().why || '') && lcl.required,
+    '...and the light client is UNAVAILABLE, not refused (a drop in hash rate looks the same), and required, so signing waits: ' + String(lcl.status().why).slice(0, 120));
   // (c) a chain that does not descend from the anchor: an anchor the node's chain never built on
   //     (a real block of the recording that is newer than the tip, so not in its past)
   const t0 = d.blocks.get(d.sinks[0]).header;

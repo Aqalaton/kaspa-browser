@@ -116,12 +116,30 @@ export function basisStep(age, unit) {
  * / basisStep(age, HARDEN_MS), its age by this page's clock. So at most double as hard per day and double as easy per 30 days, whatever the number of
  * updates; raising it 64-fold takes at least six days, with an update at least once a day. Returns { target, at: nowMs }.
  */
-export function nextBasis(prev, tip, nowMs) {
+// `verified` (tenth review, 1 Dec 2026): the tip's target comes from the light client, with a work proof from its anchor (src/chain/lightclient.js), so
+// the basis may follow it DOWN at once: a fall in difficulty it verified is the network's. Without it, an honest fall of more than 64-fold (a large
+// miner leaving testnet) left the floor refusing the honest chain for months, with no attacker. Up stays bounded (at most double a day) either way.
+export function nextBasis(prev, tip, nowMs, { verified = false } = {}) {
   const age = Math.max(0, Math.floor(Number(nowMs) - Number(prev.at)));
-  const easiest = (prev.target * basisStep(age, FLOOR_DOUBLING_MS)) / STEP_ONE;
+  const easiest = verified ? BigInt(tip) : (prev.target * basisStep(age, FLOOR_DOUBLING_MS)) / STEP_ONE;
   const st = basisStep(age, HARDEN_MS), hardest = (prev.target * STEP_ONE + st - 1n) / st;   // rounded up: never harder than the bound
   const t = BigInt(tip);
   return { target: t > easiest ? easiest : t < hardest ? hardest : t, at: Number(nowMs) };
+}
+/**
+ * RESET CHAIN CHECKS (tenth review, 1 Dec 2026). What the page keeps to judge the chain (the basis, the light client's anchor, feeds it skips) sits
+ * under keys of its own, apart from the wallet (`kb.vault`), pinned nodes and apps' data. A page locked out by a basis two nodes raised used to be
+ * undone only by clearing the site's storage, which deletes a saved wallet too; resetChainChecks removes only these keys (the browser's "reset chain
+ * checks" control), and the next check starts from this version's shipped header, as a first visit does. Returns the keys removed.
+ */
+export const isChainCheckKey = k => typeof k === 'string' && (k.startsWith('kb.basis.') || (k.startsWith('kb.lc.') && k !== 'kb.lc.follow') || k === 'kb.badfeeds');
+export function resetChainChecks(storage) {
+  const gone = [];
+  try {
+    const keys = []; for (let i = 0; i < storage.length; i++) keys.push(storage.key(i));
+    for (const k of keys) if (isChainCheckKey(k)) { storage.removeItem(k); gone.push(k); }
+  } catch { /* storage off: nothing kept, nothing to reset */ }
+  return gone;
 }
 /** The browser-storage key of a network's basis. */
 export const basisKey = network => 'kb.basis.' + network;

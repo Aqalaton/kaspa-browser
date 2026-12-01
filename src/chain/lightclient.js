@@ -342,7 +342,7 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
   if (fromTip) {
     // the short gap: every chain block in it was met; their work against what the anchor-era network puts on the selected chain (as the tip stretch)
     const needC = stretchNeed(anchor.target, gapMs, network, slack);
-    if (chainWork < needC) return { ...res, ok: false, work: chainWork, need: needC, why: 'the chain since the anchor carries ' + ratio(chainWork, needC * slack) + ' of the chain work the network puts on the selected chain in that time (needs 1/' + slack + ')' };
+    if (chainWork < needC) return { ...res, ok: false, short: true, work: chainWork, need: needC, why: 'the chain since the anchor carries ' + ratio(chainWork, needC * slack) + ' of the chain work the network puts on the selected chain in that time (needs 1/' + slack + ')' };
     return { ...res, ok: true, work: chainWork, need: needC };
   }
   if (counted < MIN_COUNT && gapMs > 10 * 60000 && mu > 0) {
@@ -350,11 +350,21 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     if (count < 1000 && work < need) return proveWork({ kaspa, source: { block: async h => { const c = cache.get(lc(h)); return c ? { header: c.raw, verbose: c.verbose } : source.block(h); } }, anchor, tipHash, nowMs, network, slack, count: count * 2 })
       .then(r => ({ ...r, headers: r.headers + fetched }));
   }
-  if (work < need) return { ...res, ok: false, why: 'the chain since the anchor carries ' + ratio(work, need * slack) + ' of the work the network made in that time (needs 1/' + slack + ')' };
+  if (work < need) return { ...res, ok: false, short: true, why: 'the chain since the anchor carries ' + ratio(work, need * slack) + ' of the work the network made in that time (needs 1/' + slack + ')' };
   return { ...res, ok: true };
 }
 /** A rule the chain broke (as against a node that did not answer): the light client REFUSES the chain. */
 export const ruleError = why => Object.assign(new Error(why), { rule: true });
+/**
+ * TOO LITTLE WORK IS NOT A BROKEN RULE (tenth review, 1 Dec 2026). A chain carrying less than 1/WORK_SLACK of the work the anchor-era network makes is
+ * what a cheap branch looks like, but also what the honest chain looks like after the network's hash rate fell (a large miner leaving testnet): no
+ * rule tells the two apart. It was 'refused', which halted every lane app for good (the anchor never moved) with no attacker at all. Now it makes the
+ * client 'unavailable', saying both readings: the page then reads the lane under section 6.4's reference and signs nothing while the light client is
+ * `required`, as when a node stays silent. That gives an attacker nothing: one who supplies both nodes can make the client unavailable anyway, by not
+ * answering.
+ */
+export const SHORT_NOTE = " (the network's hash rate fell, or the nodes show a branch)";
+export const shortError = why => Object.assign(new Error(why + SHORT_NOTE), { short: true });
 const ratio = (a, b) => (b > 0n ? (Number((a * 10000n) / b) / 100).toFixed(2) + '%' : '-');
 
 // ---------------------------------------------------------------- the tip stretch
@@ -429,7 +439,7 @@ export async function verifyStretch({ kaspa, source, tip, nowMs = Date.now(), no
   if (anchor) {
     const ws = run.workSince(chain[0].ts);
     const need = stretchNeed(anchor.target, ws.spanMs, network, slack);
-    if (ws.work < need) throw ruleError('the last ' + Math.round(ws.spanMs / 1000) + ' s of the chain carry ' + ratio(ws.work, need * slack) + ' of the chain work the network makes in that time (needs 1/' + slack + ')');
+    if (ws.work < need) throw shortError('the last ' + Math.round(ws.spanMs / 1000) + ' s of the chain carry ' + ratio(ws.work, need * slack) + ' of the chain work the network makes in that time (needs 1/' + slack + ')');
   }
   return { run, headers: fetched, blocks: chain.length };
 }
@@ -455,9 +465,10 @@ export function saveAnchor(storage, network, a) {
  * that verifies is used. status(): { state, why?, anchorFrom, proof, stretch, tip, target, passes, placed, retries, nextCheckMs, ... } where state is
  *   'starting';
  *   'verified'    the chain from an anchor to the node's tip checked out, and is being followed or re-checked;
- *   'refused'     the node's chain BROKE a rule (proof of work, Kaspa's difficulty rule, links, too little work since the anchor): the node lies. Final:
+ *   'refused'     the node's chain BROKE a rule (proof of work, Kaspa's difficulty rule, links): the node lies. Final:
  *                 nothing is tried again (a reload picks other nodes);
- *   'unavailable' it could not be checked (the node did not answer, no longer keeps the anchor's blocks, or its tip stands still): nothing is known
+ *   'unavailable' it could not be checked (the node did not answer, no longer keeps the anchor's blocks, its tip stands still, or its chain carries
+ *                 too little work since the anchor, which an honest drop in hash rate also does: shortError): nothing is known
  *                 meanwhile. It is tried again after RETRY_MS, doubling up to `reverifyMs` (30 s, 1, 2, 4, 8, then every 10 min), from the last block it
  *                 verified, and is 'verified' again once a check passes.
  * onChain(hash, daa?): 'yes' (a verified chain block), 'no' (its DAA score is inside a densely verified range and it is not on it), 'unknown'.
@@ -539,7 +550,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
         const tp = Date.now();
         const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network });
         st.headers += proof.headers; st.proofMs = Date.now() - tp;
-        if (!proof.ok) { refused.push(a.from + ': ' + proof.why); continue; }
+        if (!proof.ok) { (proof.short ? unavailable : refused).push((who ? who + ', ' : '') + a.from + ': ' + proof.why + (proof.short ? SHORT_NOTE : '')); continue; }   // too little work: not a broken rule (shortError)
         const ts = Date.now();
         const s = await verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n });
         st.headers += s.headers; st.stretchMs = Date.now() - ts;
@@ -600,7 +611,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
       }
       // the last STRETCH_MS must keep carrying the chain work the anchor-era network makes
       const ws = run.workSince(run.last.ts - STRETCH_MS), need = stretchNeed(st.anchorTarget, ws.spanMs, network);
-      if (ws.spanMs >= STRETCH_MS / 2 && ws.work < need) return stopAs('refused', 'the last ' + Math.round(ws.spanMs / 1000) + ' s of the chain carry too little work: ' + ratio(ws.work, need * WORK_SLACK));
+      if (ws.spanMs >= STRETCH_MS / 2 && ws.work < need) return stopAs('unavailable', 'the last ' + Math.round(ws.spanMs / 1000) + ' s of the chain carry too little work: ' + ratio(ws.work, need * WORK_SLACK) + SHORT_NOTE);   // not a broken rule (shortError)
       if (nowFn() - run.last.ts > FRESH_MS) return stopAs('unavailable', 'the verified chain has not grown for ' + Math.round((nowFn() - run.last.ts) / 1000) + ' s');
       setTip(); save();
     } catch (e) { /* the node did not answer: a stall shows as an old tip */ }

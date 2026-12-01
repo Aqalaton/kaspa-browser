@@ -71,10 +71,13 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
   // (what the box really holds is tested in a browser: test/leaks.html, with a control that leaks; these check how sealApp builds it)
   const appCode = 'document.title = "app";\r\nlet x = 1;';
   const { html: sealed, hash } = await sealApp('<!doctype html><p>hi</p><script>' + appCode + '</script>');
-  const csp = sealed.slice(sealed.indexOf('content="') + 9, sealed.indexOf('">'));
+  // DNS prefetch is switched off first (tenth review; tools/dns-leaks.mjs: it stops Firefox's lookups, not Chromium's), then the policy
+  const DNS_OFF = '<meta http-equiv="x-dns-prefetch-control" content="off">';
+  const cspAt = sealed.indexOf('<meta http-equiv="Content-Security-Policy" content="') + '<meta http-equiv="Content-Security-Policy" content="'.length;
+  const csp = sealed.slice(cspAt, sealed.indexOf('">', cspAt));
   const combined = NO_WEBRTC + appCode.replace(/\r\n?/g, '\n');
   const want = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combined))).toString('base64');
-  ok(sealed.startsWith('<meta http-equiv="Content-Security-Policy"') && hash === want && csp.includes("script-src 'sha256-" + want + "'"), 'the policy comes first, and allows exactly one script: WebRTC taken away, then the app\'s code (by its SHA-256)');
+  ok(sealed.startsWith(DNS_OFF + '<meta http-equiv="Content-Security-Policy"') && hash === want && csp.includes("script-src 'sha256-" + want + "'"), 'the policy comes first, and allows exactly one script: WebRTC taken away, then the app\'s code (by its SHA-256)');
   ok(!/unsafe-inline'[^;]*;?/.test(csp.split(';').find(d => d.trim().startsWith('script-src'))) && !/unsafe-eval/.test(csp) && sealed.includes('<script>' + combined + '</script>'), 'no other inline script, no eval; the combined script is in the page as hashed (line ends as the parser sees them)');
   ok(/default-src 'none'/.test(csp) && !/connect-src|frame-src|https?:/.test(csp), 'and the app may reach nothing on the network');
   for (const [what, html] of [['no script', '<p>x</p>'], ['two scripts', '<script>a</script><script>b</script>'], ['a script from elsewhere', '<script src="https://x.example/a.js"></script>'], ['a module script', '<script type="module">a</script>']]) {
@@ -346,6 +349,10 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(l.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443,ws://localhost:17210',
     "pinned nodes: the record's, then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
   ok(pinnedNodes({ network: 'testnet-10' }, store('not json')).length === 0 && pinnedNodes({ network: 'testnet-10' }, null).length === 0, 'none pinned, or unreadable: the resolver');
+  // NOT INDEPENDENT (tenth review): the bar says where the two nodes came from; with fewer than two pinned, the resolver named at least one
+  const { nodeSourceNote } = await import('../src/browser/host.js');
+  ok(/one public resolver: not independent/.test(nodeSourceNote(null)) && /resolver: not independent/.test(nodeSourceNote(['wss://a'])) && !/not independent/.test(nodeSourceNote(['wss://a', 'wss://b'])),
+    'the bar marks nodes named by the resolver as not independent, and says nothing of the kind for two pinned nodes');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

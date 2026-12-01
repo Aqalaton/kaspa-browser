@@ -10,9 +10,9 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
-import { loadReference, nextBasis, saveBasis } from '../chain/reference.js';
+import { loadReference, nextBasis, saveBasis, resetChainChecks } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
@@ -40,12 +40,24 @@ let sealedNow = null;                                                // the one 
 const pageHtml = TT ? TT.createPolicy('kb-page', { createHTML: pageMarkup }) : null;
 const appHtml = TT ? TT.createPolicy('kb-app', { createHTML: s => { if (s !== sealedNow) throw new Error('refused: not the sealed app'); return s; } }) : null;
 const asHtml = s => (pageHtml ? pageHtml.createHTML(s) : s);
-const S = { phase: 'starting', node: null, verify: null, lane: null, me: null };
+const S = { phase: 'starting', node: null, verify: null, lane: null, me: null, nodesFrom: null };
+// RESET CHAIN CHECKS (reference.js resetChainChecks): forgets the basis, the light client's anchor and the feeds skipped, never the wallet; offered on
+// the home page and whenever a lane stops, so a page locked out by a raised basis is not undone by clearing the site's storage (and the wallet with it)
+const RESET_BTN = '<button data-act="reset-chain" title="forget the difficulty basis and chain anchor this page saved; your wallet stays">Reset chain checks</button>';
+document.addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('[data-act="reset-chain"]') : null;
+  if (!b) return;
+  if (!confirm('Reset chain checks? This page forgets the difficulty basis and the chain anchor it saved, and the feeds it skips, and starts again from this version\'s built-in header, as on a first visit. Your wallet, pinned nodes and apps\' data stay.')) return;
+  let gone = []; try { gone = resetChainChecks(window.localStorage); } catch { /* storage off */ }
+  console.info('reset chain checks: removed ' + (gone.join(', ') || 'nothing'));
+  location.reload();
+});
 function bar() {
   const parts = [S.phase];
   if (S.verify) parts.push(S.verify);
   if (S.lane) parts.push(S.lane);
-  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>'));
+  if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>')
+    + (S.nodesFrom ? ' (<span class="dim">' + esc(S.nodesFrom) + '</span>)' : ''));   // host.js nodeSourceNote: A2 is not met while the resolver names both
   $('status').innerHTML = asHtml(parts.join(' &middot; '));
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) + (outside ? ' (' + (outside.kind === 'window' ? 'signer' : outside.label) + ')' : '') : 'Log in';
   const rec = current && names[current];
@@ -114,7 +126,7 @@ async function home() {
   current = null; stopApp();
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
-  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only.</p>');
+  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only. If every app stops on a difficulty check, ' + RESET_BTN + ' forgets what this page saved about the chain, not your wallet.</p>');
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
 }
@@ -165,6 +177,7 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
+      S.nodesFrom = nodeSourceNote(pinsOf(rec));
       if (!live()) return;
       // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
       // null while it is being found, false if none was
@@ -189,11 +202,11 @@ window.addEventListener('message', async e => {
       }
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
-      const keepBasis = t => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now()); saveBasis(store, rec.network, reference.basis); };
+      const keepBasis = (t, how = {}) => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now(), how); saveBasis(store, rec.network, reference.basis); };   // how.verified: the light client's target (host.js)
       const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient, onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
-        if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '.';
+        if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
@@ -212,7 +225,7 @@ window.addEventListener('message', async e => {
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
       host = h;
-    } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span>'; bar(); } }
+    } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'login') {
     // the app asks who the person is: logging in for it says yes; someone already logged in is asked
@@ -285,6 +298,7 @@ window.addEventListener('message', async e => {
     try {
       if (!kaspa) kaspa = await loadKaspa();
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
+      S.nodesFrom = nodeSourceNote(pinsOf(rec));
       const posKey = 'kb.kasia.pos.' + S.me;
       if (!live()) return;
       // Kasia reads no lane, but what it signs still rests on the node's chain: a second node must confirm it before anything is sent (host.js)
