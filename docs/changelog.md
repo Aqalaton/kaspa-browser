@@ -3,6 +3,37 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 20 (1 Dec 2026): `6181a9d` and the commit adding this entry
+
+The first neutral review that could read the public code.
+- **A pin panel** (`host.js` THE PIN PANEL, pinRows, addPin, removePin; `loader.js` showNodes; the **Nodes** button): pins are added and
+  removed in the page and shown waiting (with the day's countdown), admitted, or failed with the reason; the panel warns never to paste
+  anything into the console. Before, the value refusal told people to edit `kb.nodes.<network>` in the developer tools: the very script a
+  phisher would hand out. The refusal and the bar now point to the panel.
+- **Export and import of pins** (`host.js` exportPins, parsePins, importPins): one line, `kaspa-pins <network> <addresses>`. Pins and the
+  difficulty basis live in per-origin storage, and every Arweave version is an origin of its own, so they are lost at each new version; the
+  panel says so. An import takes addresses only, so imported pins wait a day again.
+- **Two pins for value** (`host.js` VALUE_PINS): with one admitted pin the second node still came from the resolver.
+- **A pin is checked at every lane check** (`host.js` recheckPins, pinVerdict, PIN_STRIKES; `loader.js` checkPins): every pin, waiting or
+  admitted, is asked whether it has the light client's verified tip of the round before as a chain block; three "no"s in a row fail it for
+  good, and if it was one of the two nodes in use nothing more is signed until a reload. Before: asked once a page load, a "yes" for good.
+- **Frame guard** (`frameguard.js`): inside any frame the page shows only a link that opens it directly. The page's policy is a meta tag,
+  which cannot carry `frame-ancestors`, and GitHub Pages and Arweave gateways let it set no headers.
+- **Older reader rules said on the bar** (`readerrules.js` oldRulesWarning): a record pinning 1 to 3 gets a warning (senders may be forged,
+  memory unbounded); S3 needs 4 or later. The canvas shows it.
+- **Canvas record** (`public/names.json`): `senders: "work"` removed; reader rules stay 3. Its rules 2 build is not in `dist-apps/`
+  (`dist-apps/canvas.html` is the 29 Nov build, `ebb77b43`) and a record must name an Arweave id, so moving it to reader rules 4 needs an
+  upload. Residual: its published cooldown still reads the sender of every paint, so a re-signed copy proven at the linked or node level
+  can name another painter (S3 for the canvas holds only under A5).
+- **DNS by Trusted Types** (`engine.js` boxLeaksDns, processRisk `trustedTypes`): false where the engine has them (no `<link>` can exist in
+  the box since `8db0022`; `tools/dns-leaks.mjs` saw no lookup from the box in Edge 134 and Chrome for Testing 159), true without them
+  (Firefox before 148, Safari before 26) and in engines not recognised. Kasia stays off by default (transactions carry bits).
+- **Kasia sends threw** (`loader.js`): `kasia.send` called `kasiaDnsOk`, removed in `7e4bd19`; it now checks `kasiaOn`.
+- **SDK provenance** (`docs/sdk-build.md`): the shipped `kaspa_bg.wasm` matches a local build of PR 1178 at `00db3af` (24 Nov), not
+  `ac49c50`; a rebuild recipe is written down, not run.
+- Tests: nine new "fails on the old code" claims (66 in all, `tools/old-code-check.mjs`). Local leak runs (Windows, Playwright 1.65.1):
+  Chromium 23 of 23 held, WebKit 18 of 18; Playwright's Firefox does not start on this machine.
+
 ## CI leak tests (1 Dec 2026): `8db0022` and the commit adding this entry
 
 - **No `<link>` in the box** (`fetch.js` NO_HINTS, LINK_TAG, appCsp): the leak tests in CI (runs 46543235539 and 46659547594, Playwright's

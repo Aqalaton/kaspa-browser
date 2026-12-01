@@ -73,6 +73,15 @@ export const FIXES = [
   { commit: '8f025d4', what: "a record's nodes count at once only if the record shipped in the page; any other record's wait like the person's pins", test: 'test/browser.test.mjs', check: /THE FIX \(record nodes\)/ },
   { commit: '8f025d4', what: "the page tells when its wallet's coin is not in the lane's coin set, and whether it can re-enter", test: 'test/browser.test.mjs', check: /THE FIX \(re-entry\): under reader rules 4 and later/ },
   { commit: '8f025d4', what: 'under reader rules 6 an evicted coin is seen as gone, and a re-entry makes the next order lane-intrinsic again', test: 'test/senders.test.mjs', check: /THE FIX \(re-entry\): under reader rules 6/ },
+  { commit: '6181a9d', what: 'a value-bearing transaction needs two admitted pins, and the refusal points to the pin panel, not browser storage', test: 'test/browser.test.mjs', check: /THE FIX \(two pins\)/ },
+  { commit: '6181a9d', what: 'an admitted pin is asked again at every lane check and dropped after three "no"s in a row', test: 'test/browser.test.mjs', check: /THE FIX \(pin re-check\)/ },
+  { commit: '6181a9d', what: 'the page adds and shows pins in a panel (waiting with a countdown, admitted, failed)', test: 'test/browser.test.mjs', check: /THE FIX \(pin panel\)/ },
+  { commit: '6181a9d', what: 'pins export as one line and import elsewhere, waiting a day again', test: 'test/browser.test.mjs', check: /THE FIX \(pin export\)/ },
+  { commit: '6181a9d', what: 'inside another page\'s frame the page shows only a link that opens it directly', test: 'test/browser.test.mjs', check: /THE FIX \(frame guard\)/ },
+  { commit: '6181a9d', what: 'a record pinning reader rules 3 or older gets a warning for the bar', test: 'test/browser.test.mjs', check: /THE FIX \(older reader rules\)/ },
+  { commit: '6181a9d', what: 'the canvas record takes the strict default for senders (no "work")', test: 'test/browser.test.mjs', check: /THE FIX \(canvas record\)/ },
+  { commit: '6181a9d', what: 'DNS from the box is taken as closed where the engine has Trusted Types, as leaking without them', test: 'test/browser.test.mjs', check: /THE FIX \(DNS by Trusted Types\)/ },
+  { commit: '6181a9d', what: 'every kasia function the loader calls is defined (a Kasia send no longer throws)', test: 'test/browser.test.mjs', check: /THE FIX \(kasia send\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
