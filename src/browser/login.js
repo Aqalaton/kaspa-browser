@@ -409,7 +409,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
     // that opened or framed this tab. (A copy opened by path at a gateway has already moved to its own subdomain: loader.js.)
     if (SHARED_ORIGIN) {
       show(head('This copy cannot log in', 'It is served from ' + location.hostname + ', a web address that other pages share. Any of them could open or frame this tab and read what you type, so this copy never asks for your words or key. Apps here can be looked at, not used. To log in, open the copy on Arweave.'),
-        h('a', { class: 'main btn', href: 'https://github.com/Aqalaton/kaspa-browser#readme', target: '_blank', rel: 'noopener noreferrer' }, 'Where to open it'),
+        h('a', { class: 'main btn', href: 'https://github.com/Aqalaton/kasweave-browser#readme', target: '_blank', rel: 'noopener noreferrer' }, 'Where to open it'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => finish(null) }, 'Close')));
       return;
     }

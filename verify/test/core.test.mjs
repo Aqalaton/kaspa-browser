@@ -57,7 +57,7 @@ ok(payloadProblem(payload({ files: { ...files, 'x.js': 'XYZ' } })) !== null, 'a 
   const id = '2Tlah3U569bjmwW7ZAQcj_GRuZXH0cT-O7CoUYUF6DA';
   const { sandboxOf: pageSandboxOf } = await import('../../src/browser/login.js');
   ok(sandboxOf(id) === pageSandboxOf(id) && sandboxOf(id).length === 52, 'the sandbox subdomain is the one the page itself moves to (login.js)');
-  const scopes = scopesOf({ prefixes: ['http://127.0.0.1:8080/kb/index.html', 'https://aqalaton.github.io/kaspa-browser/'], arweave: { gateways: ['arweave.net'], manifests: [id, 'bad id'] } });
+  const scopes = scopesOf({ prefixes: ['http://127.0.0.1:8080/kb/index.html', 'https://aqalaton.github.io/kasweave-browser/'], arweave: { gateways: ['arweave.net'], manifests: [id, 'bad id'] } });
   ok(scopes.length === 4 && scopes.includes('http://127.0.0.1:8080/kb/') && scopes.includes('https://' + sandboxOf(id) + '.arweave.net/' + id + '/'), 'scopes: fixed prefixes, and each known Arweave version by path and on its sandbox subdomain');
   const R = { files, fallback: 'index.html' };
   const at = u => placeOf(u, scopes);
@@ -67,7 +67,7 @@ ok(payloadProblem(payload({ files: { ...files, 'x.js': 'XYZ' } })) !== null, 'a 
   ok(expectedFor(R, '', true).file === 'index.html' && expectedFor(R, 'canvas.kaspa', true).file === 'index.html', 'a page load at a non-file path must be the fallback page (an app by path)');
   ok(expectedFor(R, 'canvas.kaspa', false) === null && expectedFor(R, 'evil.js', false) === null, 'a fetch or script of a path not in the release gets nothing');
   ok(expectedFor(R, 'kaspa/kaspa_bg.wasm', false).sha === 'c'.repeat(64), 'a listed file must hash to its entry');
-  const g = guardOf({ prefixes: ['https://kb.example/app/', 'https://aqalaton.github.io/kaspa-browser/'], sharedHosts: ['aqalaton.github.io'], arweave: { gateways: ['arweave.net'], manifests: [id] } });
+  const g = guardOf({ prefixes: ['https://kb.example/app/', 'https://aqalaton.github.io/kasweave-browser/'], sharedHosts: ['aqalaton.github.io'], arweave: { gateways: ['arweave.net'], manifests: [id] } });
   ok(g.origins.length === 2 && g.origins.includes('https://kb.example') && g.origins.includes('https://' + sandboxOf(id) + '.arweave.net') && !g.origins.includes('https://arweave.net'), 'an origin that serves only the release (its own host, an Arweave sandbox subdomain) is guarded whole; shared hosts only at the prefix');
   ok(placeOf('https://kb.example/evil.html', g).outside && placeOf('https://' + sandboxOf(id) + '.arweave.net/other/', g).outside && placeOf('https://aqalaton.github.io/other/', g) === null && placeOf('https://arweave.net/other/', g) === null, 'a page at a dedicated origin but outside the release is caught (it could read the wallet); elsewhere on a shared host it is not ours');
   ok(typeOf('kaspa/kaspa_bg.wasm') === 'application/wasm' && /javascript/.test(typeOf('a.js')) && /html/.test(typeOf('index.html')) && typeOf('kaspa/kaspa_bg.wasm.gz.3') === 'application/octet-stream', 'files are served with a type chosen by their path, not by the server');

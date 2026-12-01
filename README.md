@@ -11,7 +11,7 @@ A web page that opens **server-free apps by name**, in any ordinary browser. Not
 
 **Testnet only** (Kaspa testnet-10, Arweave via ar.io's testnet). Never use a key that holds real money.
 
-Try it: **https://aqalaton.github.io/kaspa-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
+Try it: **https://aqalaton.github.io/kasweave-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
 
 ## This browser on Arweave
 
