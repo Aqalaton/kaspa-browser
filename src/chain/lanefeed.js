@@ -122,13 +122,16 @@ export function laneNext(kaspa, laneKey, cur, ctx, finalityDepth = LANE_FINALITY
  * Checks a lane proof against a verified header. Returns { active, tip, blueScore } or throws.
  * `blockHash` is the block the proof was asked for, and `header` that block's header as this page verified it (its hash and proof of work: headers.js);
  * `header` needs acceptedIdMerkleRoot. `parentHeader` (optional) is the selected parent's, to check the proof's parent link too.
- * The SDK (rusty-kaspa PR 1178) binds the proof to `blockHash`: a header the node sends with the proof must hash to it, and `seqCommit` (from the
- * header verified here) must match it; a node that sends no header (all public nodes today) is checked against `seqCommit` alone.
+ * The SDK (rusty-kaspa PR 1178 at ac49c50, the PR's public head; docs/sdk-build.md) verifies the proof against `seqCommit`, which comes from the
+ * caller and never from the proof: here, the acceptedIdMerkleRoot of `header`, which this page verified as `blockHash`'s (headers.js). Nothing
+ * the node sends with the proof is trusted for it. (Until the twenty-fourth review the page shipped a build of 00db3af, which also took
+ * `blockHash` and checked a header the node could send; no public node sends one, so every check already rested on `seqCommit`.)
  * Works with both SDK shapes: the newer returns the lane entry or undefined, the older { active, lane }.
  */
 export function checkProof(kaspa, { proof, laneKey, blockHash, header, parentHeader }) {
   if (!blockHash) throw new Error('checkProof needs the hash of the block the proof is for');
-  const v = kaspa.verifySeqCommitLaneProof({ proof, laneKey, blockHash, seqCommit: header.acceptedIdMerkleRoot, ...(parentHeader ? { parentSeqCommit: parentHeader.acceptedIdMerkleRoot } : {}) });
+  if (!header || !header.acceptedIdMerkleRoot) throw new Error('checkProof needs the verified header of the block the proof is for');
+  const v = kaspa.verifySeqCommitLaneProof({ proof, laneKey, seqCommit: header.acceptedIdMerkleRoot, ...(parentHeader ? { parentSeqCommit: parentHeader.acceptedIdMerkleRoot } : {}) });
   const entry = v && typeof v === 'object' && 'active' in v ? (v.active ? v.lane : null) : (v || null);
   return entry ? { active: true, tip: entry.tip, blueScore: BigInt(entry.blueScore) } : { active: false };
 }

@@ -100,10 +100,11 @@ What this protects, and what it does not:
    order with `kb.send(order, { value: true })`. A value-bearing order is fresh as above and, until both nodes the tab uses are nodes you
    pinned and that are admitted (otherwise at least one is named by the public resolver, whose operator could show you a false state),
    refused with a message pointing to the pin panel (the **Nodes** button) and asking for two nodes run by different operators (the page can
-   only check that they are different addresses). The nodes are connected once a tab, so pins admitted later count after a reload, which the
-   message says. Orders the record says carry no value still sign, with the bar's warning. The canvas record says `lane.plain: true`. Until
-   6181a9d one pin was enough; until b93ef35 two admitted pins were enough even if the tab still used a node from the resolver; until b8a41d3
-   an order nobody marked counted as plain.
+   only check that they are on different hosts). Nodes an app's record names never count for value, even when the record ships in the page:
+   they serve reading only, and two admitted pins of your own replace them. The nodes are connected once a tab, so pins admitted later count
+   after a reload, which the message says. Orders the record says carry no value still sign, with the bar's warning. The canvas record says
+   `lane.plain: true`. Until 6181a9d one pin was enough; until b93ef35 two admitted pins were enough even if the tab still used a node from the
+   resolver; until b8a41d3 an order nobody marked counted as plain; until f76d320 a record's nodes counted as pinned for value.
 
    **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
    for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
@@ -419,10 +420,11 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   (with `verboseData`, not a bare header) a chain tip the light client verified through another node, or one another node in use also has
   (so a pin never vouches for a tip it served itself); against an operator who runs both your pins, the day is the guard. It is asked again at every lane check, and one that says no three checks in a row is never used again (if it
   was one of the two nodes in use, nothing more is signed until a reload);
-  the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once only
-  while the record came in the page's own name list (`public/names.json`); a record from anywhere else (the registry, once built) has its
-  nodes wait in the same way.
-  With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
+  the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes are used for reading at
+  once only while the record came in the page's own name list (`public/names.json`); a record from anywhere else (the registry, once built) has
+  its nodes wait in the same way. For value they never count (value needs two of your own admitted pins, on different hosts); the bar says
+  whether the nodes in use are the record's or yours.
+  With two or more of your own admitted, both nodes come from them; with one, the second still comes from the record or the resolver. Only `wss://` counts (or `ws://` to
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box
   in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer. Both are built
@@ -435,4 +437,5 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 `src/chain/lanefeed.js`, `sigcheck.js`, `headers.js` and `sender.js` come from the engine of a larger project; some of their comments mention
 files that are not in this repository. The Kasia compatibility follows Kasia's protocol (K-Kluster/Kasia, ISC licence, copyright the Kasia authors); its cipher is reimplemented here
 with `@noble`, and its test fixtures were made with Kasia's own cipher code. `public/kaspa/` is a build of the Kaspa WASM SDK (ISC licence, see `public/kaspa/LICENSE`) that
-includes the lane-proof functions of rusty-kaspa pull request 1178.
+includes the lane-proof functions of rusty-kaspa pull request 1178, built from the pull request's public head (ac49c50) in a clean checkout; two
+builds gave identical bytes (`docs/sdk-build.md` has the command, toolchain and hashes).

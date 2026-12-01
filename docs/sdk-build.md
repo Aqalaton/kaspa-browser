@@ -1,42 +1,81 @@
-# Rebuilding the Kaspa SDK the page ships
+# Building the Kaspa SDK the page ships
 
-`public/kaspa/kaspa_bg.wasm` (11,484,133 bytes) and `public/kaspa/kaspa.js` are the Kaspa WASM SDK with the lane-proof functions of
-rusty-kaspa pull request 1178. The page runs them, so they are part of what the paper's A8 trusts. This file says what is known of where
-they came from and how to try to reproduce them. **The recipe below has not been run**: no reproducible build ties these bytes to source yet.
+`public/kaspa/kaspa_bg.wasm` and `public/kaspa/kaspa.js` are the Kaspa WASM SDK (web target) with the lane-proof functions of rusty-kaspa
+pull request 1178. The page runs them, so they are part of what the paper's A8 trusts. Since the twenty-fourth review (1 Dec 2026) they are
+built from the pull request's **public head** in a clean checkout, and the build was run twice, in two directories, with identical results.
 
-## What is known (checked 1 December 2026)
+## What ships (built 1 December 2026)
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `kaspa_bg.wasm` | 11,461,300 | `903b030d2a18244245e68509f1f96668308d6c96a844b20b64749f6414594218` |
+| `kaspa.js` | 573,390 | `7e7d3b479639b41c444af7f2a87d05bc88cbd30dc86645548c80b452889808ae` |
+| `package.json` | 434 | `5e0b3f15c04fb5a8dcd21f385e0924d7c4cdea1201891c0cd740c0c83baa1dbd` |
+| `LICENSE` | 749 | `fb06b99a835c4cdade7f2f180fd87c0198d552cf1e0cd14c34716411b009a92f` |
+
+wasm-pack also writes three files the page does not ship; their hashes, for comparing a whole build:
+`kaspa.d.ts` `5ece60e03c53fa17172bedf458c9d96ef1eb2c55e81feecc7ce59ba0b769c0db`, `kaspa_bg.wasm.d.ts`
+`4a442b58d203d288de919a98e7ece2e5be800a99010e28d8d45d701d3826bc45`, `README.md` `1de8298e80ff6ac1e3b1549f6e5e01534ad624722f273c0ce6302ee5b20db7fd`.
+
+## Source
+
+- Repository `github.com/Aqalaton/rusty-kaspa`, branch `wasm-seq-commit-lane-proof`, commit **`ac49c500e3dea3eba286042d81423cc0552c414f`**:
+  the head of kaspanet/rusty-kaspa pull request 1178 on 1 December 2026 (`gh pr view 1178 -R kaspanet/rusty-kaspa` lists it as `headRefOid`),
+  so `git fetch https://github.com/kaspanet/rusty-kaspa pull/1178/head` reaches it too.
+- A clean tree: a fresh `git worktree add --detach <dir> ac49c50`, checked out with `core.autocrlf=false` (the repository's own LF bytes, as a
+  Linux checkout has them); `git status` empty before and after the build. `Cargo.lock` as committed (wasm-bindgen `=0.2.126`).
+
+## Toolchain (Windows 11, x86-64, Git Bash)
 
 | | |
 |---|---|
-| `kaspa_bg.wasm` SHA-256 | `f9bdb54cc55a29099db89b79dedada2be35cb650be48a7747eb53b345bbf0a42` |
-| `kaspa.js` SHA-256 | `ceefb470612bec5cee66f98edbfbfa7c55c236f46c8f156f797795699c1f35c3` |
-| Made | the author's local `wasm/build-web --sdk` output of 24 Nov 2026, 22:14 UTC (byte-identical to `wasm/web/kaspa/` in that checkout) |
-| Source | the PR branch `wasm-seq-commit-lane-proof` **at 00db3af** (24 Nov 2026, 20:55 UTC), not ac49c50 (25 Nov, 14:17 UTC): the binary still holds the string "the response header does not hash to the block hash", a check ac49c50 removed. Whether the working tree had uncommitted changes then is not recorded. |
-| Toolchain | rustc 1.100.0 (`0ef1bc386059`, the hash the binary embeds), wasm-pack 0.13.1, wasm-bindgen 0.2.126 (pinned in `Cargo.toml`), wasm-opt version 117 (wasm-pack's download `wasm-opt-cdcb9e877b68d02e`), Windows x86-64, LLVM 23.1.6 clang for the C parts (secp256k1) |
-| Paths | the binary embeds absolute paths of crate sources (`C:\Users\Main\.cargo\registry\src\index.crates.io-1949cf8c6b...\`) in panic messages |
+| rustc | 1.100.0 (`0ef1bc386059596dada8fb65b50425aab2ea637a`, 2026-11-09), LLVM 23.1.5; target `wasm32-unknown-unknown` |
+| cargo | 1.100.0 (`3acc79c0c`, 2026-11-05) |
+| wasm-pack | 0.13.1 |
+| wasm-bindgen CLI | 0.2.126 (wasm-pack's download, matching `Cargo.lock`) |
+| wasm-opt | version 117 (wasm-pack's download; flags from `wasm/Cargo.toml`: `-O --enable-bulk-memory --enable-reference-types`) |
+| C compiler | clang 23.1.6 (official LLVM release, `5b10d2d7`), for secp256k1; `LIBCLANG_PATH` set |
 
-The page's code calls `verifySeqCommitLaneProof` with `blockHash`, `seqCommit` and `parentSeqCommit`, as 00db3af's SDK takes them
-(`src/chain/lanefeed.js`). Moving to ac49c50's SDK would change that call (ac49c50 takes `seqCommit` from the caller and no header).
+## Command
 
-## Recipe (Windows, Git Bash; a cold build takes about 15 to 30 minutes)
+From `wasm/` in the clean tree (the lines that matter; the script also puts cargo, clang and Node 22 on `PATH` and sets `LIBCLANG_PATH` and `PROTOC`):
 
-1. Toolchain: `rustup toolchain install 1.100.0 --target wasm32-unknown-unknown`; `npm i -g wasm-pack@0.13.1`; LLVM/clang 23 on `PATH`
-   with `LIBCLANG_PATH` set (secp256k1 does not build for wasm32 without clang).
-2. Source: `git clone https://github.com/kaspanet/rusty-kaspa && cd rusty-kaspa && git fetch origin pull/1178/head:pr1178 && git checkout 00db3af`
-   (the commit must be reachable from the PR's history; the author's fork, `Aqalaton/rusty-kaspa`, branch `wasm-seq-commit-lane-proof`, has it).
-3. Same paths: the embedded registry paths change the bytes. Either build as a user whose `CARGO_HOME` is `C:\Users\Main\.cargo`, or set
-   `RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$PWD=/src"` and accept that the result can then match only a build
-   made the same way (not the shipped one).
-4. Build: `cd wasm && cargo +1.100.0 fetch --locked && ./build-web --sdk` (runs `wasm-pack build --weak-refs --target web --out-name kaspa
-   --out-dir web/kaspa --features wasm32-sdk`). wasm-pack downloads wasm-opt itself; check `wasm-opt --version` says 117.
-5. Compare: `sha256sum web/kaspa/kaspa_bg.wasm web/kaspa/kaspa.js` against the table above, or `cmp` against `public/kaspa/`.
+```sh
+CH='C:\Users\Main\.cargo'; WT='<the worktree, as a Windows path>'
+export RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" -Ctarget-cpu=mvp -Ctarget-feature=+reference-types --remap-path-prefix=$CH=/cargo --remap-path-prefix=$WT=/src"
+export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=$CH=/cargo -ffile-prefix-map=$WT=/src"
+export SOURCE_DATE_EPOCH=1764080251
+wasm-pack build --weak-refs --target web --out-name kaspa --out-dir web/kaspa --features wasm32-sdk
+```
 
-## What may still differ
+This is the repository's own `./build-web --sdk` (the same `wasm-pack` line) with three additions:
+- `RUSTFLAGS` repeats the workspace's wasm32 flags from `.cargo/config.toml` (a `RUSTFLAGS` variable replaces them) and adds two
+  `--remap-path-prefix`es, so no path of the builder's machine (`CARGO_HOME`, the checkout) is embedded: the binary names crate sources as
+  `/cargo/registry/...` and the standard library as `/rustc/<hash>/...` (rustc's own remapping). `grep -a 'C:.Users'` finds nothing in it.
+- `CFLAGS_wasm32_unknown_unknown` does the same for the C parts (secp256k1).
+- `SOURCE_DATE_EPOCH` (ac49c50's commit time), in case any step stamps a date; nothing in the output was seen to depend on it.
 
-- wasm-opt's version and flags, and `wasm-bindgen`'s generated glue, if wasm-pack picks other versions.
-- Absolute paths (step 3), the host (Windows vs Linux paths in messages), and `CARGO_HOME`.
-- Uncommitted changes in the author's tree on 24 November, if there were any. If no build from 00db3af matches, the honest statement is the
-  paper's: the binary is the author's, trusted under A8.
+Then `cp web/kaspa/kaspa.js web/kaspa/kaspa_bg.wasm <kaspa-browser>/public/kaspa/` (the `LICENSE` and `package.json` it writes are
+byte-identical to the ones already shipped).
 
-A next step that removes the question: rebuild from a tagged commit in CI (a GitHub workflow with pinned toolchain and remapped paths),
-publish the hashes it prints, and ship that binary instead.
+## Reproducibility
+
+Built twice on 1 December 2026, in two clean worktrees at different paths (`...\rk-sdk-a` and `...\rk-sdk-b`, separate `target/`
+directories, one shared cargo registry), started together: **all seven output files byte-identical** (the hashes above). What this does and
+does not show:
+- It shows the build is deterministic on this machine and independent of the checkout's path.
+- It does not yet show that another machine, another `CARGO_HOME` layout, or Linux gives the same bytes. The remaps should make `CARGO_HOME`
+  and the checkout's path irrelevant; the registry's directory name (`index.crates.io-<hash>`, appearing as `/cargo/registry/<hash>/...`)
+  depends on cargo's version, and the wasm-opt and wasm-bindgen downloads on wasm-pack's. Nobody else has reproduced it yet.
+- A next step that would let anyone check it without trusting this machine: the same command in a GitHub workflow with the toolchain pinned,
+  printing these hashes.
+
+## The API change against the binary shipped before
+
+Until the twenty-fourth review the page shipped the author's local build of `00db3af` (24 Nov 2026, the commit before ac49c50; SHA-256
+`f9bdb54cc55a29099db89b79dedada2be35cb650be48a7747eb53b345bbf0a42`, never reproduced; whether that tree was clean was not recorded). Its
+`verifySeqCommitLaneProof` also took `blockHash` and checked a header the node could send with the proof. ac49c50 dropped both: the response
+is back to its released shape (released nodes never sent a header) and `seqCommit`, required, comes from the caller. The page already took
+`seqCommit` from a header it verified itself (`src/chain/headers.js`), so the change in `src/chain/lanefeed.js` checkProof is to stop passing
+`blockHash` and to refuse a call without a verified `seqCommit`. `test/lane.test.mjs` verifies a real proof from a released testnet-10 node
+(`test/fixtures/lane-proof-tn10.json`) with the shipped SDK, and checks that another seq commit, parent commitment or a changed proof fail.

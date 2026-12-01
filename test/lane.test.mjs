@@ -659,5 +659,25 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(!xc.ok, 'and never without a second node');
 }
 
+// ---- A REAL PROOF, VERIFIED BY THE SHIPPED SDK (twenty-fourth review: the SDK is now built from PR 1178's public head, ac49c50, which takes
+// seqCommit from the caller and no blockHash). test/fixtures/lane-proof-tn10.json: a released testnet-10 node's getSeqCommitLaneProof for the
+// canvas lane at a chain block (the lane quiet there, so a proof of absence), with that block's header and its selected parent's.
+{
+  const LF = await import('../src/chain/lanefeed.js'), H = await import('../src/chain/headers.js');
+  const fx = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/lane-proof-tn10.json'), 'utf8'));
+  const hdrOk = H.verifyHeader(k, fx.header, fx.blockHash, fx.header.parentsByLevel[0].includes(fx.parentHeader.hash) ? fx.parentHeader.hash : null);
+  const args = over => ({ proof: fx.proof, laneKey: fx.laneKey, blockHash: fx.blockHash, header: fx.header, parentHeader: fx.parentHeader, ...over });
+  const good = (() => { try { return LF.checkProof(k, args({})); } catch (e) { return { err: e.message }; } })();
+  ok(hdrOk.ok && laneKeyOf(k, fx.subnetworkId) === fx.laneKey && good && good.active === false && !good.err,
+    'THE SDK (ac49c50 build): a real testnet-10 lane proof verifies against the seq commit of the header this page verified (' + JSON.stringify(good) + ')');
+  const other = '11'.repeat(32);
+  ok(!!throws(() => LF.checkProof(k, args({ header: { ...fx.header, acceptedIdMerkleRoot: other } })))
+    && !!throws(() => LF.checkProof(k, args({ parentHeader: { ...fx.parentHeader, acceptedIdMerkleRoot: other } })))
+    && !!throws(() => LF.checkProof(k, args({ proof: { ...fx.proof, inactivityShortcut: other } }))),
+    '...and fails against another seq commit, another parent commitment, or a changed proof');
+  ok(/needs the verified header/.test(throws(() => LF.checkProof(k, args({ header: { ...fx.header, acceptedIdMerkleRoot: undefined } }))) || ''),
+    '...and the page never calls it without a seq commit from a header it verified');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane checks passed');
 process.exit(fails ? 1 : 0);
