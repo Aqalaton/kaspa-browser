@@ -93,8 +93,12 @@ registry that is usually a commit. The rules are drafted so that a misattributed
 - **Commit:** its sender is ignored (only the hash and the payment count, and the payment is in the transaction's outputs, which its id
   covers). A commit credited to the wrong key changes nothing.
 - **Reveal:** its sender is the owner inside the hash. The browser pays each reveal from the change of its own commit, a coin made by an
-  order in the lane, so its sender is proven the strong way. A reveal counts only if its event's proof level is `chained` or `prev` (README,
-  "proof levels": each event carries `p`, how its sender was proven); `linked`, `node`, `mined` and `unproven` do not count for a reveal.
+  order in the lane, so its sender is proven the strong way. A reveal counts only if its sender is **lane-intrinsic**: its event has `c: 1`
+  (the coin it spends was made by an earlier lane transaction; README, "Rules may use only what the lane itself fixes"; the rules read it with
+  `ruleSender(e)`). Not the proof level `p`: `prev` exists only while a source still keeps the transaction that made the coin, a node says `node`,
+  and a stretch nodes no longer keep turns `unproven`, so a rule reading `p` would give two browsers different registries, and one browser a
+  different registry a day later. (Until 1 Dec 2026 this draft counted `chained` or `prev`: an outside review showed it was not deterministic.)
+  A weaker proof could count only if frozen at a checked snapshot that records each order's level once; none is built.
 - **Owner-only orders** (`publish`, `withdraw`, `transfer`, `renew` by the owner), at any level: credited to another key, they fail, since that
   key owns nothing. As seen through the attacker's feed, the owner's order is lost, not taken.
 
@@ -148,7 +152,7 @@ key then does not force a change of address, and one stolen key cannot take the 
 | Order | Fields | Counts if |
 |---|---|---|
 | `commit` | `c` (32-byte hash, hex), `len` (`3`, `4`, `5+`) | the transaction pays one year's price for `len` to the treasury (or the sender holds a credit, section 2a); expires after `REVEAL_WINDOW`, its payment kept; the sender is otherwise ignored |
-| `register` | `name`, `years`, `salt` | a commit hashes to `name`, the reveal's sender and `salt`, with `name`'s price class, made `MIN_AGE` to `REVEAL_WINDOW` before; the reveal's sender is proven the strong way (section 2c); the name is free (or in its owner's grace period), allowed, not reserved, and no earlier commit for it is revealed before it settles (section 2a); the transaction pays the price for the years beyond the first to the treasury |
+| `register` | `name`, `years`, `salt` | a commit hashes to `name`, the reveal's sender and `salt`, with `name`'s price class, made `MIN_AGE` to `REVEAL_WINDOW` before; the reveal's sender is lane-intrinsic (`c: 1`, section 2c); the name is free (or in its owner's grace period), allowed, not reserved, and no earlier commit for it is revealed before it settles (section 2a); the transaction pays the price for the years beyond the first to the treasury |
 | `renew` | `name`, `years` | sent by the owner, or anyone in the open (renewing for someone else is allowed); pays the price |
 | `publish` | `name`, `arweave`, `sha256`, `caps`, `network`, `lane?` | sent by the owner of an unexpired name |
 | `withdraw` | `name`, `version` | sent by the owner |

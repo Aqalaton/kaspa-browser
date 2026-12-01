@@ -4,8 +4,18 @@
 import { encodeOrder, payloadDepth, hasBadKey, MAX_DEPTH } from '../chain/sender.js';
 import { WORDS } from './bip39-english.js';
 
-// an event: { t, a, o, p } (p: how its sender was proven, README "proof levels"); h: 1 when the blocklist marks it hidden
-const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.p && x.h === y.h && JSON.stringify(x.o) === JSON.stringify(y.o));
+// an event: { t, a, o, p, c? } (p: how its sender was proven, README "proof levels"; c: 1 when the lane itself proves the sender, below); h: 1 when
+// the blocklist marks it hidden
+const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.p && x.c === y.c && x.h === y.h && JSON.stringify(x.o) === JSON.stringify(y.o));
+
+/**
+ * The sender a STATE RULE may grant anything by (a name, an item, a vote): `e.a` when the lane itself proves it (`e.c === 1`: the coin the order spends
+ * was made by an earlier lane transaction, src/lane/replay.js LANE-INTRINSIC SENDERS), else null. `e.p` is for showing people: it depends on what the
+ * reader's sources still hold ('prev' only while a source keeps the transaction that made the coin, 'node' from a node) and on time ('unproven' once
+ * nodes no longer keep a stretch), so two readers, or one reader a day later, would compute different states from it. A rule that wants a weaker
+ * proof must freeze it first (a checked snapshot that records each order's level once; none is built), never read `p` live.
+ */
+export const ruleSender = e => (e && e.c === 1 ? e.a : null);
 export const DIFF_WINDOW = 2000;     // events compared from the end of what was sent (a reorganisation is never deeper than that many orders here)
 
 /**
@@ -23,12 +33,13 @@ export function diffEvents(sent, ev) {
 }
 
 /**
- * Replay events into an app's state, the way the app does inside its box: `rules` = { createState, applyOrder(s, addr, o), advanceTick(s) }.
+ * Replay events into an app's state, the way the app does inside its box: `rules` = { createState, applyOrder(s, addr, o, e), advanceTick(s) }.
+ * `e` is the whole event: a rule that grants anything by sender takes it from ruleSender(e), never from `addr` with `e.p` (above).
  * `startTick`: the tick the lane's replay starts at; `tick`: the tick it has reached.
  */
 export function replayEvents(rules, startTick, events, tick) {
   const s = rules.createState(); s.tick = startTick;
-  for (const e of events) { while (s.tick < e.t) rules.advanceTick(s); rules.applyOrder(s, e.a, e.o); }
+  for (const e of events) { while (s.tick < e.t) rules.advanceTick(s); rules.applyOrder(s, e.a, e.o, e); }
   while (s.tick < tick) rules.advanceTick(s);
   return s;
 }

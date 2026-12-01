@@ -282,6 +282,57 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   ok(r.lies.length === 1 && r.lies[0][1] === 'node', "a block the node served that the second node does not know is the node's lie");
 }
 
+// ---- LANE-INTRINSIC SENDERS (eighth review): two readers with different proof availability must compute the same state. `p` depends on the reader
+// (a feed that still holds the previous transaction says 'prev', a node says 'node') and on time ('unproven' once nodes no longer keep a stretch); only
+// `c` (the coin was made by an earlier lane transaction: replay.js) is decided by the lane itself, so state rules grant by ruleSender(e) alone.
+{
+  const { ruleSender, replayEvents } = await import('../src/browser/protocol.js');
+  const { markUnproven } = await import('../src/browser/host.js');
+  const prevT = { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs: [{ value: '500000', scriptPublicKey: victim.spk }],
+    inputs: [{ previousOutpoint: { transactionId: '77'.repeat(32), index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }] };
+  const t1 = orderTx({ t: 'register', name: 'alpha' }, victim, { transactionId: txIdOf(k, prevT), index: 0 }), id1 = txIdOf(k, t1);   // paid from outside the lane
+  const v1 = { ...victim, entry: { amount: '100000', scriptPublicKey: victim.spk } };                // t1's change: a coin of the lane
+  const t2 = orderTx({ t: 'register', name: 'beta' }, v1, { transactionId: id1, index: 0 }), id2 = txIdOf(k, t2);
+  const m12 = mine([t1, t2]);
+  // reader A: a feed that still holds t1's previous transaction ('prev')
+  const body = JSON.stringify({ blocks: [feedBlock([{ transactionId: id1, mergeIndex: 1, tx: t1, prev0: prevT }, { transactionId: id2, mergeIndex: 2, tx: t2 }])] });
+  const feed = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+  let first = true;
+  const A = createLaneReplay({ rpc: { getVirtualChainFromBlockV2: async a => (first ? (first = false, feed.getVirtualChainFromBlockV2(a)) : empty) }, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET });
+  await A.catchUp();
+  // reader B: a node (no previous transactions; it names each coin and the block that mined it)
+  const acc = acceptOver([m12.hash]);
+  const withCoin = (t, coin) => ({ ...t, inputs: [{ ...t.inputs[0], verboseData: { utxoEntry: coin } }], verboseData: { transactionId: txIdOf(k, t), blockHash: m12.hash } });
+  let once = true;
+  const nodeB = { getVirtualChainFromBlockV2: async () => (once ? (once = false, { chainBlockAcceptedTransactions: [{ chainBlockHeader: { ...acc.header, hash: acc.hash }, acceptedTransactions: [withCoin(t1, victim.entry), withCoin(t2, v1.entry)] }], removedChainBlockHashes: [] }) : empty),
+    getBlock: async ({ hash }) => (hash === m12.hash ? { block: { header: m12.header, transactions: m12.transactions } } : hash === acc.hash ? { block: { header: acc.header, verboseData: { mergeSetBluesHashes: [m12.hash] } } }
+      : { block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: 'dd'.repeat(32) } } }) };
+  const liesB = [];
+  const B = createLaneReplay({ rpc: nodeB, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => liesB.push(w) });
+  await B.catchUp();
+  // reader A a day and a half later: the stretch is older than nodes keep, so the host marks its orders 'unproven'
+  const Alate = markUnproven(A.world.ev, [{ firstTick: 0 }], ['gone']);
+  const pOf = r => r.map(e => e.p).join(',');
+  ok(pOf(A.world.ev) === 'prev,chained' && pOf(B.world.ev) === 'node,chained' && pOf(Alate) === 'unproven,unproven' && !liesB.length,
+    'the proof levels differ by reader and by time (' + pOf(A.world.ev) + ' / ' + pOf(B.world.ev) + ' / ' + pOf(Alate) + '); before this change a node said "node" for the chained order too');
+  const REG = by => ({ createState: () => ({ names: {} }), advanceTick: s => { s.tick++; }, applyOrder: (s, addr, o, e) => { const who = by(e); if (o.t === 'register' && who && !s.names[o.name]) s.names[o.name] = who; } });
+  const stateOf = (by, ev) => JSON.stringify(replayEvents(REG(by), 0, ev, 0).names);
+  const intrinsic = [A.world.ev, B.world.ev, Alate].map(ev => stateOf(ruleSender, ev));
+  ok(intrinsic.every(x => x === intrinsic[0]) && intrinsic[0] === JSON.stringify({ beta: victim.addr }),
+    'THE FIX: a registry granting by ruleSender (lane-intrinsic: c) computes the same names from a feed, from a node, and a day later: ' + intrinsic[0]);
+  const byP = e => (e.p === 'chained' || e.p === 'prev' ? e.a : null);                              // the draft's old rule (chained or prev)
+  const old = [A.world.ev, B.world.ev, Alate].map(ev => stateOf(byP, ev));
+  ok(old[0] !== old[1] && old[0] !== old[2], 'CONTROL: the old rule (a reveal counts at chained or prev) gives three different registries: ' + old.join(' / '));
+  // a node that names another coin for an order spending a lane coin is caught, and the order counts for nobody
+  const a2 = keyOf(), t2x = resign(t2, a2);
+  let once2 = true;
+  const nodeX = { ...nodeB, getVirtualChainFromBlockV2: async () => (once2 ? (once2 = false, { chainBlockAcceptedTransactions: [{ chainBlockHeader: { ...acc.header, hash: acc.hash }, acceptedTransactions: [withCoin(t1, victim.entry), withCoin(t2x, { amount: '100000', scriptPublicKey: a2.spk })] }], removedChainBlockHashes: [] }) : empty) };
+  const liesX = [];
+  const X = createLaneReplay({ rpc: nodeX, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => liesX.push(w) });
+  await X.catchUp();
+  ok(X.world.ev.length === 1 && liesX.length >= 1, 'a node that credits an order spending a lane coin to another key is caught; that order counts for nobody');
+}
+
 // ---- the hashing against real blocks: every transaction's full hash and every block's merkle root, as a testnet-10 node gave them (recorded)
 {
   const fs = await import('node:fs');

@@ -155,7 +155,7 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | app | `ready` | (the browser answers with `reset`) |
 | app | `send` | `id`, `order` |
 | app | `login` | |
-| browser | `reset` | `events: [{t, a, o, p}]` (tick, sender, order, proof level), `startTick`, `tick` |
+| browser | `reset` | `events: [{t, a, o, p, c?}]` (tick, sender, order, proof level, lane-intrinsic sender), `startTick`, `tick` |
 | browser | `events` | `from`, `events`, `tick` (new orders, appended) |
 | browser | `tick` | `tick` |
 | browser | `me` | `address` |
@@ -182,7 +182,17 @@ reorganisation the app gets a new `reset`.
 A re-signed copy of an order (someone else's signature for a coin they claim, under the same transaction id) is refused at `chained` and `prev`;
 at `linked` it needs a block the network accepted, or a private chain block forged for each lane block it touches; at `node` the node's word (and
 the second node's check); at `mined` one private header; at `unproven` nothing. An app that grants anything by sender (a name, an item, a vote)
-should take only `chained` and `prev` for that, as the name registry's draft does (`docs/names-registry.md`); a drawing can ignore `p`.
+must not use `p` for that at all (below); a drawing can ignore it.
+
+**Rules may use only what the lane itself fixes.** `p` depends on the reader and on time: `prev` exists only while a source still keeps the
+transaction that made the coin (a feed's node keeps about thirty hours; the game's feed sends them for coins made within about two hours), a node
+gives `node`, and a stretch nodes no longer keep turns `unproven`. Two browsers replaying the same lane can see different `p` for the same order,
+and one browser sees it change a day later. So `e.c` is set (to 1) when the sender's coin was made by an earlier lane transaction: that is decided by
+the lane alone, the same way by every reader, from a feed, an archive or a node, now or in a year (`src/lane/replay.js`, LANE-INTRINSIC SENDERS;
+`p` is then `chained` everywhere). An app's state rules that grant anything by sender (a name, an item, a vote) take the sender from
+`ruleSender(e)` (`src/browser/protocol.js`: `e.a` when `e.c` is 1, else null), and may show `p` to people but never let it change state. A weaker
+proof could count only if frozen once at a checked snapshot that records each order's level, after which replay uses the recorded level; no
+snapshot is built. The name registry's draft counts a reveal only at `c` (`docs/names-registry.md`).
 
 ## Making an app
 
