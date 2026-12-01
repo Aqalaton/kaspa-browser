@@ -77,7 +77,9 @@ let confirming = false;
 let sendLine = Promise.resolve();      // the orders being sent, one after another (see 'send')               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
 const ABILITY_TEXT = {                // each finishes "It asks to ..."
   me: 'know your address (every app you allow this can recognise you)',
-  kasia: 'read the text of every Kasia message opened for you, from anyone, not only conversations it started, and send messages in your name (it never sees your key)',
+  // the grant is the WHOLE inbox: the browser does not track which conversations an app started (kasia.kaspa, as published, learns of a new
+  // conversation only from the handshake it is shown, so scoping it would need a new version of the app and a prompt per new contact)
+  kasia: 'read your whole Kasia inbox: the text of every Kasia message opened for you while it is open, from anyone, not only conversations it started; and send messages in your name (it never sees your key)',
   store: 'keep up to 2 MB of data on this device between visits',
 };
 const listed = l => (l.length < 2 ? l.join('') : l.slice(0, -1).join('; ') + '; and ' + l[l.length - 1]);

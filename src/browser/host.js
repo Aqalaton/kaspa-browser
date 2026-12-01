@@ -1,8 +1,8 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
 import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf } from '../chain/lanefeed.js';
-import { verifyHeader, EASY_FACTOR } from '../chain/headers.js';
-import { referenceTarget } from '../chain/reference.js';
+import { EASY_FACTOR } from '../chain/headers.js';
+import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { createArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
 import { diffEvents, KB } from './protocol.js';
@@ -103,23 +103,23 @@ export function markUnproven(ev, stretches, states) {
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {} }) {   // onTips(target): both nodes' tips verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {} }) {   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   const feeds = (rec.lane.feeds || []).filter(u => typeof u === 'string' && /^https?:\/\/\S+$/.test(u));
   // The chain's difficulty, for judging the blocks said to have mined an order (txproof.js): a target more than EASY_FACTOR times easier than a
-  // verified tip's is refused (a block anyone could mine). The hardest of both nodes' verified tips, refreshed every minute: a first node showing a
-  // branch of its own could otherwise set an easy reference. So the page waits up to WITNESS_WAIT_MS for the second node before taking one, and
-  // does not start the lane without one (an order from outside the lane could not be judged). The build's reference header (`reference.floor`) bounds
-  // the reference ALWAYS: neither node alone nor both together (both come from one public list) can set one easier than that (src/chain/reference.js
-  // says how generous).
+  // verified tip's is refused (a block anyone could mine). THE REFERENCE (src/chain/reference.js tipsReference), refreshed every minute: the easier
+  // of the two nodes' verified tips that the OTHER node also knows, so neither a branch of one node's own (easy) nor one header it mined at an
+  // inflated target (hard: the honest chain would look too easy and halt) counts. The page waits up to WITNESS_WAIT_MS for the second node before
+  // taking one, and does not start the lane without one (an order from outside the lane could not be judged). The build's reference header
+  // (`reference.floor`) bounds the reference ALWAYS: neither node alone nor both together (both come from one public list) can set one easier than
+  // that (src/chain/reference.js says how generous).
   let refTarget = null;
   const floor = reference && reference.floor !== undefined ? reference.floor : null;
   const wit = () => (typeof witness === 'function' ? witness() : witness);
-  const tipTarget = async n => { try { const s = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: s, includeTransactions: false })).block.header, s); return v.ok ? v.target : null; } catch { return null; } };
   const refreshTarget = async () => {
-    const w = wit(), nt = await tipTarget(rpc), wt = w ? await tipTarget(w) : null, t = referenceTarget({ node: nt, witness: wt, floor });
-    if (t !== null) refTarget = t;
-    if (nt !== null && wt !== null) try { onTips(t); } catch { /* storage: not this page's concern */ }
+    const r = await tipsReference({ kaspa, rpc, witness: wit() || null, floor });
+    if (r.reference !== null) refTarget = r.reference;
+    if (r.cross) try { onTips(r.reference); } catch { /* storage: not this page's concern */ }   // the stored basis moves only on a tip both nodes know
   };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });
