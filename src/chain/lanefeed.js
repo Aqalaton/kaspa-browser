@@ -247,7 +247,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const stats = { checked: 0, skipped: 0, bad: 0, proofs: 0, last: null, tip: null, history: null, covered: null, rounds: 0, witness: { checked: 0, skipped: 0, lag: null } };
   const wit = () => (typeof witness === 'function' ? witness() : witness);   // a second node may arrive later (found in the background)
   let lastTipDaa = null;                                               // the newest tip's DAA score this page verified (provenAt)
-  let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null;
+  let timer = null, busy = false, behind = 0, extra = 0, offChain = 0, offAt = 0, lagging = 0, unchecked = 0, hiddenW = 0, prevSink = null, prevAt = null;
   // each node's last verified tip ({ blueWork, blueScore, daa }), and how many checks in a row its next tip was inconsistent with it (tipStepProblem)
   const lastTip = { node: null, witness: null }, oddTip = { node: 0, witness: 0 };
   const stepTip = (who, r) => {
@@ -271,15 +271,16 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const knowsTip = async (n, t) => { try { const v = verifyHeader(kaspa, (await n.getBlock({ hash: t.hash, includeTransactions: false })).block.header, t.hash); return v.ok && v.target === t.target; } catch { return false; } };
   // The newest verified tip's DAA score and when (by this page's clock) it last grew: signing waits while it has stood still for STALL_MS.
   let moved = { daa: null, at: 0 };
-  // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
-  let pruned = { at: 0, daa: null };
+  // The DAA score of a node's pruning point (asked once a minute): a block newer than this is one every node still keeps.
+  const pruned = new WeakMap();
   // the node's own tip DAA (unverified: used only before this page has verified a tip, to decide whether a block has had time to settle)
   async function nodeTipDaa() { try { return BigInt((await rpc.getBlockDagInfo()).virtualDaaScore); } catch { return null; } }
-  async function pruningDaa() {
-    if (Date.now() - pruned.at < 60000) return pruned.daa;
-    try { const pp = (await rpc.getBlockDagInfo()).pruningPointHash; pruned = { at: Date.now(), daa: BigInt((await rpc.getBlock({ hash: pp, includeTransactions: false })).block.header.daaScore) }; }
+  async function pruningDaa(n = rpc) {
+    const was = pruned.get(n) || { at: 0, daa: null };
+    if (Date.now() - was.at < 60000) return was.daa;
+    try { const pp = (await n.getBlockDagInfo()).pruningPointHash; pruned.set(n, { at: Date.now(), daa: BigInt((await n.getBlock({ hash: pp, includeTransactions: false })).block.header.daaScore) }); }
     catch { /* keep the old one */ }
-    return pruned.daa;
+    return (pruned.get(n) || was).daa;
   }
   /**
    * A verified lane proof at `hash` (`daa`: its DAA score, if the page knows it), from `nodes` in turn: { blue, daa, end } (the block's blue and DAA
@@ -323,7 +324,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     if (busy) return null; busy = true;
     let cover;                                                         // what this check vouches for (stats.covered), if it ends clean
     try {
-      let why = null, proved = false;
+      let why = null, proved = false, atProved = null;
       stats.covered = null;                                            // until this check ends clean, nothing is vouched for
       // 1. a block the page played (from the feed): the tips must match
       const at = current();
@@ -335,16 +336,28 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           if (r.bad) why = r.bad; else try { sameLane(r.end, at.lane, !!at.lane, r.blue); } catch (e) { why = String(e.message || e); }
           stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
           if (why) return fail('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed');
-          proved = true;
+          proved = true; atProved = { hash: at.hash, daa: r.daa };
           if (at.lane) cover = { tip: at.lane.tip };
-          // the second node: if it knows the block, it must be on its chain too (an old block it has pruned says nothing)
-          if (wit()) {
-            let w = null; try { w = (await wit().getBlock({ hash: at.hash, includeTransactions: false })).block; } catch { /* pruned, or never seen */ }
-            offAt = w && w.verboseData && w.verboseData.isChainBlock === false ? offAt + 1 : 0;
-            if (offAt >= HIDE_CHECKS) return fail('a second node has block ' + at.hash.slice(0, 12) + ', but not on its chain: the node may be showing a branch of its own', 'nodes');
-          }
         }
       }
+      // 1b. the second node must HAVE the block proven at the check before (ten seconds old: time enough to reach every node), as a chain block. A
+      //     block the first node proves but no other node ever saw is a private block, mined to carry orders of its own. (Until 1 Dec 2026, eighth
+      //     review: only a block the second node knew had to be on its chain, so a private block passed.) Unknown counts only while the block is
+      //     newer than the second node's own pruning point by PRUNE_MARGIN_DAA (older, it may be pruned: nothing is said). HIDE_CHECKS misses in a
+      //     row (about 30 s) halt the app; nothing is vouched for (signed) while one is pending.
+      const w1 = wit();
+      if (w1 && prevAt) {
+        let wb = null; try { wb = (await w1.getBlock({ hash: prevAt.hash, includeTransactions: false })).block; } catch { /* never seen, or no answer: the same here */ }
+        let miss = false, why = '';
+        if (wb && wb.verboseData && wb.verboseData.isChainBlock === false) { miss = true; why = 'has block ' + prevAt.hash.slice(0, 12) + ', but not on its chain'; }
+        else if (!(wb && wb.header)) {
+          const pd = await pruningDaa(w1);
+          if (pd !== null && prevAt.daa > pd + PRUNE_MARGIN_DAA) { miss = true; why = 'does not have (or would not give) block ' + prevAt.hash.slice(0, 12); }
+        }
+        offAt = miss ? offAt + 1 : 0;
+        if (offAt >= HIDE_CHECKS) return fail('a second node ' + why + ', ' + HIDE_CHECKS + ' checks in a row, though the node proved it: the node may be showing a branch of its own', 'nodes');
+      }
+      if (atProved) prevAt = atProved;
       // 2. the chain's tip, by the node: the lane there, and the page's clock against the tip's verified DAA score
       let sink = null; try { sink = (await rpc.getSink()).sink; } catch { /* no answer */ }
       let sinkDaa = null;
@@ -750,13 +763,18 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
 // A block's header and merkle path prove an order's signatures were mined (txproof.js), and its work is checked against the chain's difficulty; but work
 // alone does not show the block was published. A block kept private, at a target up to EASY_FACTOR times easier than the chain's, could carry
 // re-signed copies of many orders for a fraction of one block's work. So every block said to have mined an order paid from outside the lane must also be
-// known to a node other than the one it came from: the second node whenever there is one (a first node working with a feed cannot vouch for it), else,
-// for a feed's, the node; the node's own wait for the second node. Unknown to the node asked (it answers that it has no such header) while the block that accepted the order is recent (MINED_RECENT_DAA), it was never published, and
-// whoever sent it lied. Older blocks may already be pruned (nodes keep about a day and a half), so those are counted, not judged. A block just
-// accepted is given MINED_SETTLE_DAA to reach every node first. `daa`: the accepting chain block's DAA score (checked by the lane proofs), never the
-// mined header's own, which whoever made it chose.
-export const MINED_RECENT_DAA = 24 * 3600 * 10, MINED_SETTLE_DAA = 600;
-export function createMinedCheck({ node, witness = null, onLie = () => {}, recent = MINED_RECENT_DAA, settle = MINED_SETTLE_DAA }) {
+// known to EVERY node that is not its source: a feed's block to both nodes (either may be the feed's accomplice, so neither alone may vouch for it), the
+// first node's block to the second node (the first node is its source); with no second node yet, a feed's block to the first node, and the first
+// node's own waits. Unknown to any node asked (it answers that it has no such header) while the block that accepted the order is recent
+// (MINED_RECENT_DAA), it was never published, and whoever sent it lied. A node that does not answer is asked again, but only until MINED_GRACE_DAA past
+// the settling time (about five minutes): silence is no vouching, so a dishonest node cannot keep a private block pending for ever by not answering.
+// (Until 1 Dec 2026, eighth review: with a second node only the second node was asked about a feed's block, and silence kept it pending, so a second
+// node working with the feed let a private block pass.) Older blocks may already be pruned (nodes keep about a day and a half), so those are counted,
+// not judged. A block just accepted is given MINED_SETTLE_DAA to reach every node first. `daa`: the accepting chain block's DAA score (checked by the
+// lane proofs), never the mined header's own, which whoever made it chose. A dishonest node can halt the app this way (it says "unknown"), as with
+// every check it joins: that is liveness, not safety.
+export const MINED_RECENT_DAA = 24 * 3600 * 10, MINED_SETTLE_DAA = 600, MINED_GRACE_DAA = 3000;
+export function createMinedCheck({ node, witness = null, onLie = () => {}, recent = MINED_RECENT_DAA, settle = MINED_SETTLE_DAA, grace = MINED_GRACE_DAA }) {
   const wit = () => (typeof witness === 'function' ? witness() : witness);
   const pending = new Map(), done = new Set();
   const stats = { confirmed: 0, old: 0, unchecked: 0, pending: 0 };
@@ -777,18 +795,20 @@ export function createMinedCheck({ node, witness = null, onLie = () => {}, recen
       for (const [h, m] of [...pending]) {
         const finish = k => { pending.delete(h); done.add(h); stats[k]++; };
         if (now - m.daa < settle) continue;
-        const asked = w ? [w] : m.who === 'feed' ? [node] : [];                 // never the block's own source
+        const asked = m.who === 'feed' ? [node, w].filter(Boolean) : w ? [w] : [];   // every node but the block's own source
         if (!asked.length) { if (now - m.daa > recent) finish('unchecked'); continue; }   // the node's own, and no second node yet
-        let known = false, unknown = 0;
-        for (const n of asked) { const r = await knows(n, h); if (r === true) { known = true; break; } if (r === false) unknown++; }
-        if (known) finish('confirmed');
-        else if (unknown === asked.length) {
-          if (now - m.daa > recent) { finish('old'); continue; }
-          finish('unchecked');
-          onLie('the block said to have mined an order (' + h.slice(0, 12) + ') is unknown to ' + (w ? 'the second node' : 'the node')
-            + ': it was never published, so those signatures are not the ones the chain accepted', m.who);   // (a dishonest second node can cause this too, as with every check it joins)
-          return;
-        }
+        const said = [];
+        for (const n of asked) said.push(await knows(n, h));
+        if (said.every(r => r === true)) { finish('confirmed'); continue; }
+        if (now - m.daa > recent) { finish('old'); continue; }
+        const unknown = said.some(r => r === false), silent = now - m.daa > settle + grace;
+        if (!unknown && !silent) continue;                                   // a node did not answer: asked again, within the grace
+        const who = asked.length === 2 ? (said[0] !== true && said[1] !== true ? 'either node' : said[0] !== true ? 'the first node' : 'the second node')
+          : asked[0] === w ? 'the second node' : 'the node';
+        finish('unchecked');
+        onLie('the block said to have mined an order (' + h.slice(0, 12) + ') is ' + (unknown ? 'unknown to ' : 'not vouched for in time by ') + who
+          + ': it was never published, so those signatures are not the ones the chain accepted', m.who);   // (a dishonest node can cause this too, as with every check it joins)
+        return;
       }
       stats.pending = pending.size;
       if (done.size > 20000) done.clear();

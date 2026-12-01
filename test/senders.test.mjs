@@ -260,15 +260,22 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   r = await run('feed', NOW - 5000, nodeOf([]));
   ok(r.lies.length === 1 && r.lies[0][1] === 'feed' && /never published/.test(r.lies[0][0]), "THE ATTACK: a recent mining block no node knows (a header with enough work, kept private) is caught as the feed's lie");
   r = await run('feed', NOW - 5000, nodeOf([]), nodeOf([H]));
-  ok(r.lies.length === 0 && r.st.confirmed === 1, 'known to the second node though not the first: published');
+  ok(r.lies.length === 1 && /unknown to the first node/.test(r.lies[0][0]), "THE ATTACK of the eighth review: a feed's private block that a dishonest second node vouches for is caught by the first node (each node must know a feed's block; before 1 Dec 2026 only the second node was asked)");
+  r = await run('feed', NOW - 5000, nodeOf([H]), nodeOf([H]));
+  ok(r.lies.length === 0 && r.st.confirmed === 1, "a feed's block both nodes know is published");
   r = await run('feed', NOW - 5000, nodeOf([H]), nodeOf([]));
   ok(r.lies.length === 1, "a first node vouching for a feed's private block does not help once a second node is there: it is the second node that is asked");
   r = await run('feed', NOW - 30 * 3600 * 10, nodeOf([]));
   ok(r.lies.length === 0 && r.st.old === 1, 'a block older than nodes keep is counted as too old to judge, not called a lie');
   r = await run('feed', NOW - 100, nodeOf([]));
   ok(r.lies.length === 0 && r.st.pending === 1, 'a block accepted moments ago is given time to reach the nodes');
-  r = await run('feed', NOW - 5000, nodeOf('down'));
-  ok(r.lies.length === 0 && r.st.pending === 1, 'a node that does not answer is asked again later, not believed either way');
+  r = await run('feed', NOW - 2000, nodeOf('down'));
+  ok(r.lies.length === 0 && r.st.pending === 1, 'a node that does not answer is asked again later (within the grace), not believed either way');
+  r = await run('feed', NOW - 5000, nodeOf([H]), nodeOf('down'));
+  ok(r.lies.length === 1 && /not vouched for in time by the second node/.test(r.lies[0][0]),
+    "THE ATTACK: a second node that never answers no longer keeps a feed's private block pending for ever: past the grace, silence is no vouching (before: pending, its order shown)");
+  r = await run('node', NOW - 5000, nodeOf([]), nodeOf('down'));
+  ok(r.lies.length === 1 && r.lies[0][1] === 'node', '...and the same for a block the first node served');
   r = await run('node', NOW - 5000, nodeOf([]));
   ok(r.lies.length === 0 && r.st.pending === 1, "a block the node itself served is not checked against that same node: it waits for the second node");
   r = await run('node', NOW - 5000, nodeOf([H]), nodeOf([]));

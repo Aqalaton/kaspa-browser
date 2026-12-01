@@ -60,7 +60,10 @@ What this protects, and what it does not:
    Kaspa lane proof on a header it verified itself (`src/chain/lanefeed.js`). It also checks the chain's current tip (a feed that stops sending
    new orders is reported within about 30 s), proves each stretch of the lane's history at its last block (after a quiet spell longer than the
    finality depth, about 12 hours, Kaspa restarts a lane's tip, so one proof covers one stretch; the bar says if older stretches are too old to
-   prove), and asks a second node, picked separately, to confirm the first node's chain and that it is not lagging. Proof headers must link to
+   prove), and asks a second node, picked separately, to confirm the first node's chain and that it is not lagging. A block the first node proves
+   must be one the second node HAS, on its chain (asked a check later; three misses in a row halt), and a block said to have mined an order
+   paid from outside the lane must be known to every node that is not its source (both nodes, for a feed's), a node's silence counting as
+   "unknown" after about five minutes. Proof headers must link to
    their parent and their target must not be far easier than the second node's. The app sees its orders only after the first checks pass, and a
    failed check HALTS it: no more orders, nothing more signed, and on reload the feed that failed is skipped for an hour. A feed cannot relabel an
    order's sender: only senders the browser checked count. `src/lane/replay.js` keeps every order in the lane with the tick

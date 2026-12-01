@@ -301,6 +301,38 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   }
 }
 
+// ---- step 1b (eighth review): a block the first node proves must be one the second node HAS, on its chain. Before 1 Dec 2026 only a block the second
+// node knew had to be on its chain, so a private block (mined by a node working with a feed) passed.
+{
+  const { createLaneCheck, PRUNE_MARGIN_DAA } = await import('../src/chain/lanefeed.js');
+  const Z = '00'.repeat(32);
+  const mh = (parent, daa) => {
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: daa, blueWork: '00', blueScore: daa, pruningPoint: Z };
+      const H = new k.Header(f), [w] = new k.PoW(H).checkWork(nonce);
+      if (w) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
+    }
+    throw new Error('could not mine a test header');
+  };
+  const D = PRUNE_MARGIN_DAA + 50000n;
+  const PP = mh(Z, 100n), P = mh(PP.hash, D - 10n), B = mh(P.hash, D), T = mh(P.hash, D + 20n);   // B: the private block; T: the real tip
+  const nodeOf = (known, opts = {}) => { const by = new Map(known.map(h => [h.hash, h]));
+    return { getSink: async () => ({ sink: T.hash }), getBlockDagInfo: async () => ({ virtualDaaScore: String(D + 20n), pruningPointHash: PP.hash }), getSeqCommitLaneProof: async () => ({}),
+      getBlock: async ({ hash }) => { const h = by.get(hash); if (!h) throw new Error('cannot find header ' + hash); return { block: { header: h.header, verboseData: { selectedParentHash: h === PP ? Z : P.hash, isChainBlock: opts.offChain !== hash } } }; } }; };
+  const run = async witness => { const lies = [], covered = [];
+    const lc = createLaneCheck({ kaspa: k, rpc: nodeOf([PP, P, B, T]), witness, laneKey, current: () => ({ hash: B.hash, daa: String(D), lane: null }), latest: () => null, floor: null,
+      onLie: w => lies.push(w), verifyProof: () => ({ active: false }) });
+    for (let i = 0; i < 5 && !lies.length; i++) { await lc.check(); covered.push(!!lc.stats.covered); }
+    return { lies, covered }; };
+  const priv = await run(nodeOf([PP, P, T]));
+  ok(priv.lies.length === 1 && /does not have \(or would not give\) block/.test(priv.lies[0]) && priv.covered.slice(1).every(c => !c),
+    'THE ATTACK: a block the first node proves but the second node never saw (a private block) halts the app after three checks, and nothing is vouched for meanwhile');
+  const honest = await run(nodeOf([PP, P, B, T]));
+  ok(!honest.lies.length && honest.covered.every(Boolean), 'control: a block both nodes have, on their chains, passes');
+  const off = await run(nodeOf([PP, P, B, T], { offChain: B.hash }));
+  ok(off.lies.length === 1 && /not on its chain/.test(off.lies[0]), 'a block the second node has, but not on its chain, halts as before');
+}
+
 // ---- a second node must confirm the first node's chain before anything is signed (src/browser/host.js createCrossCheck, used for Kasia)
 {
   const { createCrossCheck } = await import('../src/browser/host.js');
