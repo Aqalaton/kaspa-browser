@@ -168,7 +168,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   let sent = [], stopped = false, minedTimer = null, shown = null;   // shown: the lane entry the app's state reflects (what it was last sent)
   // Orders in a stretch of history no node could prove (older than nodes keep, before a quiet spell longer than the finality window: lanefeed.js
   // checkStretches 'gone') rest on their source alone, whatever their sender's proof: such a stretch could have been made up whole. They are still
-  // replayed and shown, marked p: 'unproven', so an app that grants rights can refuse them.
+  // replayed and shown, marked p: 'unproven' (for showing people: an app's state rules never read p, only the lane-intrinsic c, which this keeps:
+  // protocol.js ruleSender).
   const marked = ev => markUnproven(ev, idx.stretches, stats.history && stats.history.states);
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
