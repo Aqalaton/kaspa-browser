@@ -3,6 +3,20 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## CI leak tests (1 Dec 2026): `8db0022` and the commit adding this entry
+
+- **No `<link>` in the box** (`fetch.js` NO_HINTS, LINK_TAG, appCsp): the leak tests in CI (runs 46543235539 and 46659547594, Playwright's
+  Linux builds) found WebKit 27.2 opening the TCP connection of a `<link rel=preconnect>` from the box, past the policy; reproduced in WSL
+  by the markup, by script and by seven other ways of making a link. The seal refuses a link tag; `createElement`, `createElementNS` and
+  `DOMImplementation.createDocument` refuse the name; HTMLLinkElement and XSLTProcessor are deleted; the app's policy requires Trusted Types
+  and allows only the box's "default" policy, which refuses link tags (also namespaced ones and XML entity declarations); `execCommand`
+  insertHTML and `setHTML` / `parseHTML` are wrapped. It also stops the DNS lookups such hints made in Chromium (`tools/dns-leaks.mjs`:
+  none from the box in Edge 134 or Chrome for Testing 159 on Linux, all four before).
+- **WebTransport and WebSocketStream deleted.** CI's Firefox "LEAKED webTransport" was the no-policy run's QUIC datagrams, which Firefox
+  resends after the frame is gone, counted at the one UDP port all three runs shared; each run now has its own block of ports
+  (`leak-logger.mjs` 5260-5289), and with them neither the old box nor the new one sends any.
+- New probes: preconnectMarkup, preconnectPaths, hoistHints, cssLink (32 in all). Not yet confirmed by CI (unpushed).
+
 ## Round 19 (1 Dec 2026): `8f025d4` and the commit adding this entry
 
 - **Value needs a node you chose** (`host.js` isValueOrder, valueRefusal; `loader.js`; `client.js` `send(o, { value: true })`): a
