@@ -45,7 +45,9 @@
 //      params.rs), the only per-transaction limit nodes apply (mining/src/mempool/check_transaction_limits.rs; the SDK's own generator at that
 //      tag refused above 100,000, wallet/core/src/tx/mass.rs): at most one a block, ten a second, and last in line, as its fee rate counts the
 //      storage mass. Four inputs to four outputs of like value avoid the storage mass (6,622 + 6,214 grams: 0.0032 KAS a coin), with no such
-//      bound. Filling the set from empty, 50,000 coins, costs some 105 KAS; each later wave of 12,500 coins some 26 KAS. Since the set is the
+//      bound. By the first route (0.0021 KAS a coin, one transaction a block: 40 coins a second, so about 21 minutes for 50,000, well inside the
+//      finality depth) filling the set from empty costs some 105 KAS and each later wave of 12,500 coins some 26 KAS; by the second (0.0032 KAS
+//      a coin, unbounded) some 160 and 40 KAS (twenty-fifth review: one route per figure). Since the set is the
 //      same in every reader, the page sees when its own coin has gone and re-enters (src/browser/host.js RE-ENTRY). 5 stays selectable.
 //   7  as 6, and an app is handed ONLY ORDERS THIS PAGE WOULD SIGN (twenty-first review, 1 Dec 2026): every kind at most ORDER_CHARS bytes as
 //      sent, a kind `t` of the page's form (a lower-case letter, then up to 23 of a-z 0-9 _ -), none of the kinds the page refuses to sign for an

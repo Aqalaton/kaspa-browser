@@ -38,6 +38,24 @@ export function sandboxAddress(loc) {
   return 'https://' + sandboxOf(m[1]) + '.' + loc.host + loc.pathname + loc.search + loc.hash;
 }
 
+// A WALLET AN OLD VERSION LEFT ON A SHARED ORIGIN (twenty-fifth review, 1 Dec 2026). Versions before 1299f63 neither moved to a sandbox subdomain
+// nor declined to save on a shared origin: opened at arweave.net/<id>/ they saved the wallet (encrypted with the password) in arweave.net's
+// storage, which every page uploaded to Arweave and opened there can read, and try passwords against offline; such a page could also open the
+// old copy and read what is typed into it. This page cannot reach that storage from its own subdomain. Only in the moment it runs by path at
+// the gateway, before it moves (loader.js), is it on that origin: there, if it finds such a saved wallet, it says the key must be treated as
+// exposed and offers to remove the copy, so pages opened later cannot take it. A copy already taken cannot be called back.
+export function oldSharedVault({ get = store.get, del = store.del, ask = null, host = '' } = {}) {
+  const found = [VAULT, OLD_VAULT].map(k => { try { const v = JSON.parse(get(k)); return v && typeof v === 'object' && v.address ? { key: k, address: String(v.address) } : null; } catch { return null; } }).filter(Boolean);
+  if (!found.length) return { found, removed: false };
+  const msg = 'A wallet saved by an old version of the Kaspa Browser (before 1299f63) is stored at ' + (host || 'this address') + ', which every page '
+    + 'uploaded to Arweave shares: any of them, opened here, could have copied it and can try passwords offline. Treat the key of '
+    + found.map(f => f.address).join(' and ') + ' as exposed. It is a testnet key; if you used its recovery phrase anywhere else, move those funds now.\n\n'
+    + 'OK removes the saved copy from this shared address, so pages opened later cannot take it (have your phrase or key written down: this cannot be undone). Cancel leaves it.';
+  let yes = false; try { yes = !!(ask && ask(msg)); } catch { yes = false; }
+  if (yes) found.forEach(f => del(f.key));
+  return { found, removed: yes, message: msg };
+}
+
 async function deriveKey(password, salt, iter) {
   const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);

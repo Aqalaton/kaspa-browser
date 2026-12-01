@@ -9,7 +9,7 @@
 //      transaction and gets back only signatures), or, where neither is there or the person chooses it, in this page.
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
-import { showLogin, sandboxAddress } from './login.js';
+import { showLogin, sandboxAddress, oldSharedVault } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, valuePins, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
   recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
@@ -38,7 +38,9 @@ if (typeof window !== 'undefined' && refuseOpened(window, document)) throw new E
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
 // gateway, as turbo-gateway.com and ar.io do by themselves (login.js sandboxAddress).
-{ const to = typeof location !== 'undefined' ? sandboxAddress(location) : null; if (to) { location.replace(to); throw new Error('moving to this version\'s own subdomain: ' + to); } }
+// Here, and only here, the page runs on the gateway's shared origin, where versions before 1299f63 saved the wallet: if one did, it says the key
+// is exposed and offers to remove the copy (login.js A WALLET AN OLD VERSION LEFT ON A SHARED ORIGIN), then moves.
+{ const to = typeof location !== 'undefined' ? sandboxAddress(location) : null; if (to) { oldSharedVault({ ask: m => window.confirm(m), host: location.host }); location.replace(to); throw new Error('moving to this version\'s own subdomain: ' + to); } }
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Trusted Types, where the browser has them (index.html's policy requires them for every HTML sink): the page writes markup in two places only, both

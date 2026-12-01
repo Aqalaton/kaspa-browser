@@ -299,6 +299,18 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     && sandboxAddress(loc('https://k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.arweave.net/' + ID + '/canvas.kaspa')) === null
     && sandboxAddress(loc('https://aqalaton.github.io/kaspa-browser/canvas.kaspa')) === null && sandboxAddress(loc('http://127.0.0.1:5197/canvas.kaspa')) === null,
     'a copy opened by path at a gateway moves to its own subdomain, keeping the address; one already there, GitHub Pages and local copies stay');
+  // A WALLET AN OLD VERSION LEFT ON A SHARED ORIGIN: found there, the person is told the key is exposed and may remove the copy before the move
+  const oldSharedVault = (await import('../src/browser/login.js')).oldSharedVault || (() => ({ found: [], removed: false }));   // the old code has none: the check below then fails
+  const mem = new Map([['kb.vault', JSON.stringify({ v: 1, salt: 's', iv: 'i', ct: 'c', iter: 600000, address: 'kaspatest:qold' })], ['other', 'x']]);
+  const io = { get: k => (mem.has(k) ? mem.get(k) : null), del: k => mem.delete(k), host: 'arweave.net' };
+  let asked = '';
+  const kept = oldSharedVault({ ...io, ask: m => { asked = m; return false; } }), keptLeft = mem.has('kb.vault');
+  const gone = oldSharedVault({ ...io, ask: () => true }), none = oldSharedVault({ ...io, ask: () => { throw new Error('asked with nothing found'); } });
+  const loaderSrc0 = (await import('node:fs')).readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  const moveAt = loaderSrc0.indexOf('location.replace(to)'), clearAt = loaderSrc0.indexOf('oldSharedVault({');
+  ok(kept.found.length === 1 && kept.removed === false && keptLeft && /exposed/.test(asked) && /kaspatest:qold/.test(asked) && /arweave\.net/.test(asked) && /cannot be undone/.test(asked)
+    && gone.removed === true && !mem.has('kb.vault') && mem.has('other') && none.found.length === 0 && clearAt > 0 && clearAt < moveAt,
+    'THE FIX (old wallet on a shared origin): run by path at a gateway, before moving, the page finds a wallet an old version saved on that shared origin, says its key is exposed and offers to remove the copy (removed only on yes; nothing else touched; no question when there is none) (before: it moved on silently, leaving the copy for any Arweave page to take)');
 }
 
 // ---- "don't ask again" is a grant with limits: time, a fee budget counted from real fees, per minute, per tab (grant.js)
@@ -644,7 +656,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'THE FIX (record nodes): a record shipped in the page has its nodes used at once; a record from anywhere else (the registry, once built) has them wait a day and agree with the verified chain, as a person\'s pins do, and the bar says so (before: every record\'s nodes at once)');
   // VALUE NEEDS NODES YOU CHOSE: a value-bearing transaction is refused while both nodes come from the public resolver; a plain one still signs
   const isValue = H.isValueOrder || (() => false), refuse = H.valueRefusal || (() => null);
-  const vrec = { network: 'testnet-10', lane: { value: ['pay', 'trade'] } };
+  const vrec = { network: 'testnet-10', lane: { value: ['pay', 'trade'], plainKinds: ['paint'] } };
   const pay = isValue(vrec, { t: 'pay', to: 'x', n: 5 }), paint = isValue(vrec, { t: 'paint' }), asked = isValue(vrec, { t: 'paint' }, true);
   ok(pay && !paint && asked && /nodes you trust are pinned/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example', 'wss://yours.example'], nodes: ['wss://mine.example', 'wss://yours.example'] }) === null && refuse({ value: false, pins: null }) === null,
     'THE FIX (value on resolver nodes): a transaction its record marks as value-bearing (lane.value), or the app sends so, is refused while no node is pinned (both from the public resolver), saying to pin one; with one pinned it signs; a plain transaction signs either way (before: every transaction signed on the resolver\'s nodes)');
@@ -866,10 +878,18 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const token = { network: 'testnet-10', lane: { subnetworkId: 'aa' } };
   const optOut = { lane: { subnetworkId: 'aa', plain: true } }, none = { lane: { subnetworkId: 'aa', value: [] } }, listed = { lane: { subnetworkId: 'aa', value: ['pay'] } };
   const transfer = { t: 'transfer', to: 'x', n: 5 };
-  ok(H.isValueOrder(token, transfer) === true && H.isValueOrder(optOut, transfer) === false && H.isValueOrder(none, transfer) === false
-    && H.isValueOrder(listed, { t: 'pay' }) === true && H.isValueOrder(listed, transfer) === false && H.isValueOrder(optOut, transfer, true) === true && H.isValueOrder({}, transfer) === true
+  ok(H.isValueOrder(token, transfer) === true && H.isValueOrder(optOut, transfer) === false
+    && H.isValueOrder(listed, { t: 'pay' }) === true && H.isValueOrder(optOut, transfer, true) === true && H.isValueOrder({}, transfer) === true
     && !!H.valueRefusal({ value: H.isValueOrder(token, transfer), pins: null }),
-    'THE FIX (value by default): a transaction its record does not mark counts as value-bearing, so the worked attack\'s token app (no lane.value) has its transfers refused on the resolver\'s nodes; lane.plain: true or lane.value: [] opts out, a listed kind is value and others not, and send(o, { value: true }) marks one anyway (before: unmarked meant plain, failing open)');
+    'THE FIX (value by default): a transaction its record does not mark counts as value-bearing, so the worked attack\'s token app (no lane.value) has its transfers refused on the resolver\'s nodes; lane.plain: true opts out, a listed kind is value, and send(o, { value: true }) marks one anyway (before: unmarked meant plain, failing open)');
+  // A VALUE LIST NO LONGER OPTS OUT THE REST: a kind is plain only when the record names it plain (lane.plain: true, or lane.plainKinds)
+  const kinds = { lane: { subnetworkId: 'aa', value: ['pay'], plainKinds: ['paint', 'pay'] } }, plainOnly = { lane: { subnetworkId: 'aa', plainKinds: ['paint'] } };
+  const both = { lane: { subnetworkId: 'aa', plain: true, value: ['pay'] } };
+  ok(H.isValueOrder(listed, transfer) === true && H.isValueOrder(none, transfer) === true && H.isValueOrder(none, { t: 'paint' }) === true
+    && H.isValueOrder(kinds, { t: 'paint' }) === false && H.isValueOrder(kinds, { t: 'pay' }) === true && H.isValueOrder(kinds, transfer) === true
+    && H.isValueOrder(plainOnly, { t: 'paint' }) === false && H.isValueOrder(plainOnly, transfer) === true && H.isValueOrder(plainOnly, {}) === true
+    && H.isValueOrder(both, { t: 'pay' }) === true && H.isValueOrder(both, transfer) === false,
+    'THE FIX (a value list fails closed): with lane.value listing kinds, a kind it does not list is still value-bearing unless the record names it plain (lane.plainKinds, or lane.plain: true); an empty lane.value opts nothing out; a kind in both lists is value (before: every kind a value list left out counted as plain, so a kind added later signed on the resolver\'s nodes)');
   const names = JSON.parse(fs.readFileSync(new URL('../public/names.json', import.meta.url), 'utf8')).names;
   ok(names.canvas.lane.plain === true && H.isValueOrder(names.canvas, { t: 'paint' }) === false && !names.kasia.lane,
     '...the canvas record opts out explicitly (it grants nothing of value), so it still paints without pins; Kasia has no lane');

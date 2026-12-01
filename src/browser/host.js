@@ -334,16 +334,22 @@ export function nodeSourceNote(pins, own = []) {
  * admitted pins (TWO PINS, below). A value-bearing transaction also waits for a fresh state.
  * VALUE BY DEFAULT (twenty-third review, 1 Dec 2026): until then a transaction nobody marked counted as plain, so an app that moves value but
  * forgot (or chose not) to say so signed on the resolver's nodes: the default failed open. Now every lane transaction counts as value-bearing
- * unless the record opts out: `lane.plain: true` (nothing this app's orders do carries value) or `lane.value` as a list of the kinds that do
- * (an empty list: none). send(o, { value: true }) still marks one transaction of any app. The canvas record opts out (it grants nothing of
+ * unless the record opts out: `lane.plain: true` (nothing this app's orders do carries value) or, until the twenty-fifth review, `lane.value`
+ * as a list of the kinds that do (an empty list: none; see below). send(o, { value: true }) still marks one transaction of any app. The canvas record opts out (it grants nothing of
  * value); a record with no lane signs no lane transaction at all.
+ * A LIST OF VALUE KINDS NO LONGER OPTS OUT THE REST (twenty-fifth review, 1 Dec 2026): with `lane.value: ["pay"]` every kind the list did not
+ * name counted as plain, so a kind the app added later (a "transfer"), or one its author forgot, signed on the resolver's nodes: the list failed
+ * open for every kind not on it. Now a kind is plain only when the record names it as plain: `lane.plain: true` (the whole app) or
+ * `lane.plainKinds`, a list of the kinds that carry no value. Every other kind is value-bearing, listed in `lane.value` or not (a kind in both
+ * lists is value-bearing); `lane.value` only says so explicitly, and an empty `lane.value` opts nothing out.
  */
 export const isValueOrder = (rec, order, asked = false) => {
   if (asked === true) return true;
   const lane = rec && rec.lane;
-  if (lane && Array.isArray(lane.value)) return !!(order && typeof order.t === 'string' && lane.value.includes(order.t));
-  if (lane && lane.plain === true) return false;
-  return true;                                                         // unmarked: value-bearing (fails closed)
+  if (lane && lane.plain === true && !(Array.isArray(lane.value) && order && lane.value.includes(order.t))) return false;
+  const kind = order && typeof order.t === 'string' ? order.t : null;
+  if (lane && kind !== null && Array.isArray(lane.plainKinds) && lane.plainKinds.includes(kind) && !(Array.isArray(lane.value) && lane.value.includes(kind))) return false;
+  return true;                                                         // not named plain: value-bearing (fails closed)
 };
 // TWO PINS (twentieth review, 1 Dec 2026): with one admitted pin the second node still came from the resolver (connectWitness), so the person's one
 // node was checked against a node the resolver's operator may run: A2 rested on that one pin alone, and a pin is what an attacker scripts. Now a
