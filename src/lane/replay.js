@@ -13,7 +13,7 @@ import { decodeOrder } from '../chain/sender.js';
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem, isPlainCoin } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -27,8 +27,8 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  * createLaneReplay({ rpc, startHash, startDaa, lane: { subnetworkId, start, kaspa } })
  *   poll() -> { blocks }   read and play whatever new chain blocks exist (a reorganisation is undone first)
  *   catchUp(onProgress)    poll until level with the chain
- *   world                  { tick, lane, ev: [{ t, a, o, p }] } (p: how the sender was proven, README "proof levels": 'chained', 'prev',
- *                          'linked' or 'mined' from a feed or archive, 'node' from a node)
+ *   world                  { tick, lane, ev: [{ t, a, o, p, c? }] } (p: how the sender was proven, README "proof levels": 'chained', 'prev',
+ *                          'linked' or 'mined' from a feed or archive, 'node' from a node; c: 1 when the sender is LANE-INTRINSIC, below)
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
  *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, daa, lane } }]. After a quiet spell longer than
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
@@ -41,11 +41,21 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
 // longer keeps once it is pruned (about thirty hours), and the source that claims it may be lying (one node can name blocks as removed). With `onDeep`
 // the replay stops there and says why (the browser halts the app: a reload reads the lane again from its feeds and archives, then the node); without
 // it, the replay starts again from the start block through the same source.
+// LANE-INTRINSIC SENDERS (eighth review, 1 Dec 2026). `p` depends on the reader and on time: 'prev' exists only while a source still holds the
+// transaction that made the coin, a node gives 'node', a stretch nodes no longer keep turns 'unproven'. Rules that let `p` decide state would make two
+// browsers replaying the same lane disagree, and one browser change its mind after a day. So the replay decides one fact from the lane alone: the
+// coin an order's first input spends was made by an EARLIER LANE TRANSACTION (its id, and so its outputs, are covered by the lane tip). Every reader
+// that replays the lane from its start knows the same lane outputs, so it decides this the same way, from a feed, an archive or a node, today or in a
+// year. Such an order gets c: 1 and p: 'chained', and its sender is that output's address (a source naming any other coin for it lied). State rules
+// may grant by sender only when c is 1 (protocol.js ruleSender); `p` is for showing people how an order was proven.
 export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
+  let outs;                                    // 'txid:index' -> script (hex) of the plain coins lane transactions made and no lane transaction spent yet
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
-  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); };
+  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); };
+  const spkHex = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
+  const keyOf = op => String(op.transactionId).toLowerCase() + ':' + Number(op.index);
   reset();
 
   function processBlock(cb) {
@@ -53,16 +63,30 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     let laneCtx, hdrNow = null;
     if ('laneCtx' in cb) laneCtx = cb.laneCtx;                       // a lane feed hands it
     else { laneCtx = laneCtxOfFull(cb, sub, prevHdr); hdrNow = hdrOf(hdr); }
-    const list = [];
+    // chain blocks come in order: each one's DAA score is above the one before (the start's, for the first), and a lane block's blue score above the
+    // lane's last. A source that sends one out of order (to slip in a block dated before the real ones, or a stretch of its own) lied: the block is not played.
+    if (!(daa > lastDaa) || (laneCtx && world.lane && !(BigInt(laneCtx.blueScore) > BigInt(world.lane.blue)))) {
+      onLie('the source sent a block (' + String(hash).slice(0, 12) + ') that is not newer than the one before it (DAA score ' + daa + ' after ' + lastDaa
+        + (laneCtx && world.lane ? '; lane blue score ' + laneCtx.blueScore + ' after ' + world.lane.blue : '') + ')');
+      return;
+    }
+    const list = [], undo = { added: [], spent: [] };
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;
       // a node's transaction: its contents must hash to the id the node gives it (the lane tip, and so every proof, covers ids only). A node that
       // changed or emptied an order's payload under its real id lied: the transaction is not played. (A feed's were checked as they came.)
+      let id;
       if (!t.fromFeed) {
         let real = null; try { real = txIdOf(lane.kaspa, t); } catch { /* unreadable */ }
         const said = t.verboseData && t.verboseData.transactionId;
         if (!real || real !== said) { onLie('the node gave a lane transaction whose contents do not hash to its id (' + String(said || '').slice(0, 12) + ')'); continue; }
-      }
+        id = real;
+      } else id = String(t.verboseData && t.verboseData.transactionId || '').toLowerCase();
+      // the lane's own coins (LANE-INTRINSIC SENDERS, above): which one the first input spends; then this transaction's spends and plain outputs,
+      // for every lane transaction whose id is known, whether or not it carries a valid order (so every reader keeps the same set)
+      const in0 = t.inputs && t.inputs[0], laneCoin = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
+      for (const x of t.inputs || []) { if (!x.previousOutpoint) continue; const kk = keyOf(x.previousOutpoint); if (outs.has(kk)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); } }
+      (t.outputs || []).forEach((x, i) => { const s = spkHex(x.scriptPublicKey); if (isPlainCoin(s)) { const kk = id + ':' + i; outs.set(kk, s); undo.added.push(kk); } });
       const o = decodeOrder(t.payload || '');
       if (!o) continue;
       if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored
@@ -79,20 +103,24 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
         // signed as a plain coin is spent, but the node names no plain coin: the order would silently count for nobody (as with a feed, lanefeed.js)
         else if (signedLikePlain(t.inputs[0] && t.inputs[0].signatureScript)) onLie('the node did not give the plain coin an order spends (' + txid + '): it would have dropped that order');
       }
-      if (a && t.minedBy) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
+      // a coin of an earlier lane transaction: the sender is that coin's address, decided by the lane. The source's signature check was made against
+      // the coin it named (a feed: its own, or the previous transaction's; a node: the one it gave), so that coin must be this one, or it lied.
+      let c = 0;
+      if (a && laneCoin !== undefined) {
+        const named = t.fromFeed ? null : spkHex(t.inputs[0].verboseData.utxoEntry.scriptPublicKey), own = addressOfSpk(lane.kaspa, laneCoin, network);
+        if ((named !== null && named !== laneCoin) || a !== own) {
+          onLie('the ' + (t.fromFeed ? 'feed' : 'node') + ' credited an order (' + id.slice(0, 12) + ') to a coin other than the lane output it spends');
+          continue;
+        }
+        p = 'chained'; c = 1;
+      }
+      if (a && t.minedBy && !c) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
       a = a || (o.t === 'save' ? 'script' : null);
       if (!a) continue;
-      list.push({ o, a, p });
-    }
-    // chain blocks come in order: each one's DAA score is above the one before (the start's, for the first), and a lane block's blue score above the
-    // lane's last. A source that sends one out of order (to slip in a block dated before the real ones, or a stretch of its own) lied: the block is not played.
-    if (!(daa > lastDaa) || (laneCtx && world.lane && !(BigInt(laneCtx.blueScore) > BigInt(world.lane.blue)))) {
-      onLie('the source sent a block (' + String(hash).slice(0, 12) + ') that is not newer than the one before it (DAA score ' + daa + ' after ' + lastDaa
-        + (laneCtx && world.lane ? '; lane blue score ' + laneCtx.blueScore + ' after ' + world.lane.blue : '') + ')');
-      return;
+      list.push({ o, a, p, c });
     }
     const st = stretches.length ? { ...stretches[stretches.length - 1], last: { ...stretches[stretches.length - 1].last } } : null;
-    history.push({ hash, daa, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st } });
+    history.push({ hash, daa, undo, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st } });
     if (history.length > HISTORY_KEEP) history.shift();
     world.tick = Math.max(world.tick, tickOfDaa(daa));
     if (laneCtx) {
@@ -101,7 +129,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, daa: String(daa), lane: world.lane } });
       else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
-    for (const { o, a, p } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push({ t: world.tick, a, o, p }); stats.orders++; }
+    for (const { o, a, p, c } of list) { if (ENGINE_KINDS.has(o.t)) continue; world.ev.push(c ? { t: world.tick, a, o, p, c } : { t: world.tick, a, o, p }); stats.orders++; }
     history[history.length - 1].laneAfter = world.lane;
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
   }
@@ -117,6 +145,11 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       const why = 'the source removed ' + gone.size + ' chain blocks, further back than the ' + HISTORY_KEEP + ' this page remembers: a reorganisation that deep needs the lane replayed from its start';
       if (onDeep) { onDeep(why); return false; }
       log('deep reorganisation: replaying from the start block'); reset(); return true;
+    }
+    for (let j = history.length - 1; j >= i; j--) {                  // the lane's coins as they were: newest block first
+      const u = history[j].undo;
+      for (let x = u.added.length - 1; x >= 0; x--) outs.delete(u.added[x]);
+      for (let x = u.spent.length - 1; x >= 0; x--) outs.set(u.spent[x][0], u.spent[x][1]);
     }
     const b = history[i].before;
     world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr;
