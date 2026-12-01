@@ -193,11 +193,15 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   // way back. Fails on the old code (required was false for any anchor over a day old).
   const seen = LC.createLightClient({ kaspa: k, source: empty, everVerified: true, anchors: [{ from: 'this page\'s last visit', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt + 3 * 86400000 });
   await seen.start();
-  ok(seen.state === 'unavailable' && seen.required && seen.outOfReach && /Reset chain checks/.test(chainHoldsSigning(seen) || ''),
-    'THE FIX: a device that verified before, three days away, signs nothing until the light client verifies, and is told Reset chain checks is the way back: "' + String(chainHoldsSigning(seen)).slice(0, 90) + '..."');
-  const shortForged = LC.createLightClient({ kaspa: k, source: fakeSrc, everVerified: true, anchors: [{ from: 'this page\'s last visit', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt + 3 * 86400000 });
+  // AWAY, RECOVERED WITHOUT A RESET (sixteenth review): three days away, every anchor is older than nodes keep by the device's own clock, so no node can
+  // serve the blocks to verify from: the page goes on under the two-node reference, as a first visit would, and the bar says why. Before, it signed
+  // nothing until the person pressed Reset chain checks (fails on the old code).
+  const H16 = await import('../src/browser/host.js');
+  ok(seen.state === 'unavailable' && seen.required && seen.outOfReach && chainHoldsSigning(seen) === null && /more than a day ago/.test((H16.awayNote || (() => ''))(seen) || ''),
+    'THE FIX (away recovers): a device that verified before, three days away (every anchor older than nodes keep), signs under the two-node reference without a reset, and the bar says so');
+  const shortForged = LC.createLightClient({ kaspa: k, source: fakeSrc, everVerified: true, anchors: [{ from: 'this page\'s last visit', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt + 6 * 3600000 });
   await shortForged.start();
-  ok(shortForged.state !== 'verified' && shortForged.required && chainHoldsSigning(shortForged) !== null, '...and so is one shown a branch with too little work (the downgrade attack: it can make the client unavailable, not bring the weaker check back)');
+  ok(shortForged.state !== 'verified' && shortForged.required && !shortForged.outOfReach && chainHoldsSigning(shortForged) !== null, '...but a device six hours away (its anchor within reach) shown a branch with too little work still signs nothing (the downgrade attack: it can make the client unavailable, not bring the weaker check back)');
 }
 
 // ---- the lane check with a light client: a proof at a block off the verified chain is a lie; the difficulty is the verified one

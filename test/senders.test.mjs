@@ -370,9 +370,11 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   ok(recent(rr1) && recent(rr1).c === 1 && recent(rr2) && !recent(rr2).c,
     'THE FIX: a record pinning reader rules 1 gets the old c rule (a coin of any earlier lane transaction: c = 1), one pinning 2 the same-stretch rule (c = 0), from the same lane');
   const rof = rrMod.readerRulesOf || (() => ({}));
-  const bad = rof({ readerRules: 99 }), none = rof({}), two = rof({ readerRules: 2 });
-  ok(/reader rules version 99/.test(bad.refused || '') && none.version === rrMod.READER_RULES && !none.pinned && two.pinned && two.version === 2,
-    'THE FIX: a record asking for reader rules this browser does not have is refused with a message; none pinned gets the current version, marked unpinned');
+  const bad = rof({ readerRules: 99 }), two = rof({ readerRules: 2 });
+  const noneOld = rof({ created: '2026-11-28T23:46:42.270Z' }), noneNew = rof({ created: '2026-12-02T10:00:00Z' }), noneUndated = rof({});
+  ok(/reader rules version 99/.test(bad.refused || '') && two.pinned && two.version === 2, 'a record asking for reader rules this browser does not have is refused with a message; one pinning 2 gets 2');
+  ok(noneOld.version === 1 && !noneOld.pinned && /version 1/.test(noneOld.warn || '') && /must/.test(noneNew.refused || '') && !!noneUndated.refused,
+    'THE FIX (mandatory pinning): a record made before 1 Dec 2026 that pins no reader rules is read under version 1 (a fixed meaning, with a warning), not the current version of this browser; a newer or undated one is refused');
   const names = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/names.json'), 'utf8')).names;
   // ---- WHAT STATE RULES ARE HANDED (fifteenth review, protocol.js stateView): under reader rules 4 an order whose sender is not lane-intrinsic
   // (c = 0) reaches the app's state rules with sender null and no proof level; the sender as proven, and how, come apart as `seen`, for showing only
@@ -389,7 +391,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     const state = x => JSON.stringify(x.map(({ seen: _shown, ...rest }) => rest));
     ok(state(view(ev, r4)) === state(view(other, r4)) && JSON.stringify(view(ev, r3)) !== JSON.stringify(view(other, r3)),
       '...so two sources that name different senders for an order paid from outside the lane hand state rules the same events under 4, and different ones under 3');
-    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 4, 'the canvas stays on reader rules 3 (its cooldown reads the sender of every paint, c = 0 or not); 4 is the current version');
+    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 5, 'the published canvas record stays on reader rules 3 until its rebuilt app (cooldown for lane-intrinsic painters only) is published; 5 is the current version');
   }
   // ---- BOUNDED COIN SET (fourteenth review): reader rules 3 keep as lane coins only plain Schnorr keys of 0.1 KAS or more, the first four a
   // transaction, and only the current stretch's; 2 kept every plain output, Schnorr or ECDSA, of any value, for the whole replay
@@ -412,6 +414,18 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const e2 = await pinned([oldB, newB3], 2), e3 = await pinned([oldB, newB3], 3).catch(e => ({ err: e }));
   ok(e2.stats.coins === 2 && e3.stats && e3.stats.coins === 1 && e3.world.ev.length === 2,
     'THE FIX (bounded coin set): under reader rules 3 a new stretch empties the coin set (the unspent coin of the old stretch is let go: 1 held, 2 under rules 2), with the same orders replayed');
+  // ---- COINS EXPIRE (sixteenth review, reader rules 5): a lane kept alive is one stretch for ever, and under 3 and 4 a coin spent outside the lane
+  // (which no lane reader sees) stayed in the set until its stretch ended: the set grew with every such coin. Under 5 a coin older than the finality
+  // depth (blue score, between the lane blocks that made and spend it) leaves the set; a lane transaction spending one still removes it at once.
+  {
+    const midB = blk('c4'.repeat(32), 5000 + LANE_FINALITY_DEPTH / 2, 5005 + LANE_FINALITY_DEPTH / 2, [{ transactionId: txIdOf(k, t3), mergeIndex: 1, tx: t3, prev0: prevT2 }]);
+    const lateB = blk('c5'.repeat(32), late, late + 5, [{ transactionId: id2, mergeIndex: 1, tx: t2, prev0: t1 }]);
+    const x4 = await pinned([oldB, midB, lateB], 4), x5 = await pinned([oldB, midB, lateB], 5).catch(e => ({ err: e }));
+    ok(x4.stretches.length === 1 && cOf(x4, 'beta') === 1 && x5.stats && x5.stretches.length === 1 && cOf(x5, 'beta') === 0 && x5.stats.expired >= 1,
+      'THE FIX (coins expire, reader rules 5): in one stretch kept alive, a coin made more than the finality depth before the order spending it is not lane-intrinsic under 5 and is swept from the set (c = 1 under 4, where it stayed until spent); swept under 5: ' + (x5.stats && x5.stats.expired));
+    const s3 = await pinned([oldB, newB], 3);
+    ok(s3.stats.coinsMax >= 1 && s3.stats.coins <= s3.stats.coinsMax, 'every version removes a coin a lane transaction spends (the set held ' + s3.stats.coinsMax + ' at most)');
+  }
   ok(names.canvas.readerRules === 3, 'the canvas record pins reader rules 3 (its rules read t, a and o only, never c or p, and a is the same under 2 and 3, so its state is the same)');
 }
 

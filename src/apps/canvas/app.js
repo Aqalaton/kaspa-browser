@@ -14,13 +14,13 @@ const board = $('board'), ctx = board.getContext('2d');
 let events = [], startTick = 0, state = null, me = null, dirty = true;
 const rebuild = tick => {
   state = createCanvas(); state.tick = startTick;
-  for (const e of events) { while (state.tick < e.t) tickCanvas(state); paint(state, e.a, e.o); }
+  for (const e of events) { while (state.tick < e.t) tickCanvas(state); paint(state, e.a, e.o, e); }
   advance(tick);
 };
 const advance = tick => { if (!state) return; while (state.tick < tick) tickCanvas(state); dirty = true; };
 const apply = (from, evs, tick) => {
   if (from !== events.length || !state) { console.warn('events out of step: rebuilding'); events = events.slice(0, from).concat(evs); rebuild(tick); return; }
-  for (const e of evs) { events.push(e); while (state.tick < e.t) tickCanvas(state); paint(state, e.a, e.o); }
+  for (const e of evs) { events.push(e); while (state.tick < e.t) tickCanvas(state); paint(state, e.a, e.o, e); }
   advance(tick);
 };
 
@@ -73,7 +73,7 @@ board.addEventListener('click', async e => {
   const cell = cellAt(e); if (!cell || !state) return;
   if (!me) { kb.login(); return; }
   const o = { t: 'paint', x: cell.x, y: cell.y, c: colour };
-  const why = refusal(state, me, o) || (Date.now() - lastSent < COOLDOWN_TICKS * TICK_MS ? 'too soon: one cell every ' + (COOLDOWN_TICKS * TICK_MS / 1000) + ' s' : null);
+  const why = refusal(state, me, o, { c: 1 }) || (Date.now() - lastSent < COOLDOWN_TICKS * TICK_MS ? 'too soon: one cell every ' + (COOLDOWN_TICKS * TICK_MS / 1000) + ' s' : null);
   if (why) { toast(why, true); return; }
   if (sending) return;
   sending = true; lastSent = Date.now(); pending.set(cellKey(cell.x, cell.y), { c: colour, at: Date.now() }); dirty = true;

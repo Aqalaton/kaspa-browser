@@ -10,7 +10,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -71,8 +71,9 @@ async function resetClicked() {
   scheduleReset(st); location.reload();
 }
 document.addEventListener('click', e => {
-  const b = e.target && e.target.closest ? e.target.closest('[data-act="reset-chain"], [data-act="reset-cancel"]') : null;
+  const b = e.target && e.target.closest ? e.target.closest('[data-act="reset-chain"], [data-act="reset-cancel"], [data-act="drop-feed"]') : null;
   if (!b) return;
+  if (b.getAttribute('data-act') === 'drop-feed') { dropFeedClicked(); return; }
   if (b.getAttribute('data-act') === 'reset-cancel') { const st = localStore(); if (st) cancelReset(st); location.reload(); return; }
   resetClicked();
 });
@@ -119,8 +120,10 @@ async function checkPins(network, h) {
   const st = localStore(); if (!st) return;
   S.pins = pinWarning(ownPins(st, network).waiting); bar();
   if (pinsChecked) return; pinsChecked = true;
-  for (let i = 0; i < 30 && !(h.stats.laneCheck && h.stats.laneCheck.tip && h.stats.laneCheck.tip.hash) && !h.halted; i++) await new Promise(r => setTimeout(r, 2000));
-  const tip = h.stats.laneCheck && h.stats.laneCheck.tip && h.stats.laneCheck.tip.hash;
+  // the tip must be one the light client verified by its header-chain work check (host.js A PIN IS CHECKED AGAINST THE WORK CHECK), not merely one the
+  // lane check proved through the resolver's nodes; without a verified light client, pins keep waiting
+  for (let i = 0; i < 30 && !pinCheckTip(lightClient) && !h.halted; i++) await new Promise(r => setTimeout(r, 2000));
+  const tip = pinCheckTip(lightClient);
   if (!tip || h.halted) return;
   for (const w of ownPins(st, network).waiting.filter(x => x.agreed === null)) {
     let n = null; try { n = await connectNode(kaspa, network, { urls: [w.url], attempts: 1 }); notePinCheck(st, network, w.url, await pinAgrees(n, tip)); } catch { /* not reached: asked again next load */ }
@@ -139,6 +142,16 @@ let sigMemoReady = null;              // the memo of checked signatures, opened 
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
 const badFeeds = () => { try { const v = JSON.parse(localStorage.getItem(BAD_FEEDS)) || {}; return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+// A CONFLICT IS NOT A LASTING VETO (host.js): feeds the person chose to go on without after a conflict halt, for this session (this tab)
+const droppedFeeds = new Set();
+let conflictOn = null;                // { name, url, evidence } of the conflict halt the bar shows, if any
+async function dropFeedClicked() {
+  const c = conflictOn; if (!c || current !== c.name) return;
+  const yes = await askWarning({ title: 'Go on without this feed?', text: 'The feed ' + c.url + " proved a lane the nodes' chain cannot hold: " + c.evidence + ". Going on without it, this page reads the lane from the other feeds or from the node, and believes the nodes' view. If both nodes are an attacker's, the feed may be the one telling the truth.",
+    note: 'Only for this tab: opening the browser again weighs the feed again. Pinning nodes you trust settles it for good.', ok: 'Go on without it' });
+  if (!yes || current !== c.name) return;
+  droppedFeeds.add(c.url); conflictOn = null; open(c.name);
+}
 const skipFeed = url => { const v = badFeeds(); v[url] = Date.now() + BAD_FEED_MS; try { localStorage.setItem(BAD_FEEDS, JSON.stringify(v)); } catch { /* off */ } };
 let confirming = false;
 let sendLine = Promise.resolve();      // the orders being sent, one after another (see 'send')               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
@@ -166,8 +179,9 @@ async function allowApp(name, rec, loggedInForIt = false) {
 }
 /** Tell the app the person's address, if it may know it (after they logged in for it, approved one of its orders, or allowed it). */
 const tellMe = (name, post) => { if (S.me && granted.has(name + ':me')) post({ kb: KB, type: 'me', address: S.me }); };
+let boxSink = null;                    // where the open app's 'applied' and 'skipped' answers go (host.js hostLane onBind)
 let hosting = null, kasiaStarting = null;   // the frame a lane host / a Kasia host is being started for (one at a time, per app)
-const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (kasiaXc) { kasiaXc.stop(); kasiaXc = null; } hosting = kasiaStarting = null; if (frame) { frame.remove(); frame = null; } };
+const stopApp = () => { if (host) { host.stop(); host = null; } if (kasiaHost) { kasiaHost.stop(); kasiaHost = null; } if (kasiaXc) { kasiaXc.stop(); kasiaXc = null; } hosting = kasiaStarting = null; boxSink = null; conflictOn = null; if (frame) { frame.remove(); frame = null; } };
 /** May this app use this ability? Only if its record lists it (`caps`): an app cannot ask for more than its record says. */
 const hasCap = (rec, cap) => !!rec && Array.isArray(rec.caps) && rec.caps.includes(cap);
 // what an app keeps between visits (`store`): the browser keeps it for it (a sealed app has no storage of its own), per app and per address
@@ -257,33 +271,43 @@ window.addEventListener('message', async e => {
         lightClient.begin();
       }
       const now = Date.now(), bad = badFeeds();
-      const recUse = { ...rec, lane: { ...rec.lane, feeds: (rec.lane.feeds || []).filter(u => !(bad[u] > now)) } };
+      const recUse = { ...rec, lane: { ...rec.lane, feeds: usableFeeds(rec.lane.feeds, { bad, session: droppedFeeds, now }) } };
       const keepBasis = (t, how = {}) => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now(), how); saveBasis(store, rec.network, reference.basis); };   // how.verified: the light client's target (host.js)
       // signatures this page checked on earlier visits are not verified again (sigcheck.js A MEMO OF CHECKED SIGNATURES): a reload replays faster
       if (!sigMemoReady) sigMemoReady = openSigMemo().then(setSigMemo, () => {});
       await sigMemoReady;
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient,
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient, appAcks: !!m.acks, onBind: b => { boxSink = { frame: f, ...b }; },
         onLockout: l => { if (store) noteLockout(store, rec.network, l); },          // evidence a reset may cite (reference.js lockoutEvidence)
         onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
-        if (s.lie && s.lieBy === 'app') S.phase = '<span class="bad">stopped</span>: this app\'s own rules threw on its orders, so its state may differ from other browsers\'; it gets no more orders and nothing more is signed for it. Reload to replay it.';
-        else if (s.lie && s.lieBy === 'conflict') S.phase = '<span class="bad">stopped on conflicting evidence</span>: this app\'s feed proved a lane the nodes\' chain cannot hold, and this page cannot tell which is the chain\'s. Nothing more is signed for it, and the feed is NOT skipped: a reload reads both again; pinning nodes you trust settles it. ' + RESET_BTN;
+        // THE WATCHDOG (host.js): an app whose rules did not finish in time is stopped, and its frame removed (a loop in a frame of its own process ends there)
+        if (s.stuck && frame === f) { frame.remove(); frame = null; }
+        if (s.lie && s.lieBy === 'app' && s.stuck) S.phase = '<span class="bad">stopped</span>: ' + esc(s.stuck) + '. Its frame was closed and nothing more is signed for it. Reload to replay it.';
+        else if (s.lie && s.lieBy === 'app') S.phase = '<span class="bad">stopped</span>: this app\'s own rules threw on its orders, so its state may differ from other browsers\'; it gets no more orders and nothing more is signed for it. Reload to replay it' + (s.onThrow === 'halt' ? ' (its record does not ask for orders its rules throw on to be skipped)' : '') + '.';
+        else if (s.lie && s.lieBy === 'conflict') {
+          // A CONFLICT IS NOT A LASTING VETO (host.js): the evidence is shown, and the person may go on without that feed for this tab
+          conflictOn = s.conflictFeed ? { name, url: s.conflictFeed, evidence: s.conflictEvidence || '' } : null;
+          S.phase = '<span class="bad">stopped on conflicting evidence</span>: this app\'s feed proved a lane the nodes\' chain cannot hold, and this page cannot tell which is the chain\'s (' + esc(s.conflictEvidence || '') + '). Nothing more is signed for it. A reload weighs both again; pinning nodes you trust settles it' + (conflictOn ? '; or <button data-act="drop-feed">Go on without this feed</button> for this tab' : '') + '. ' + RESET_BTN;
+        }
         else if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
-        const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
-          : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
-        const rrNote = s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="dim">(not pinned by the record: other browser versions may read it differently)</span>') : '';
+        const gapNote = h && h.gapsUnproven ? ', <span class="dim">' + h.gapsUnproven + ' quiet spell' + (h.gapsUnproven > 1 ? 's' : '') + ' between stretches not read from a node (a stretch could be missing there)</span>' : '';
+        const hist = !h ? '' : h.proven === h.stretches && !h.gapsUnproven ? ', <span class="ok">history proven</span> (every stretch, and every quiet spell between them)'
+          : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '') + gapNote;
+        const rrNote = (s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="bad">(' + esc(s.readerRules.warn || 'not pinned by the record') + ')</span>') : '')
+          + (s.skipped ? ', <span class="dim">' + s.skipped + ' order' + (s.skipped > 1 ? 's' : '') + ' its rules threw on, skipped as its record asks</span>' : '');
         S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie && s.lieBy === 'conflict' ? '<span class="bad">' + esc(s.lie) + '</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
-        if (!s.lie) S.lane += rrNote + (s.history && s.history.gone ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
+        if (!s.lie) S.lane += rrNote + (s.history && (s.history.gone || s.history.gapsUnproven) ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
         // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
         // build's floor, or the floor alone while none counts
         const by = { 'two-node reference': 'the two nodes\' verified tips (never easier than the build\'s floor)', 'one-node reference': 'the node\'s verified tip (never easier than the build\'s floor)', floor: 'the build\'s floor', none: 'nothing yet' };
         const judged = by[s.laneCheck && s.laneCheck.difficulty] || 'the nodes\' verified tips, never easier than the build\'s floor';
         if (!s.lie && ch) S.lane += ch.state === 'verified' ? ', <span class="ok">chain verified</span> (light client, from ' + esc(ch.anchorFrom) + ')'
-          : ', <span class="dim">chain not verified (' + esc(ch.why || ch.state) + (ch.state === 'unavailable' && ch.retryInS ? '; checking again within ' + ch.retryInS + ' s' : '') + '): difficulty judged by ' + judged + '</span>';
+          : ', <span class="dim">chain not verified (' + esc(ch.why || ch.state) + (ch.state === 'unavailable' && ch.retryInS ? '; checking again within ' + ch.retryInS + ' s' : '') + '): difficulty judged by ' + judged + '</span>'
+            + (awayNote(lightClient) ? ', <span class="bad">' + esc(awayNote(lightClient)) + '</span>' : '');
         const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
         if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
         bar();
@@ -293,6 +317,11 @@ window.addEventListener('message', async e => {
       checkPins(rec.network, h);                                      // pins the person added wait a day and must agree with the chain (host.js ownPins)
     } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
+  } else if (m.type === 'applied') {
+    // THE WATCHDOG (host.js): the box says how long its last reset, batch or tick took
+    if (boxSink && boxSink.frame === f) boxSink.applied(m.ms);
+  } else if (m.type === 'skipped') {
+    if (boxSink && boxSink.frame === f) boxSink.skipped(m.count);
   } else if (m.type === 'diverged') {
     // the app's rules threw while applying orders (client.js): its state may differ from other browsers' from here on, so it is halted
     if (host) host.diverged(String(m.why || '') + (m.what ? ', applying ' + String(m.what).slice(0, 60) : ''));

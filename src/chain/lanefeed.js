@@ -554,19 +554,106 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
    * So each stretch is proven at its own last block, while nodes still keep it. Result: { stretches, proven, gone, bad, provenFrom } (provenFrom: the
    * tick from which every later stretch is proven, or null if the newest is not).
    */
+  /**
+   * EVERY STRETCH ACCOUNTED FOR (sixteenth review, 1 Dec 2026). A proof at a stretch's last block covers that stretch only, so proving each stretch
+   * at its end said nothing about a stretch LEFT OUT between two proven ones: a feed serving stretches ending at hours 0 and 28 of a lane that also
+   * moved at hour 14 (quiet spells of 13 hours each, longer than the finality depth) passed every check, and the app's state lacked hour 14's orders.
+   * A new stretch's first tip restarts from the chain's own commitment (laneNext), so it commits to nothing before it: the quiet spell itself must
+   * be read. `quiet(prev, first)` reads it from a node while it keeps the blocks: the node lists the chain blocks from `prev` (the block the lane
+   * last moved at, as the page has it) to `first` (the stretch's first block), and the page proves the lane at chain blocks of that list no more
+   * than the finality depth apart. A lane entry the page does not have shows up in the proof at the next such block (an entry stays in Kaspa's
+   * active set for the finality depth after it last moved), and activity within the finality depth before `first` would have chained into
+   * `first`'s own tip, which the stretch's end proof covers. So: the proof at a chain block X must show the lane as `prev` left it (the same entry,
+   * or none once it expired by X). Each block is chosen by its verified header's blue score (a binary search over the list), proven like any
+   * other (provenAt), and must be on the second node's chain. Result: 'proven', { gone: why } (the node cannot list or prove it: pruned, or not
+   * answering; nothing is said), or { bad: why, who }. About one proof per 12 hours of quiet; the list costs about 65 bytes a chain block (some
+   * 28 MB for a 13-hour spell), once per quiet spell. A quiet spell the replay read from a node's full data needs none (replay.js `from`).
+   */
+  const QUIET_MAX_BLOCKS = 3_000_000;                                  // about three and a half days of chain blocks: longer quiet spells are not read
+  const QUIET_RETRY_MS = 600000, quietDone = new Map();               // quiet spells read (prev>first -> { q, at })
+  async function quiet(prev, first) {
+    const depth = BigInt(LANE_FINALITY_DEPTH), F = String(first.hash).toLowerCase();
+    const hashes = [];
+    let from = String(prev.hash).toLowerCase(), found = false;
+    for (let page = 0; page < 10000 && !found; page++) {
+      let r; try { r = await rpc.getVirtualChainFromBlock({ startHash: from, includeAcceptedTransactionIds: false }); } catch (e) { return { gone: 'the node cannot list the chain from block ' + from.slice(0, 12) + ' (' + String((e && e.message) || e).slice(0, 80) + ')' }; }
+      if (r.removedChainBlockHashes && r.removedChainBlockHashes.length && page === 0) return { gone: 'block ' + from.slice(0, 12) + ' is no longer on the node\'s chain' };
+      const added = (r.addedChainBlockHashes || []).map(x => String(x).toLowerCase());
+      const k = added.indexOf(F);
+      if (k >= 0) { hashes.push(...added.slice(0, k)); found = true; break; }
+      if (!added.length) break;
+      hashes.push(...added); from = added[added.length - 1];
+      if (hashes.length > QUIET_MAX_BLOCKS) return { gone: 'a quiet spell longer than ' + QUIET_MAX_BLOCKS + ' chain blocks is not read' };
+    }
+    stats.quietListed = (stats.quietListed || 0) + hashes.length;
+    if (!found) return { gone: 'the node\'s chain from block ' + String(prev.hash).slice(0, 12) + ' does not reach block ' + F.slice(0, 12) };
+    // the blue score of listed block i, from its header (verified: its hash and proof of work); null when the node does not give it
+    const blues = new Map();
+    const blueAt = async i => {
+      if (blues.has(i)) return blues.get(i);
+      let v = null; try { const hd = (await rpc.getBlock({ hash: hashes[i], includeTransactions: false })).block.header; if (verifyHeader(kaspa, hd, hashes[i]).ok) v = BigInt(hd.blueScore); } catch { /* none */ }
+      blues.set(i, v); return v;
+    };
+    let covered = prev.lane ? BigInt(prev.lane.blue) : null;
+    if (covered === null) {                                            // the start, with no lane yet: its own blue score
+      try { const hd = (await rpc.getBlock({ hash: prev.hash, includeTransactions: false })).block.header; if (verifyHeader(kaspa, hd, prev.hash).ok) covered = BigInt(hd.blueScore); } catch { /* below */ }
+      if (covered === null) return { gone: 'the node does not give the start block\'s header' };
+    }
+    const need = BigInt(first.blue) - depth - 1n;                       // activity after this would have chained into the stretch's own first tip
+    let lo = 0;
+    while (covered < need) {
+      // the last listed block at or below covered + depth + 1 (its proof shows any entry made since `covered`)
+      const limit = covered + depth + 1n;
+      let a = lo, b = hashes.length - 1, pick = -1;
+      while (a <= b) { const m = (a + b) >> 1, bm = await blueAt(m); if (bm === null) return { gone: 'the node does not give the header of chain block ' + hashes[m].slice(0, 12) }; if (bm <= limit) { pick = m; a = m + 1; } else b = m - 1; }
+      const x = pick < 0 ? null : await blueAt(pick);
+      if (pick < 0 || x <= covered) return { gone: 'no chain block within the finality depth after blue score ' + covered + ' in the node\'s list' };
+      const r = await provenAt(hashes[pick]);
+      if (r.gone) return { gone: 'no node proves chain block ' + hashes[pick].slice(0, 12) };
+      if (r.bad || r.missing) return { bad: 'chain block ' + hashes[pick].slice(0, 12) + ' of the quiet spell did not check: ' + (r.bad || 'no node proves it'), who: 'node' };
+      const w = wit();
+      if (w) { let wb = null; try { wb = (await w.getBlock({ hash: hashes[pick], includeTransactions: false })).block; } catch { /* none */ } if (!(wb && wb.header) || (wb.verboseData && wb.verboseData.isChainBlock === false)) return { gone: 'the second node does not have chain block ' + hashes[pick].slice(0, 12) + ' on its chain' }; }
+      try { sameLane(r.end, prev.lane || null, !!prev.lane, r.blue); }
+      catch (e) {
+        const moved = r.end.active ? ' (it moved at blue score ' + r.end.blueScore + ')' : '';
+        return { bad: 'between the stretches ending at block ' + String(prev.hash).slice(0, 12) + ' and beginning at ' + F.slice(0, 12) + ', the lane at chain block ' + hashes[pick].slice(0, 12) + ' is not as the feed left it' + moved + ': a stretch was left out (' + String(e.message || e) + ')', who: 'feed' };
+      }
+      stats.quietProofs = (stats.quietProofs || 0) + 1;
+      covered = x; lo = pick;
+    }
+    return 'proven';
+  }
   async function checkStretches(list) {
     // states[i]: 'proven' (a node proved its last block), 'gone' (too old for nodes: nothing proves it, it rests on its source alone; the host marks
     // its orders 'unproven'), 'bad' (it failed: the app halts)
-    const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null, states: list.map(() => 'gone') };
+    // gaps[i]: how the quiet spell before stretch i is accounted for (EVERY STRETCH ACCOUNTED FOR): 'start' or 'node' (the replay knows it, replay.js
+    // `from`), 'proven' (read from a node here), 'gone' (nothing can be read: a stretch may be missing there, so the history is unproven), 'bad'
+    const h = { stretches: list.length, proven: 0, gone: 0, bad: 0, provenFrom: null, states: list.map(() => 'gone'), gaps: list.map(() => 'gone'), gapsUnproven: 0 };
     let unbroken = true;
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i], r = await provenAt(s.last.hash, s.last.daa === undefined ? null : s.last.daa);
+      // the quiet spell before it (a stretch from an older replay shape carries no `first`: nothing is said)
+      let gap = s.from === 'start' || s.from === 'node' ? s.from : !s.first || !s.prev ? 'gone' : null;
+      if (gap === null) {
+        // read once per quiet spell (the history is checked again whenever the newest stretch grows); one that could not be read is tried again
+        // after QUIET_RETRY_MS
+        const key = String(s.prev.hash) + '>' + String(s.first.hash), was = quietDone.get(key);
+        let q;
+        if (was && (was.q === 'proven' || was.q.bad || Date.now() - was.at < QUIET_RETRY_MS)) q = was.q;
+        else { try { q = await quiet(s.prev, s.first); } catch (e) { q = { gone: String((e && e.message) || e) }; } quietDone.set(key, { q, at: Date.now() }); }
+        if (q === 'proven') gap = 'proven';
+        else if (q.bad) { gap = 'bad'; h.bad++; onLie(q.bad, q.who); }
+        else { gap = 'gone'; h.gapWhy = q.gone; }
+      }
+      h.gaps[i] = gap;
+      if (gap === 'gone') h.gapsUnproven++;
       if (r.gone) { h.gone++; unbroken = false; continue; }
       let why = r.bad || (r.missing ? 'no node can prove that block on the chain, though nodes keep blocks that old' : null);
       if (!why) try { sameLane(r.end, s.last.lane, true, r.blue); } catch (e) { why = String(e.message || e); }
       if (why) { h.bad++; h.states[i] = 'bad'; unbroken = false; onLie('the lane\'s history up to chain block ' + s.last.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed'); continue; }
       h.proven++; h.states[i] = 'proven';
       if (unbroken) h.provenFrom = s.firstTick;
+      if (gap !== 'start' && gap !== 'node' && gap !== 'proven') unbroken = false;   // a stretch may be missing before it: nothing older is vouched for
     }
     stats.history = h; onHistory(h);
     return h;

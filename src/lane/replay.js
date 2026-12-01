@@ -12,7 +12,7 @@
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem, LANE_FINALITY_DEPTH } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
@@ -20,6 +20,7 @@ export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
 import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES, coinOutputs } from './readerrules.js';
 export { ORDER_CHARS, ENGINE_KINDS };
 export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: onDeep, below)
+export const EXPIRE_SWEEP = 256;               // reader rules 5: expired coins are swept from the set every this many blocks (or when it has doubled)
 
 /**
  * createLaneReplay({ rpc, startHash, startDaa, lane: { subnetworkId, start, kaspa } })
@@ -29,7 +30,9 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *                          'linked' or 'mined' from a feed or archive, 'node' from a node; c: 1 when the sender is LANE-INTRINSIC, below)
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
  *   laneOf(hash)           the lane state right after that block, while the replay holds it (for lanefeed.js feedConflict)
- *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, daa, lane } }]. After a quiet spell longer than
+ *   stretches              the lane's history between quiet spells: [{ firstTick, first: { hash, daa, blue }, from, prev: { hash, daa, lane }, last: { hash,
+ *                          daa, lane } }] (`from`: how the quiet spell before it is accounted for, below; `prev`: the block the lane last moved at before it, or
+ *                          the start). After a quiet spell longer than
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
  */
@@ -61,9 +64,12 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
   if (!rules) throw new Error('reader rules version ' + readerRules + ' is not known to this browser');
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
-  let outs;                                    // 'txid:index' -> { s: script (hex), n: stretch number } of the plain coins lane transactions made and no lane transaction spent yet
-  const stats = { blocks: 0, orders: 0, reorgs: 0, coins: 0, coinsMax: 0 };
-  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); };
+  let outs;                                    // 'txid:index' -> { s: script (hex), n: stretch number, b: blue score of the lane block that made it } of the plain coins lane transactions made and no lane transaction spent yet
+  // QUIET SPELLS READ FROM A NODE (sixteenth review): true while every chain block played since the lane last moved (or since the start) came from a
+  // node's full data, asked from that block on: the node then listed every chain block of the quiet spell, so no stretch can hide in it
+  let quietByNode;
+  const stats = { blocks: 0, orders: 0, reorgs: 0, coins: 0, coinsMax: 0, expired: 0, sweptAt: 1 };
+  const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); quietByNode = true; };
   const spkHex = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
   const keyOf = op => String(op.transactionId).toLowerCase() + ':' + Number(op.index);
   reset();
@@ -85,6 +91,14 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     const list = [], undo = { added: [], spent: [] };
     // BOUNDED COIN SET (version 3): a new stretch empties the set (a coin counts only in its own stretch), so a reader holds coins of one stretch only
     if (rules.coins === 'bounded' && sn === stretches.length && outs.size) { for (const [kk, v] of outs) undo.spent.push([kk, v]); outs.clear(); }
+    // COINS EXPIRE (version 5): a coin made more than the finality depth (in blue score, the lane's own clock) before this lane block leaves the set,
+    // spent or not. Swept every EXPIRE_SWEEP lane blocks (a coin past its age never counts in between: `live` below)
+    const blueNow = laneCtx ? BigInt(laneCtx.blueScore) : null;
+    const live = v => !rules.expire || blueNow === null || v.b === undefined || !laneExpired(v.b, blueNow);
+    if (rules.expire && blueNow !== null && outs.size && (stats.blocks % EXPIRE_SWEEP === 0 || outs.size >= stats.sweptAt * 2)) {
+      for (const [kk, v] of outs) if (!live(v)) { undo.spent.push([kk, v]); outs.delete(kk); stats.expired++; }
+      stats.sweptAt = Math.max(1, outs.size);
+    }
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;
       // a node's transaction: its contents must hash to the id the node gives it (the lane tip, and so every proof, covers ids only). A node that
@@ -99,12 +113,12 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       // the lane's own coins (LANE-INTRINSIC SENDERS, above): which one the first input spends; then this transaction's spends and plain outputs,
       // for every lane transaction whose id is known, whether or not it carries a valid order (so every reader keeps the same set)
       const in0 = t.inputs && t.inputs[0], coinOut = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
-      const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && (rules.cRule === 'lane' || coinOut.n === sn);
+      const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && (rules.cRule === 'lane' || coinOut.n === sn) && live(coinOut);
       for (const x of t.inputs || []) { if (!x.previousOutpoint) continue; const kk = keyOf(x.previousOutpoint); if (outs.has(kk)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); } }
       // which outputs join the set: every plain one (versions 1 and 2), or plain Schnorr keys of 0.1 KAS or more, four a transaction (version 3:
       // readerrules.js coinOutputs, BOUNDED COIN SET)
       const spks = (t.outputs || []).map(x => ({ value: x.value, spk: spkHex(x.scriptPublicKey) }));
-      for (const i of coinOutputs(rules, spks)) { const kk = id + ':' + i; outs.set(kk, { s: spks[i].spk, n: sn }); undo.added.push(kk); }
+      for (const i of coinOutputs(rules, spks)) { const kk = id + ':' + i; outs.set(kk, blueNow === null ? { s: spks[i].spk, n: sn } : { s: spks[i].spk, n: sn, b: String(blueNow) }); undo.added.push(kk); }
       // what every reader refuses (readerrules.js readerOrder: not an order, too long, the engine's own kinds) is skipped BEFORE its sender is
       // looked at: no signature check, no mining proof (REFUSALS FIRST)
       const o = readerOrder(t.payload);
@@ -139,15 +153,27 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       list.push({ o, a, p, c });
     }
     const st = stretches.length ? { ...stretches[stretches.length - 1], last: { ...stretches[stretches.length - 1].last } } : null;
-    history.push({ hash, daa, undo, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st } });
+    history.push({ hash, daa, undo, before: { tick: world.tick, lane: world.lane, n: world.ev.length, prevHdr, sn: stretches.length, st, quietByNode } });
     if (history.length > HISTORY_KEEP) history.shift();
     world.tick = Math.max(world.tick, tickOfDaa(daa));
+    const fromNode = !('laneCtx' in cb);
     if (laneCtx) {
       const fresh = !world.lane || laneExpired(world.lane.blue, laneCtx.blueScore);   // a new stretch: the tip restarts (as laneNext does)
+      const before = world.lane;
       world.lane = laneNext(lane.kaspa, laneKey, world.lane, laneCtx);
-      if (fresh || !stretches.length) stretches.push({ firstTick: world.tick, last: { hash, daa: String(daa), lane: world.lane } });
-      else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
+      if (fresh || !stretches.length) {
+        // EVERY STRETCH ACCOUNTED FOR (sixteenth review): how the quiet spell BEFORE this stretch is known to hide no other stretch
+        //   'start'  it continues the start's own lane state, or begins within the finality depth of the start (in DAA score, which grows at least
+        //            as fast as blue score): a stretch hidden in between would have chained into this one's tip, which its own end proof covers
+        //   'node'   every chain block since the lane last moved came from a node's full data (quietByNode)
+        //   null     only the source's word: the lane check proves it from a node while nodes keep the blocks (lanefeed.js checkStretches), or not at all
+        const prevEnd = stretches.length ? stretches[stretches.length - 1].last : { hash: startHash, daa: String(startDaa), lane: lane.start || null };
+        const from = !stretches.length && (!fresh || daa - Number(startDaa) <= LANE_FINALITY_DEPTH) ? 'start' : fromNode && quietByNode ? 'node' : null;
+        stretches.push({ firstTick: world.tick, first: { hash, daa: String(daa), blue: String(laneCtx.blueScore) }, from, prev: { hash: prevEnd.hash, daa: prevEnd.daa, lane: prevEnd.lane || before || null }, last: { hash, daa: String(daa), lane: world.lane } });
+      } else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
+    // after a lane block the next quiet spell starts (a node asked from here lists all of it); a quiet block a source other than a node sent breaks it
+    quietByNode = laneCtx ? true : quietByNode && fromNode;
     for (const { o, a, p, c } of list) { world.ev.push(c ? { t: world.tick, a, o, p, c } : { t: world.tick, a, o, p }); stats.orders++; }
     stats.coins = outs.size; if (outs.size > stats.coinsMax) stats.coinsMax = outs.size;
     history[history.length - 1].laneAfter = world.lane;
@@ -172,7 +198,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       for (let x = u.spent.length - 1; x >= 0; x--) outs.set(u.spent[x][0], u.spent[x][1]);
     }
     const b = history[i].before;
-    world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr;
+    world.tick = b.tick; world.lane = b.lane; world.ev.length = b.n; prevHdr = b.prevHdr; quietByNode = b.quietByNode !== false;
     stretches.length = b.sn; if (b.st) stretches[b.sn - 1] = b.st;
     lastHash = i > 0 ? history[i - 1].hash : startHash; lastDaa = i > 0 ? history[i - 1].daa : Number(startDaa);
     history.length = i;

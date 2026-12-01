@@ -497,6 +497,76 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(old.h.gone === 1 && old.h.bad === 0 && !old.lies.length, 'control: a stretch older than nodes keep is still "too old to prove", not a lie');
 }
 
+// ---- EVERY STRETCH ACCOUNTED FOR (sixteenth review). Stretches at hours 0, 14 and 28 of a lane, with 13-hour quiet spells (longer than the finality
+// depth): a feed that leaves out the middle one serves two stretches, each of which proves at its own last block. Before, nothing more was asked. Now
+// the quiet spell before a stretch the replay did not read from a node is read from the node (its chain blocks, and the lane proved at blocks no more
+// than the finality depth apart), and the left-out stretch shows in the proof at the next such block.
+{
+  const LF = await import('../src/chain/lanefeed.js'), H = await import('../src/browser/host.js');
+  const Z = '00'.repeat(32);
+  const mh = (parent, daa) => {
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: daa, blueWork: '00', blueScore: daa, pruningPoint: Z };
+      const Hd = new k.Header(f), [w] = new k.PoW(Hd).checkWork(nonce);
+      if (w) return { hash: Hd.finalize(), daa, header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
+    }
+    throw new Error('could not mine a test header');
+  };
+  const D = BigInt(F), B0 = 1000n;
+  // the chain: S0 (the first stretch's last block), Q1, the left-out stretch's block M, Q2, Q3, then the third stretch's first (and last) block S2
+  const PP = mh(Z, 100n), S0 = mh(PP.hash, B0), Q1 = mh(S0.hash, B0 + D), M = mh(Q1.hash, B0 + D + 100n), Q2 = mh(M.hash, B0 + D + 100n + D / 2n), Q3 = mh(Q2.hash, B0 + 2n * D + 150n), S2 = mh(Q3.hash, B0 + 2n * D + 300n);
+  const chain = [PP, S0, Q1, M, Q2, Q3, S2], parentOf = new Map(chain.map((b, i) => [b.hash, i ? chain[i - 1].hash : Z]));
+  const t0 = hex(70), tM = hex(71), t2 = hex(72);
+  // the real lane at each chain block: last moved at S0, then at M (when the chain has it), then at S2
+  const laneAt = (hash, withM) => {
+    const x = chain.find(b => b.hash === hash), moves = [[S0, t0], ...(withM ? [[M, tM]] : []), [S2, t2]].filter(([b]) => b.daa <= x.daa);
+    const last = moves[moves.length - 1];
+    return !last || last[0].daa + D < x.daa ? { active: false } : { active: true, tip: last[1], blueScore: last[0].daa };
+  };
+  const nodeOf = ({ pruned = false } = {}) => ({
+    getSink: async () => ({ sink: S2.hash }), getBlockDagInfo: async () => ({ virtualDaaScore: String(S2.daa), pruningPointHash: PP.hash }), getSeqCommitLaneProof: async () => ({}),
+    getBlock: async ({ hash }) => { const b = chain.find(x => x.hash === hash); if (!b) throw new Error('cannot find header ' + hash); return { block: { header: b.header, verboseData: { selectedParentHash: parentOf.get(hash), isChainBlock: true } } }; },
+    getVirtualChainFromBlock: async ({ startHash }) => { if (pruned) throw new Error('cannot find header ' + startHash); const i = chain.findIndex(b => b.hash === startHash); return { removedChainBlockHashes: [], addedChainBlockHashes: chain.slice(i + 1).map(b => b.hash) }; },
+  });
+  const served = [
+    { firstTick: 0, first: { hash: S0.hash, daa: String(S0.daa), blue: String(S0.daa) }, from: 'start', prev: { hash: PP.hash, daa: '100', lane: null }, last: { hash: S0.hash, daa: String(S0.daa), lane: { tip: t0, blue: String(S0.daa) } } },
+    { firstTick: 9, first: { hash: S2.hash, daa: String(S2.daa), blue: String(S2.daa) }, from: null, prev: { hash: S0.hash, daa: String(S0.daa), lane: { tip: t0, blue: String(S0.daa) } }, last: { hash: S2.hash, daa: String(S2.daa), lane: { tip: t2, blue: String(S2.daa) } } },
+  ];
+  const judge = async (withM, opts) => {
+    const lies = [];
+    const lc = LF.createLaneCheck({ kaspa: k, rpc: nodeOf(opts), laneKey, current: () => null, latest: () => null, floor: null, onLie: (w, who) => lies.push([w, who]), verifyProof: (_k, { blockHash }) => laneAt(blockHash, withM) });
+    const h = await lc.checkStretches(served.map(s => ({ ...s })));
+    return { h, lies };
+  };
+  const attack = await judge(true);
+  ok(attack.h.proven === 2 && attack.lies.length === 1 && attack.lies[0][1] === 'feed' && /a stretch was left out/.test(attack.lies[0][0]) && (attack.h.gaps || [])[1] === 'bad',
+    'THE FIX (every stretch accounted for): a feed that leaves out a stretch between two it serves is caught: each served stretch proves at its own end, and the lane proved inside the quiet spell shows the one left out (fails on the old code: nothing was asked)');
+  const honest = await judge(false);
+  ok(!honest.lies.length && honest.h.gaps.join() === 'start,proven' && honest.h.gapsUnproven === 0 && honest.h.provenFrom === 0 && H.historyHold({ lane: {} }, honest.h) === null,
+    'control: with no stretch left out the quiet spell is proven (one proof within the finality depth of each point), and nothing holds signing');
+  const old = await judge(true, { pruned: true });
+  ok(!old.lies.length && old.h.gaps[1] === 'gone' && old.h.gapsUnproven === 1 && old.h.provenFrom === 9 && /could be missing/.test(H.historyHold({ lane: {} }, old.h) || ''),
+    'a quiet spell the node can no longer list (pruned) is unproven, not a lie: signing is held on it as on an unproven stretch (unless the record tolerates it)');
+  // the replay says how each quiet spell is known: within the finality depth of the start, read from a node's full data, or only the source's word
+  let ansF = [{ chainBlockAcceptedTransactions: blocks, removedChainBlockHashes: [] }];
+  const rF = createLaneReplay({ rpc: { async getVirtualChainFromBlockV2() { return ansF.shift() || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; } }, startHash: hex(999), startDaa: '900', lane: { subnetworkId: sub, start: null, kaspa: k } });
+  await rF.catchUp();
+  const sF = rF.stretches;
+  ok(sF.length === 2 && sF[0].from === 'start' && sF[1].from === null && sF[1].prev.hash === hex(1002) && sF[1].first.hash === hex(1003),
+    'the replay marks the first stretch as continuing from the start and the next, served by a feed, as resting on its quiet spell being read');
+  {
+    let ans = [{ chainBlockAcceptedTransactions: [block(1, 1000), block(2, 1010)], removedChainBlockHashes: [] }];
+    const quietNode = (n, blue) => ({ chainBlockHeader: { hash: hex(5000 + n), daaScore: String(blue + 5), blueScore: String(blue), timestamp: '1700000000000', acceptedIdMerkleRoot: hex(600 + n) }, acceptedTransactions: [] });
+    const laneNode = (n, blue) => ({ ...quietNode(n, blue), acceptedTransactions: [{ version: 1, subnetworkId: sub, inputs: [], outputs: [], payload: '', verboseData: { transactionId: hex(3000 + n) } }] });
+    const r = createLaneReplay({ rpc: { async getVirtualChainFromBlockV2() { return ans.shift() || { chainBlockAcceptedTransactions: [], removedChainBlockHashes: [] }; },
+      async getBlock() { return { block: { header: { timestamp: '1700000000000', acceptedIdMerkleRoot: hex(9) } } }; } }, startHash: hex(999), startDaa: '900', lane: { subnetworkId: sub, start: null, kaspa: k } });
+    await r.catchUp();
+    ans = [{ chainBlockAcceptedTransactions: [quietNode(1, 1100), quietNode(2, 1010 + F), laneNode(3, 1010 + quietGap)], removedChainBlockHashes: [] }];
+    await r.catchUp();
+    ok(r.stretches.length === 2 && r.stretches[1].from === 'node', '...and a stretch whose quiet spell the replay read from a node\'s full data (every chain block of it) needs no more');
+  }
+}
+
 // ---- a second node must confirm the first node's chain before anything is signed (src/browser/host.js createCrossCheck, used for Kasia)
 {
   const { createCrossCheck } = await import('../src/browser/host.js');

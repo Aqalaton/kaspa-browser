@@ -28,7 +28,7 @@ export function run() {
     const k = rnd(20);
     const o = k === 0 ? { t: 'paint', x: 64 + rnd(3), y: rnd(64), c: 1 } : k === 1 ? { t: 'paint', x: rnd(64), y: rnd(64), c: 16 + rnd(4) }
       : k === 2 ? { t: 'paint', x: rnd(64) + 0.5, y: 1, c: 2 } : k === 3 ? { t: 'other' } : { t: 'paint', x: rnd(64), y: rnd(64), c: rnd(16) };
-    paint(s, 'kaspatest:p' + rnd(50), o);
+    paint(s, 'kaspatest:p' + rnd(50), o, { c: 1 });   // every painter lane-intrinsic: the same state rules 1 gave (canvas rules 2 read c)
   }
   while (s.tick < t + 50) tickCanvas(s);
   const text = JSON.stringify({ tick: s.tick, cells: Object.keys(s.cells).sort().map(k => [k, s.cells[k]]), last: Object.keys(s.last).sort().map(k => [k, s.last[k]]) });

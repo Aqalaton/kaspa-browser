@@ -164,10 +164,15 @@ export function markUnproven(ev, stretches, states) {
  * Returns why signing waits, or null.
  */
 export const TOLERATES_UNPROVEN = rec => !!(rec && rec.lane && rec.lane.unprovenHistory === 'tolerate');
+// EVERY STRETCH ACCOUNTED FOR (sixteenth review): a quiet spell between stretches that no node could read (lanefeed.js checkStretches `gaps`
+// 'gone') holds signing the same way: a whole stretch could be missing there.
 export function historyHold(rec, history, confirmed = false) {
-  if (!history || !(history.gone > 0) || TOLERATES_UNPROVEN(rec) || confirmed) return null;
-  return history.gone + ' of the ' + history.stretches + ' stretches of this app\'s history are older than nodes keep, so nothing ties them to the chain: '
-    + 'whoever served them could have left orders out or made some up, and the state this app shows is built on them';
+  const gaps = history && history.gapsUnproven > 0 ? history.gapsUnproven : 0;
+  if (!history || !(history.gone > 0 || gaps) || TOLERATES_UNPROVEN(rec) || confirmed) return null;
+  const parts = [];
+  if (history.gone > 0) parts.push(history.gone + ' of the ' + history.stretches + ' stretches of this app\'s history are older than nodes keep, so nothing ties them to the chain');
+  if (gaps) parts.push(gaps + ' quiet spell' + (gaps > 1 ? 's' : '') + ' between stretches could not be read from a node, so a whole stretch could be missing there');
+  return parts.join('; and ') + ': whoever served them could have left orders out or made some up, and the state this app shows is built on them';
 }
 
 /**
@@ -180,19 +185,96 @@ export function chainHoldsSigning(lightClient) {
   if (!lightClient || lightClient.ready) return null;
   if (lightClient.state === 'refused') return "the light client refused the node's chain";
   if (!lightClient.required) return null;                              // never verified here, and an anchor older than nodes keep: section 6.4's reference
+  // AWAY, RECOVERED WITHOUT A RESET (sixteenth review, 1 Dec 2026). Every anchor this page has (its saved one, the build's header) is older than nodes
+  // keep, by this device's own clock: no node, honest or not, can serve the blocks to verify from, so the light client cannot verify here whoever
+  // the nodes are. Until now such a device signed nothing until the person pressed Reset chain checks, which the 'away' evidence let take effect at
+  // once (reference.js); the prompt protected nothing (the result is the same) and taught people to press what an attacker would ask them to. Now
+  // the page goes on as a first visit with this build would: signing under the two-node reference (two nodes cross-checked, the floor, the wall
+  // clock), and the bar says so. A newer build whose header is within reach verifies at once instead (its header is an anchor too). An anchor
+  // within reach that the nodes do not let the client verify from still holds signing (EVER VERIFIED): that is the attack it stops.
+  if (lightClient.outOfReach) return null;
   if (lightClient.state === 'starting') return 'the light client is still verifying the chain';
-  const why = 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
-  // verified on this device before, from a block nodes may no longer keep (lightclient.js EVER VERIFIED): only the person can choose the weaker check
-  return lightClient.outOfReach ? why + '. This device verified the chain before, from a block more than a day old that nodes may no longer keep: '
-    + 'Reset chain checks (which shows this as its reason) lets this page sign under the weaker two-node check instead. Resetting is also what two nodes of one attacker would want: do it only if you trust the nodes it uses' : why;
+  return 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
 }
+/** The bar's note while AWAY (above) applies: null, or why the chain is judged by the two nodes only. */
+export function awayNote(lightClient) {
+  if (!lightClient || lightClient.ready || !lightClient.required || !lightClient.outOfReach) return null;
+  return 'this device last verified the chain more than a day ago, from a block nodes no longer keep, and this build\'s header is as old: the chain is judged by the two nodes and the build\'s floor, as on a first visit, until a newer build ships a newer header';
+}
+
+/**
+ * A PIN IS CHECKED AGAINST THE WORK CHECK (sixteenth review). A waiting pin was admitted once it had, on its chain, a tip this page's LANE CHECK
+ * proved; but that tip came from the nodes the resolver named, so a resolver operator who also ran the pin could vouch for it with its own branch.
+ * Now the tip must be the light client's own verified tip: reached by the header-chain work check from an anchor (the build's header, or a
+ * block this device verified from one). Returns that tip's hash, or null while there is none (the pin then keeps waiting).
+ */
+export function pinCheckTip(lightClient) {
+  if (!lightClient || !lightClient.ready || typeof lightClient.status !== 'function') return null;
+  const t = lightClient.status().tip;
+  return t && t.hash ? String(t.hash) : null;
+}
+
+/** Feeds this opening of an app may read: not skipped for an hour after a failed check (`bad`: url -> until ms), nor dropped for the session (`session`). */
+export function usableFeeds(feeds, { bad = {}, session = null, now = Date.now() } = {}) {
+  return (feeds || []).filter(u => !(bad[u] > now) && !(session && session.has(u)));
+}
+/**
+ * A CONFLICT IS NOT A LASTING VETO (sixteenth review). A conflict halt (feedConflict) keeps the feed, so one private header at the reference's work let a
+ * feed halt the app on every reload. Now the halt shows its evidence (conflictEvidence) and offers to go on without that feed for the rest of the
+ * session (the loader's `session` set): the person then reads the lane from the other feeds or the node, judged as before.
+ */
+export function conflictEvidence(c) {
+  if (!c) return '';
+  const hex = x => (x === null || x === undefined ? '?' : '0x' + BigInt(x).toString(16));
+  return 'the feed\'s block ' + String(c.hash).slice(0, 16) + '... (DAA score ' + c.daa + ', blue score ' + c.blue + ', target ' + hex(c.target) + ', blue work ' + hex(c.blueWork)
+    + '): ' + (c.nodes || []).map((v, i) => (i ? 'the second node: ' : 'the first node: ') + v).join(', ')
+    + (c.nodeLane ? '; the nodes\' verified chain tip shows the lane ' + (c.nodeLane.active ? 'last moved at blue score ' + c.nodeLane.blue : 'quiet') + ' (at blue score ' + c.nodeLane.atBlue + ')' : '');
+}
+
+/**
+ * THE WATCHDOG (sixteenth review, 1 Dec 2026). An app's rules can loop, crawl or run out of memory on one crafted order: the box then never answers,
+ * and on a device where the box shares the page's thread the page freezes with it. The browser library reports how long each reset, batch and tick
+ * took ('applied', client.js); the watchdog gives each batch max(APP_MIN_MS, APP_MS_PER_ORDER x its orders) and, past that, or when a batch that
+ * did finish says it took longer, calls `onStuck(why)`: the browser halts the app with that reason and removes its frame (which stops a loop where
+ * the frame runs in a process of its own). Armed only for a library that reports (`arm`, on its 'ready'): apps built before it (the canvas on Arweave)
+ * are not watched. This is a stop, not a budget: time differs between devices, so it cannot decide state, and an order every device loops on stops
+ * the app on every device (a per-order step budget would need a metered interpreter, which the browser does not have).
+ */
+export const APP_MS_PER_ORDER = 50, APP_MIN_MS = 10000;
+export function createWatchdog({ onStuck = () => {}, timers = { set: (f, ms) => setTimeout(f, ms), clear: t => clearTimeout(t) } } = {}) {
+  let armed = false, fired = false;
+  const pending = [];                                                  // batches posted and not yet acknowledged, oldest first (the box answers in order)
+  const limitOf = n => Math.max(APP_MIN_MS, n * APP_MS_PER_ORDER);
+  const stuck = why => { if (fired) return; fired = true; for (const p of pending) timers.clear(p.timer); pending.length = 0; onStuck(why); };
+  return {
+    arm() { armed = true; },
+    get armed() { return armed; },
+    get pending() { return pending.length; },
+    /** a reset, batch or tick of `n` orders was posted to the box */
+    sent(n, what) {
+      if (!armed || fired) return;
+      const limit = limitOf(n), p = { n, what, limit };
+      p.timer = timers.set(() => stuck('the app\'s rules have not finished ' + what + ' after ' + Math.round(limit / 1000) + ' s (a rule that loops or crawls, or an order built to make it)'), limit);
+      pending.push(p);
+    },
+    /** the box's 'applied' answer for the oldest batch posted */
+    applied(ms) {
+      const p = pending.shift(); if (!p) return;
+      timers.clear(p.timer);
+      if (Number(ms) > p.limit) stuck('the app\'s rules took ' + Math.round(Number(ms) / 1000) + ' s on ' + p.what + ', more than the ' + Math.round(p.limit / 1000) + ' s this browser allows');
+    },
+    stop() { for (const p of pending) timers.clear(p.timer); pending.length = 0; },
+  };
+}
+/** What a record asks the library to do when a rule throws (client.js ON_THROW): 'skip' only if it says so, else 'halt'. */
+export const onThrowOf = rec => (rec && rec.onThrow === 'skip' ? 'skip' : 'halt');
 
 /**
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
 export const LIGHT_WAIT_MS = 45000;      // how long a lane waits for the light client (src/chain/lightclient.js) to finish verifying before going on without it
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null, onLockout = () => {} }) {   // onLockout({ tip, floor }): tips both nodes know are more than EASY_FACTOR easier than the floor (reference.js lockoutEvidence 'basis')   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null, onLockout = () => {}, appAcks = false, timers = undefined, onBind = () => {} }) {   // onBind({ applied, skipped }): where the box's answers go, from before the first reset   // appAcks: the app's library reports 'applied' (THE WATCHDOG)   // onLockout({ tip, floor }): tips both nodes know are more than EASY_FACTOR easier than the floor (reference.js lockoutEvidence 'basis')   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   // the reader rules the record pins (src/lane/readerrules.js): applied as that version has them, or the lane is not read at all
   const rr = readerRulesOf(rec);
@@ -247,7 +329,12 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, log }) : rpc;
   // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
   const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
-  const stats = { readerRules: { version: rr.version, pinned: rr.pinned }, source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
+  const stats = { readerRules: { version: rr.version, pinned: rr.pinned, warn: rr.warn || null }, onThrow: onThrowOf(rec), skipped: 0, source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
+  // THE WATCHDOG (above): every reset, batch and tick posted to the box must be answered in time, once its library said it answers
+  const wd = createWatchdog({ ...(timers ? { timers } : {}), onStuck: why => { stats.stuck = why; halt(why + '. It is stopped and its frame closed; a reload replays it (and stops at the same order on every device if the rules loop on it)', 'app'); } });
+  if (appAcks) wd.arm();
+  const skippedBy = n => { stats.skipped = Number(n) || 0; onStatus({ ...stats }); };
+  onBind({ applied: ms => wd.applied(ms), skipped: skippedBy });
   const blame = who => (who === 'feed' && source() === 'node' ? 'node' : who);        // without a feed, the lane's data is the node's
   let lieSink = (why, who) => { if (!stats.lie) { stats.lie = why; stats.lieBy = blame(who); } };   // until the app's halt exists (below)
   // every block said to have mined an order from outside the lane must turn out to be published (lanefeed.js createMinedCheck)
@@ -274,7 +361,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const marked = ev => markUnproven(ev, idx.stretches, stats.history && stats.history.states);
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
-    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer);
+    stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer); wd.stop();
     post({ kb: KB, type: 'halt', why });
     if (stats.lieBy === 'feed') judgeFeed().then(() => onStatus({ ...stats })); else onStatus({ ...stats });
   };
@@ -294,10 +381,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     } catch (e) { log('weighing the feed\'s evidence failed: ' + (e.message || e)); }
     if (v && v.conflict) {
       const c = v.conflict, t = lc.stats.tip;
-      stats.lieBy = 'conflict'; stats.conflict = c;
+      stats.lieBy = 'conflict'; stats.conflict = c; stats.conflictFeed = src.stats && src.stats.using ? src.stats.using : null; stats.conflictEvidence = conflictEvidence(c);
       stats.lie = 'CONFLICTING EVIDENCE. The feed (' + String(stats.source === 'feed' && src.stats ? src.stats.using : 'feed') + ') sent ' + c.why + ', with headers carrying at least the reference\'s work and a lane proof that matches its transactions; '
         + 'the nodes show chain tip ' + String(t && t.hash || '?').slice(0, 12) + (t && t.active ? ', the lane last moved at blue score ' + t.blue : '') + '. They cannot both be the chain. '
-        + 'This page cannot tell which is (it was first told: ' + stats.lie + '). Pin nodes you trust, or ask the app\'s operator';
+        + 'This page cannot tell which is (it was first told: ' + stats.lie + '). Evidence: ' + stats.conflictEvidence + '. Pin nodes you trust, ask the app\'s operator, or go on without this feed for this session (then the nodes\' view is the one read)';
       post({ kb: KB, type: 'halt', why: stats.lie });
     } else {
       stats.lieBy = 'feed';
@@ -322,7 +409,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   lc.start();
   minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
   const view = ev => stateView(show(marked(ev)), rr.rules);          // what the app is handed (reader rules 4: protocol.js stateView)
-  const sendAll = () => { if (stats.lie) return; const ev = view(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const toApp = m => { if (stats.lie) return; post(m); wd.sent(m.events ? m.events.length : 0, m.type === 'tick' ? 'tick ' + m.tick : m.type === 'reset' ? 'a full list of ' + m.events.length + ' orders' : m.events.length + ' orders from number ' + m.from); };
+  const sendAll = () => { if (stats.lie) return; const ev = view(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; toApp({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick, onThrow: stats.onThrow }); };
   sendAll();
   (async () => {
     while (!stopped) {
@@ -330,9 +418,9 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       if (stopped) break;
       proveHistory();                                                  // a new stretch began (the lane woke after a long quiet spell)
       const ev = view(idx.world.ev), d = diffEvents(sent, ev), tick = idx.world.tick;
-      if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
-      else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
-      else post({ kb: KB, type: 'tick', tick });
+      if (d.kind === 'reset') { sent = d.events; toApp({ kb: KB, type: 'reset', events: sent, startTick, tick, onThrow: stats.onThrow }); }
+      else if (d.kind === 'append') { sent = sent.concat(d.events); toApp({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
+      else if (!wd.pending) toApp({ kb: KB, type: 'tick', tick });      // (a tick waits while the box is still busy: they would only queue up)
       shown = idx.world.lane;
       stats.tick = tick; stats.events = sent.length; stats.hidden = idx.world.ev.length - ev.length + ev.filter(e => e.h).length; stats.laneCheck = lc.stats;
       stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
@@ -375,7 +463,9 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // THE APP'S RULES THREW (client.js 'diverged'): its state may now differ from other browsers'. Halted like a failed check: no more orders, nothing
   // signed. Blamed on the app, so no feed is skipped and no node is suspected.
   const diverged = why => halt('the app\'s own rules threw while applying its orders (' + String(why || '').slice(0, 160) + '): its state may now differ from other browsers\', so it is stopped. Reload to replay it', 'app');
-  return { stats, resend: sendAll, waitSignable, diverged, get freshHold() { return freshHold(); }, get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+  return { stats, resend: sendAll, waitSignable, diverged,
+    /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
+    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

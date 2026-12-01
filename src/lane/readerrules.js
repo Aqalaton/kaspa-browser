@@ -20,7 +20,16 @@
 //      (c = 0) reaches the app with sender null, and no proof level p; the sender as this browser proved it and how come apart, as `seen`, for
 //      showing people only (src/browser/protocol.js stateView). An app reading `a` of every order to decide its state (the canvas's cooldown does)
 //      must stay on 3, where S3 holds for it only under A5 (no re-signed copy of an order paid from outside the lane was mined).
-// A record that names no version gets the current one, and no promise across browser versions (the bar says so).
+//   5  as 4, and COINS EXPIRE (sixteenth review): a coin leaves the set when a lane transaction spends it (every version does that) or once it is
+//      older than the finality depth, LANE_FINALITY_DEPTH blue scores (about 12 hours), measured between the lane block that made it and the one
+//      spending it, both covered by the lane's tips. Under 3 and 4 a coin spent OUTSIDE the lane (no lane reader sees that) stayed until its
+//      stretch ended, and a stretch kept alive never ends: the set grew with every coin ever made and spent elsewhere. Under 5 a reader holds at
+//      most COINS_PER_TX coins per lane transaction of the last finality depth, whatever the stretch's length. The cost: an order spending a coin
+//      made more than 12 hours of blue score earlier is not lane-intrinsic (c = 0), as after a quiet spell; a wallet that waits longer than that
+//      between orders starts again from an outside coin.
+// MANDATORY PINNING (sixteenth review). A record that names no version: one created before PIN_REQUIRED_FROM (when versions began to matter, with
+// the fourteenth review's version 3) gets version 1, a fixed meaning every later browser keeps, with a warning on the bar (before, it got this
+// browser's current version, so the same record read differently in each browser version); one created on or after it is refused.
 // The blocklist (src/browser/blocklist.js) is not a reader rule for an app that declares shared state: such an app is handed every order.
 import { decodeOrder } from '../chain/sender.js';
 
@@ -42,7 +51,8 @@ export function readerOrder(payload) {
   return o;
 }
 
-export const READER_RULES = 4;                 // this browser's current version
+export const READER_RULES = 5;                 // this browser's current version
+export const PIN_REQUIRED_FROM = '2026-12-01T00:00:00Z';   // records created from then on must pin a version (readerRulesOf)
 export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
 export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
 export const READER_RULE_SETS = Object.freeze({
@@ -50,6 +60,7 @@ export const READER_RULE_SETS = Object.freeze({
   2: Object.freeze({ cRule: 'stretch', coins: 'all', from: '4370fcf' }),
   3: Object.freeze({ cRule: 'stretch', coins: 'bounded', from: 'review14' }),
   4: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', from: 'review15' }),
+  5: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, from: 'review16' }),
 });
 const SCHNORR_COIN = /^0000(20[0-9a-f]{64}ac)$/;
 const P2PK_ANY = /^0000(20[0-9a-f]{64}ac|21[0-9a-f]{66}ab)$/;
@@ -69,10 +80,14 @@ export function coinOutputs(rules, outputs) {
   return out;
 }
 
-/** The reader rules an app's record asks for: { version, rules, pinned } or { refused: why }. */
+/** The reader rules an app's record asks for: { version, rules, pinned, warn? } or { refused: why } (MANDATORY PINNING, above). */
 export function readerRulesOf(rec) {
   const want = rec && rec.readerRules;
-  if (want === undefined || want === null) return { version: READER_RULES, rules: READER_RULE_SETS[READER_RULES], pinned: false };
+  if (want === undefined || want === null) {
+    const made = Date.parse(rec && rec.created), cut = Date.parse(PIN_REQUIRED_FROM);
+    if (!(made < cut)) return { refused: "this app's record names no reader-rules version, and records made since " + PIN_REQUIRED_FROM.slice(0, 10) + ' must (a version decides which orders an app is handed, so an unpinned record would read differently in each browser version)' };
+    return { version: 1, rules: READER_RULE_SETS[1], pinned: false, warn: 'its record pins no reader-rules version, so it is read under version 1, the oldest, as every browser version reads it' };
+  }
   if (!Number.isInteger(want) || !READER_RULE_SETS[want]) {
     return { refused: 'this app\'s record asks for reader rules version ' + String(want).slice(0, 12) + ', which this browser does not have (it has '
       + Object.keys(READER_RULE_SETS).join(' and ') + '). Reading its lane by other rules could hand it other orders than other browsers do, so it is not opened: use a browser version that has them' };

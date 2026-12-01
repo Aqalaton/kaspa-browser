@@ -14,13 +14,13 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
 // ---- 1. replaying the stream: all at once, or as it arrives, the same canvas; the cooldown counted in ticks
 {
   const P = ['kaspatest:qann', 'kaspatest:qben'], ev = [];
-  for (let i = 0; i < 200; i++) if (i % 3 === 0) ev.push({ t: 1000 + i, a: P[i % 2], o: { t: 'paint', x: i % 64, y: i % 7, c: 1 + i % 15 } });
+  for (let i = 0; i < 200; i++) if (i % 3 === 0) ev.push({ t: 1000 + i, a: P[i % 2], o: { t: 'paint', x: i % 64, y: i % 7, c: 1 + i % 15 }, c: 1 });
   const whole = replayEvents(RULES, 1000, ev, 1300);
   const s = createCanvas(); s.tick = 1000;                                     // as an app does: event by event, then time
-  for (const e of ev) { while (s.tick < e.t) tickCanvas(s); paint(s, e.a, e.o); }
+  for (const e of ev) { while (s.tick < e.t) tickCanvas(s); paint(s, e.a, e.o, e); }
   while (s.tick < 1300) tickCanvas(s);
   ok(view(whole) === view(s) && Object.keys(s.cells).length > 10, 'replaying the stream at once or as it arrives gives the same canvas (' + Object.keys(s.cells).length + ' cells)');
-  const quick = replayEvents(RULES, 1000, [{ t: 1000, a: P[0], o: { t: 'paint', x: 1, y: 1, c: 2 } }, { t: 1000 + COOLDOWN_TICKS - 1, a: P[0], o: { t: 'paint', x: 2, y: 2, c: 3 } }], 1100);
+  const quick = replayEvents(RULES, 1000, [{ t: 1000, a: P[0], o: { t: 'paint', x: 1, y: 1, c: 2 }, c: 1 }, { t: 1000 + COOLDOWN_TICKS - 1, a: P[0], o: { t: 'paint', x: 2, y: 2, c: 3 }, c: 1 }], 1100);
   ok(quick.cells['1,1'] === 2 && quick.cells['2,2'] === undefined, 'a second paint inside the cooldown is refused by the app\'s own rules');
 }
 
@@ -500,6 +500,79 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const found = [{ kind: 'kastle' }, { kind: 'kasware' }];
   ok(offer(found).map(x => x.kind).join() === 'kasware' && offer(found, { dev: true }).length === 2,
     'THE FIX: the login does not offer Kastle (it passes on any frame\'s wallet requests as the page\'s); only a developer flag brings it back');
+}
+
+// ---- SIXTEENTH REVIEW (1 Dec 2026). Each check falls back to what the old code did when the old code lacks the function, so it FAILS there.
+{
+  const H = await import('../src/browser/host.js');
+  // THE WATCHDOG: a batch the box has not answered within its time halts the app (and the loader closes its frame); an answer that says it took
+  // longer does too; a library that never said it answers (an app built before) is not watched
+  const timers = [], T = { set: (f, ms) => { const t = { f, ms }; timers.push(t); return t; }, clear: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); } };
+  const stuck = [];
+  const wd = H.createWatchdog ? H.createWatchdog({ onStuck: w => stuck.push(w), timers: T }) : null;
+  if (wd) { wd.arm(); wd.sent(1, '1 orders from number 7'); wd.sent(0, 'tick 9'); wd.applied(12); timers.slice().forEach(t => t.f()); }
+  ok(stuck.length === 1 && /not finished tick 9 after 10 s/.test(stuck[0]),
+    'THE FIX (watchdog): a batch the app\'s rules do not finish within ' + (H.APP_MIN_MS || '?') + ' ms (or ' + (H.APP_MS_PER_ORDER || '?') + ' ms an order) halts the app with a reason, instead of freezing with it: "' + (stuck[0] || 'nothing') + '"');
+  const slow = [], wd2 = H.createWatchdog ? H.createWatchdog({ onStuck: w => slow.push(w), timers: T }) : null;
+  if (wd2) { wd2.arm(); wd2.sent(400, '400 orders from number 0'); wd2.applied(25000); }
+  const unarmed = [], wd3 = H.createWatchdog ? H.createWatchdog({ onStuck: w => unarmed.push(w), timers: T }) : null;
+  if (wd3) { wd3.sent(1, 'x'); }
+  ok(slow.length === 1 && /took 25 s on 400 orders/.test(slow[0]) && !unarmed.length && (!wd3 || wd3.pending === 0),
+    '...a batch that finished but says it took longer than its time (400 orders: 20 s) halts too; an app whose library never said it answers is not watched');
+
+  // onThrow 'skip': the library applies orders one at a time and skips one its rules throw on, exactly as if it had never been sent
+  const listeners = [], up = [], parent = { postMessage: m => up.push(m) };
+  const was = globalThis.window, quiet = console.error;
+  console.error = () => {};
+  globalThis.window = { parent, addEventListener: (t, f) => { if (t === 'message') listeners.push(f); } };
+  const say = data => listeners.forEach(f => { try { f({ source: parent, data }); } catch { /* old client */ } });
+  try {
+    const { connectBrowser } = await import('../src/browser/client.js?skip16');
+    const rules = { createState: () => ({ tick: 0, n: [] }), advanceTick: s => { s.tick++; },
+      applyOrder: (s, a, o) => { s.n.push(o.v); if (o.bad) throw new Error('rule bug ' + o.v); if (o.deep) throw new RangeError('Maximum call stack size exceeded'); } };
+    let seen = null;
+    const kb = connectBrowser({ rules, onState: (s, info) => { seen = { n: s.n.slice(), tick: s.tick, skipped: info.skipped.length }; } });
+    say({ kb: 1, type: 'reset', onThrow: 'skip', events: [{ t: 1, a: null, o: { v: 1 } }, { t: 2, a: null, o: { v: 2, bad: 1 } }, { t: 2, a: null, o: { v: 3 } }], startTick: 0, tick: 3 });
+    say({ kb: 1, type: 'events', from: 3, events: [{ t: 4, a: null, o: { v: 4, bad: 1 } }, { t: 5, a: null, o: { v: 5 } }], tick: 6 });
+    ok(seen && seen.n.join() === '1,3,5' && seen.tick === 6 && kb.skipped.length === 2 && !up.some(m => m.type === 'diverged') && up.filter(m => m.type === 'applied').length === 2 && up.some(m => m.type === 'skipped' && m.count === 2),
+      'THE FIX (onThrow skip): a record asking to skip gets orders its rules throw on dropped exactly (the state as if never sent: ' + (seen ? seen.n.join() : 'none') + '), the app goes on, and the browser is told how long each batch took and how many were skipped');
+    say({ kb: 1, type: 'events', from: 5, events: [{ t: 7, a: null, o: { v: 6, deep: 1 } }], tick: 7 });
+    ok(up.some(m => m.type === 'diverged' && /call stack/.test(m.why)) && seen.n.join() === '1,3,5', '...but an engine limit (a RangeError: stack or size, which differ between engines) still halts, with the state left as it was before the batch');
+  } finally { globalThis.window = was; console.error = quiet; }
+  {
+    const l2 = [], up2 = [], p2 = { postMessage: m => up2.push(m) };
+    globalThis.window = { parent: p2, addEventListener: (t, f) => { if (t === 'message') l2.push(f); } };
+    console.error = () => {};
+    try {
+      const { connectBrowser } = await import('../src/browser/client.js?halt16');
+      let n = null;
+      connectBrowser({ rules: { createState: () => ({ tick: 0, n: [] }), advanceTick: s => { s.tick++; }, applyOrder: (s, a, o) => { if (o.bad) throw new Error('rule bug'); s.n.push(o.v); } }, onState: s => { n = s.n.slice(); } });
+      l2.forEach(f => f({ source: p2, data: { kb: 1, type: 'reset', events: [{ t: 1, a: null, o: { v: 1 } }, { t: 2, a: null, o: { v: 2, bad: 1 } }], startTick: 0, tick: 2 } }));
+      ok(up2.some(m => m.type === 'diverged') && n === null && H.onThrowOf && H.onThrowOf({}) === 'halt' && H.onThrowOf({ onThrow: 'skip' }) === 'skip',
+        '...and a record that does not ask to skip halts on the first throw, as before (the default)');
+    } finally { globalThis.window = was; console.error = quiet; }
+  }
+
+  // CANVAS RULES 2: the cooldown reads only lane-intrinsic senders. Two sources naming different senders for a paint paid from outside the lane
+  // (a re-signed copy mined by someone, A5) give the same canvas; under the old rule the paint started a cooldown for whoever the source named
+  const C = await import('../src/apps/canvas/core.js');
+  const ev = who => [{ t: 1, a: who, o: { t: 'paint', x: 1, y: 1, c: 3 }, c: 0 }, { t: 3, a: 'kaspatest:alice', o: { t: 'paint', x: 2, y: 2, c: 4 }, c: 1 }];
+  const canvasOf = list => { const s = C.createCanvas(); for (const e of list) { while (s.tick < e.t) C.tickCanvas(s); C.paint(s, e.a, e.o, e); } return JSON.stringify(s.cells); };
+  const a = canvasOf(ev('kaspatest:alice')), b = canvasOf(ev('kaspatest:mallory')), nobody = canvasOf(ev(null));
+  ok(a === b && b === nobody && /"2,2":4/.test(a) && C.CANVAS_RULES === 2,
+    'THE FIX (canvas rules 2): two sources naming different senders for a paint from outside the lane, or none (reader rules 4 and 5), give one canvas: ' + a + ' / ' + b + ' (fails on the old rules: the first paint started a cooldown for whoever the source named)');
+
+  // A PIN IS CHECKED AGAINST THE WORK CHECK: the tip a waiting pin must hold is the light client's own verified tip, never the lane check's
+  const pinTip = H.pinCheckTip || ((lc, laneTip) => laneTip);
+  ok(pinTip(null, 'ab'.repeat(32)) === null && pinTip({ ready: false, status: () => ({ tip: null }) }, 'ab'.repeat(32)) === null && pinTip({ ready: true, status: () => ({ tip: { hash: 'cd'.repeat(32) } }) }, 'ab'.repeat(32)) === 'cd'.repeat(32),
+    'THE FIX (pins): a waiting pin is checked against the tip the header-chain work check verified, and waits while there is none (before: any tip the lane check proved through the resolver\'s nodes)');
+
+  // A CONFLICT IS NOT A LASTING VETO: the halt shows its evidence, and the feed can be left out for the session
+  const usable = H.usableFeeds || ((f, { bad, now }) => f.filter(u => !(bad[u] > now)));
+  ok(usable(['https://a', 'https://b', 'https://c'], { bad: { 'https://a': 2e12 }, session: new Set(['https://b']), now: 1e12 }).join() === 'https://c',
+    'THE FIX (conflict veto): a feed the person chose to go on without after a conflict halt is not read again this session (one skipped for an hour after a failed check neither)');
+  const evText = (H.conflictEvidence || (() => ''))({ hash: 'ef'.repeat(32), daa: '10', blue: '9', target: 255n, blueWork: 4096n, nodes: ['unknown', 'on its chain'], nodeLane: { active: true, blue: '5', atBlue: '20' } });
+  ok(/target 0xff/.test(evText) && /first node: unknown, the second node: on its chain/.test(evText) && /last moved at blue score 5/.test(evText), '...and the halt shows the evidence: ' + evText.slice(0, 120));
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
