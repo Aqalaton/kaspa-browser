@@ -82,6 +82,10 @@ export const FIXES = [
   { commit: '6181a9d', what: 'the canvas record takes the strict default for senders (no "work")', test: 'test/browser.test.mjs', check: /THE FIX \(canvas record\)/ },
   { commit: '6181a9d', what: 'DNS from the box is taken as closed where the engine has Trusted Types, as leaking without them', test: 'test/browser.test.mjs', check: /THE FIX \(DNS by Trusted Types\)/ },
   { commit: '6181a9d', what: 'every kasia function the loader calls is defined (a Kasia send no longer throws)', test: 'test/browser.test.mjs', check: /THE FIX \(kasia send\)/ },
+  { commit: 'b93ef35', what: 'value signs only when both nodes in use are admitted pins: a tab that connected with one pin (its second node from the resolver) refuses value after a second pin is admitted, and says to reload', test: 'test/browser.test.mjs', check: /THE FIX \(value on the nodes in use\)/ },
+  { commit: 'b93ef35', what: 'a pin that returns a header without verboseData proving a chain block is not agreeing', test: 'test/browser.test.mjs', check: /THE FIX \(pin proof\)/ },
+  { commit: 'b93ef35', what: 'a pin\'s "yes" counts only for a tip verified through another node, or one another node in use also has', test: 'test/browser.test.mjs', check: /THE FIX \(not its own word\)/ },
+  { commit: 'b93ef35', what: 'under reader rules 7 an app is handed only orders the page would sign (2,000 bytes for every kind, no back or batch)', test: 'test/browser.test.mjs', check: /THE FIX \(reader rules 7\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

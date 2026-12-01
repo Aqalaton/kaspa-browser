@@ -3,6 +3,30 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 21 (1 Dec 2026): `b93ef35` and the commit adding this entry
+
+A review that checked the paper's claims against the code. Not in any Arweave copy yet (the newest, cf3d149, lacks it).
+- **Two pins for value means the two nodes in use** (`host.js` valueRefusal `nodes`, THE NODES IN USE; `loader.js` nodesInUse): the count
+  of admitted pins was read at signing time, but the nodes are connected once a tab, and with fewer than two pins `connectWitness` takes the
+  second from the resolver. A tab opened with one admitted pin signed value once a second pin's day passed, still checked against the
+  resolver's node. Now both nodes in use must be admitted pins, and two different nodes (`sameNode`); otherwise the refusal says to reload,
+  and the bar says so too. The check runs again right before signing.
+- **A pin's agreement is not its own word** (`host.js` pinVerdict, pinAnswer; `lightclient.js` status().tip.from; `loader.js` checkPins):
+  a bare header counted as "yes"; now only a block whose `verboseData.isChainBlock` is true. And once both nodes in use are pins, the light
+  client's tip came from them: a pin's "yes" now counts only for a tip verified through another node, or one another node in use also holds
+  (each node asked once a round). Against an operator who runs both pins the day's wait stays the main guard; the paper says so.
+- **Reader rules 7** (`readerrules.js`, current; `replay.js`): an app is handed only orders the page would sign, at most 2,000 bytes for every
+  kind, a kind of the page's form, none of the kinds the page refuses (`APP_REFUSED_KINDS`, now shared with `protocol.js`). Under 1 to 6 a
+  `back` order had no size cap and `batch` 4,000 bytes. 6 stays selectable; the canvas stays on 3. The lane feed still checks senders of the
+  larger superset (costs only).
+- Paper: costs given once per kind of visitor (a device whose work check is required pays 15 W an hour between checks, 9,000 past one;
+  0.94 W an hour stays the worst case, a first visit to a build in its second month); old Arweave copies listed, 1299f63 included, and a
+  Table 1 row for a link to one; S4 says "no network but the lane"; Safari's DNS inferred, not measured; one site for every upload on a
+  gateway; what readers can read (ac49c50) versus the shipped binary (00db3af); a plain-language overview; the worked attack's lesson;
+  footnote 2's settling experiment; commit ids instead of round numbers.
+- Tests: four new "fails on the old code" claims (70 in all, `tools/old-code-check.mjs`). Local leak run (Windows, Playwright 1.65.1, Node
+  22): Chromium 23 of 23 held.
+
 ## Round 20 (1 Dec 2026): `6181a9d` and the commit adding this entry
 
 The first neutral review that could read the public code.

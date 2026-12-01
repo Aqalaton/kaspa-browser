@@ -94,9 +94,11 @@ What this protects, and what it does not:
    nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
 
    **Value needs a node you chose.** An order whose kind the record lists in `lane.value` (a payment, a trade), or that the app sends with
-   `kb.send(order, { value: true })`, is fresh as above and, until two nodes you pinned are admitted (otherwise at least one is named by the
-   public resolver, whose operator could show you a false state), refused with a message pointing to the pin panel (the **Nodes** button).
-   Other orders still sign, with the bar's warning. Until the twentieth review one pin was enough, and the message said to edit browser storage.
+   `kb.send(order, { value: true })`, is fresh as above and, until both nodes the tab uses are nodes you pinned and that are admitted
+   (otherwise at least one is named by the public resolver, whose operator could show you a false state), refused with a message pointing to
+   the pin panel (the **Nodes** button). The nodes are connected once a tab, so pins admitted later count after a reload, which the message
+   says. Other orders still sign, with the bar's warning. Until 6181a9d one pin was enough, and the message said to edit browser storage; until
+   b93ef35 two admitted pins were enough even if the tab still used a node from the resolver.
 
    **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
    for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
@@ -380,9 +382,10 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **Reader rules are versioned** (`src/lane/readerrules.js`): which transactions are orders, their limits and the lane-intrinsic rule `c`. A record
   pins the version it expects (`"readerRules": 3`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch; 3: as 2,
   with a bounded coin set; 4: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`, the sender as
-  proven and how in `seen`, for display only; 5: as 4, and a coin older than the finality depth leaves the set; 6, the current one: as 5, and
+  proven and how in `seen`, for display only; 5: as 4, and a coin older than the finality depth leaves the set; 6: as 5, and
   every ten minutes of blue score a set of more than 50,000 coins loses its oldest down to 37,500, so a busy or flooded lane cannot fill a
-  reader's memory, at the price that whoever makes 50,000 coins can evict honest wallets' coins, whose next order is then `c = 0`) or refuses to
+  reader's memory, at the price that whoever makes 50,000 coins can evict honest wallets' coins, whose next order is then `c = 0`; 7, the current one: as 6, and an app is handed only orders the page would sign, 2,000 bytes at most for
+  every kind, where 1 to 6 let `back` orders of any size and `batch` of 4,000 bytes through) or refuses to
   open the app. A record that pins none is refused, however old (version 1 lets a feed forge lane-intrinsic senders, so no record gets it
   without asking for it; until the seventeenth review an unpinned record made before 1 Dec 2026 was read under 1). The published canvas pins 3; its
   rebuilt rules (canvas rules 2, not yet published) read a painter only when `c` is 1.
@@ -396,8 +399,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   socket). So a network attacker without a valid certificate for those names cannot hand out nodes, but whoever runs the resolver, or holds such
   a certificate, can hand out two nodes of one attacker: then only the shipped difficulty floor stands. A record may pin its own nodes
   (`"nodes": ["wss://..."]`), and so may you, with the **Nodes** button (never by pasting anything into the browser's console: the panel warns
-  that this is how wallets are stolen). A node you pin is used only a day after the page first sees it, and only if it had on its chain a chain
-  tip the light client verified; it is asked again at every lane check, and one that says no three checks in a row is never used again (if it
+  that this is how wallets are stolen). A node you pin is used only a day after the page first sees it, and only if it showed as a chain block
+  (with `verboseData`, not a bare header) a chain tip the light client verified through another node, or one another node in use also has
+  (so a pin never vouches for a tip it served itself); against an operator who runs both your pins, the day is the guard. It is asked again at every lane check, and one that says no three checks in a row is never used again (if it
   was one of the two nodes in use, nothing more is signed until a reload);
   the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once only
   while the record came in the page's own name list (`public/names.json`); a record from anywhere else (the registry, once built) has its
