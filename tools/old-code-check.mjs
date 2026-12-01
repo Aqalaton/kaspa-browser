@@ -65,6 +65,10 @@ export const FIXES = [
   { commit: '0cd5836', what: 'a private block the first node proves is not signed on before the second node confirms it (one signing predicate)', test: 'test/lane.test.mjs', check: /THE FIX \(signing predicate\)/ },
   { commit: '0cd5836', what: 'a record that pins no reader rules is refused however old, never read under version 1', test: 'test/senders.test.mjs', check: /THE FIX \(no silent version 1\)/ },
   { commit: '0cd5836', what: 'without Trusted Types the page writes through the same markup filter', test: 'test/browser.test.mjs', check: /THE FIX \(markup without Trusted Types\)/ },
+  { commit: 'ff7fad9', what: "where the box shares the key's process, no order is signed unseen (no 'don't ask again'), in the page and the signer window", test: 'test/browser.test.mjs', check: /THE FIX \(no unseen signing in a shared process\)/ },
+  { commit: 'ff7fad9', what: 'where the watchdog cannot stop a looping app (a shared thread), the login warning says so', test: 'test/browser.test.mjs', check: /THE FIX \(watchdog risk said\)/ },
+  { commit: 'ff7fad9', what: 'under reader rules 6 a coin set over its cap loses its oldest coins at a ten-minute sweep', test: 'test/senders.test.mjs', check: /THE FIX \(coin cap, reader rules 6\)/ },
+  { commit: 'ff7fad9', what: 'the floor margins (x2 / x4 / x8 / x16) refuse an honest chain only past 8 / 16 / 32 / 64-fold falls, 2.7 times the worst in the data', test: 'test/lane.test.mjs', check: /THE FIX \(margins from data\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

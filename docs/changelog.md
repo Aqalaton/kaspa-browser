@@ -3,6 +3,32 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 18 (1 Dec 2026): `ff7fad9` and the commit adding this entry
+
+- **No unseen signing where the sandbox shares the key's process** (`engine.js` unseenAllowed; `loader.js`, `signer/main.js`): in Firefox,
+  WebKit, Chrome on Android, Chromium before 127 and engines not recognised, "don't ask again" is not offered and no grant is honoured, so
+  every signature needs the person's approval. A key read through a side channel could otherwise leave in up to 200 unseen orders of 512
+  bytes. The signer window does the same where it may share a process (WebKit, Android).
+- **The watchdog's limit, said** (`engine.js` watchdogCanFire, processWarning): in those engines the sandbox runs on the page's thread, so an
+  app that loops for ever blocks the watchdog's own timer and freezes the tab. The wallet panel and the signing dialogs say so. A Worker for
+  the app's rules, or the sandbox in a frame of another site (a process of its own in desktop Firefox only), would fix it; not built.
+- **Reader rules 6, the current version** (`readerrules.js` COIN_CAP, capEvictions; `replay.js`): at the first lane block of every 6,000 blue
+  scores the coin set is swept and, past 50,000 coins, loses its oldest (blue score, then outpoint) down to 37,500. Measured: 300 to 420
+  bytes a coin, 15 MB at 50,000, one eviction 32 to 43 ms. The price: some 12,500 transactions (about 40 KAS) evict every honest wallet's
+  lane coin, whose next order is then not lane-intrinsic. 5 stays selectable; the canvas pins 3.
+- **Five more leak probes** (`test/leaks.html`, `tools/leak-logger.mjs`, `tools/leak-ci.mjs`): form submission, meta refresh, WebSocket,
+  EventSource, speculation rules (by script, and in the markup, which the seal refuses) and CSS `url()`. 28 probes: the box held 22 of 22
+  in Chromium 159, 20 of 20 in Firefox 161 and 17 of 17 in Playwright's WebKit (no WebRTC there, so its removal is untested in WebKit);
+  speculation rules fired from a frame in no engine; the control now leaks by meta refresh too.
+- **Floor margins from data** (`reference.js` FLOOR_STEPS): x2 under a day, x4 under a week, x8 under 30 days, x16 up to 60 (were x4, x8,
+  x16, x32). The explorers' difficulty history (api.kaspa.org, api-tn10.kaspa.org, read 1 Dec 2026) shows at most a 2.94-fold fall in any
+  window up to 60 days on mainnet since June 2022 outside Crescendo's rule change, and 1.71-fold in the nine days testnet-10's explorer
+  keeps; an honest chain is now refused past 8, 16, 32 or 64-fold. A branch costs a daily visitor's page W/8 a header (was W/16); a
+  lockout of that page, 14 W over three days (was 30 W over four). EASY_FACTOR stays 4: a 4.35-fold rise within 36 hours (June 2022).
+- The paper: the lane proof specified (KIP-21 layout, what a proof holds, what the verifier checks, from PR 1178 at ac49c50); reader rules 3
+  can change the published canvas's state; the work check runs by default in this commit, unpublished; the eclipse in W an hour.
+- `tools/old-code-check.mjs`: the four claims of `ff7fad9` (53 in all).
+
 ## Round 17 (1 Dec 2026): `0cd5836` and the commit adding this entry
 
 - **One signing predicate** (`host.js` signingHold, maySign; `lanefeed.js` covered.confirmed): the exact condition every signature waits
