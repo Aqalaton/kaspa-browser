@@ -127,13 +127,19 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     const b0 = { target: 1_000_000n, at: 0 };
     ok(nextBasis(b0, 600_000n, DAY).target === 600_000n && nextBasis(b0, 400_000n, DAY).target === 500_000n && nextBasis(b0, 1n, 0).target === 1_000_000n,
       'a harder tip becomes the basis, but no more than twice as hard per day of the basis\'s age (nothing at once)');
-    // two colluding nodes showing tips 1000 times too hard at every minute's refresh: a day of that hardens the basis less than three times (a lockout
-    // needs 64: the floor is 16 times the basis, and a header 4 times easier than that is refused)
-    let rb = b0;
-    for (let m = 1; m <= 1440; m++) rb = nextBasis(rb, rb.target / 1000n, m * 60000);
-    ok(rb.target > 1_000_000n / 3n, 'nodes showing tips 1000 times too hard every minute for a day harden the basis under three times (' + rb.target + '), so a lockout takes days of visits');
+    // two colluding nodes showing tips 1000 times too hard at every minute's refresh: a day of that hardens the basis at most double (a lockout
+    // needs 64: the floor is 16 times the basis, and a header 4 times easier than that is refused). NINTH REVIEW: the old rule, 1 + age/day at every
+    // step, compounded to e (2.7-fold) a day at one update a minute, so the claimed "at most double a day" failed (this test fails on the old code).
+    const BIG = 10n ** 30n;                                                 // a real target's size: rounding is then negligible
+    const hardenFor = (days, everyMs) => { let rb = { target: BIG, at: 0 }; for (let t = everyMs; t <= days * DAY; t += everyMs) rb = nextBasis(rb, rb.target / 1000n, t); return rb.target; };
+    const day1 = hardenFor(1, 60000), sixDays = hardenFor(6, 60000), fiveDays = hardenFor(5, 60000);
+    const fold = x => Number((BIG * 1000n) / x) / 1000;
+    ok(day1 >= BIG / 2n, 'nodes showing tips 1000 times too hard every minute for a day harden the basis at most double (' + fold(day1) + '-fold)');
+    ok(fiveDays > BIG / 64n && sixDays >= BIG / 64n && fold(sixDays) > 63.99,
+      'the 64-fold raise that locks a page out takes six days of such visits (5 days: ' + fold(fiveDays) + '-fold; 6 days: ' + fold(sixDays) + '-fold)');
+    ok(fold(nextBasis({ target: BIG, at: 0 }, 1n, 6 * DAY).target) <= 7, '...while a single visit after six days away hardens it at most 7-fold (a long absence is one step of 1 + age)');
     ok(nextBasis(b0, 50_000_000n, 30 * DAY).target === 2_000_000n && nextBasis(b0, 50_000_000n, 0).target === 1_000_000n && nextBasis(b0, 1_500_000n, 30 * DAY).target === 1_500_000n,
-      'an easier tip loosens the basis by at most its age (double after 30 days, nothing at once)');
+      'an easier tip loosens the basis by at most double per 30 days of its age (nothing at once)');
     let b = b0;
     for (let i = 1; i <= 1000; i++) b = nextBasis(b, b.target * 64n, i * 86_400);             // the attack: nodes with easy tips at every visit, 1000 visits in one day
     ok(b.target < 1_040_000n, 'nodes showing tips 64 times easier on every one of 1000 visits in a day loosen the basis by under 4% (no faster than an ageing build: ' + b.target + ')');

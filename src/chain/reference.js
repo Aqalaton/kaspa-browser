@@ -27,10 +27,11 @@
 // chain's tips keeps, per network, the newest basis it has seen (browser storage: { target, at }), and judges by THAT from then on instead of the
 // shipped header whenever it is newer. So the 60 days run from the person's last visit, not from the build, and an old version keeps working for
 // anyone who opens it now and then. The basis follows the chain's difficulty up at once and down slowly: a tip's target is taken as the new basis no
-// easier than the old basis grown by its age (about double per 30 days, nextBasis), so nodes that show easy tips on every visit cannot walk the floor
+// easier than the old basis grown by its age (at most double per 30 days, nextBasis), so nodes that show easy tips on every visit cannot walk the floor
 // down faster than an ageing build would. It is saved only from tips both nodes know (host.js, crossKnown). It follows difficulty UP no faster than
-// double per day of its age (HARDEN_MS), so even two colluding nodes that mine headers at an inflated target cannot ratchet it up in one sitting: a
-// basis 64 times too hard, which locks the page out, takes them days of the person's visits. A basis that lags an honest rise in difficulty only
+// double per day of its age (HARDEN_MS), however often it is updated (basisStep), so even two colluding nodes that mine headers at an inflated
+// target cannot ratchet it up in one sitting: a basis 64 times too hard, which locks the page out, takes them six days, with the person's page
+// meeting them at least once a day (fewer visits: longer). A basis that lags an honest rise in difficulty only
 // makes the floor more generous for a while. What remains: a FIRST visit, or one after 60 days away, with an old build trusts the shipped header
 // (and is refused past 60 days); and storage the person clears starts over from it.
 import { verifyHeader } from './headers.js';
@@ -38,7 +39,7 @@ import { verifyHeader } from './headers.js';
 export const FLOOR_DRIFT = 16n;
 export const FLOOR_DOUBLING_MS = 30 * 24 * 3600 * 1000;
 export const FLOOR_MAX_AGE_MS = 2 * FLOOR_DOUBLING_MS;
-export const HARDEN_MS = 24 * 3600 * 1000;      // the basis may grow at most twice as hard per this much of its age (nextBasis)
+export const HARDEN_MS = 24 * 3600 * 1000;      // the basis may grow at most twice as hard per this much of its age, however often it is updated (nextBasis)
 export const TOO_OLD = 'this version is too old to verify difficulty: its reference header, and the newest chain tip this page has verified, are more than 60 days old, so open a newer version of the browser';
 
 /**
@@ -99,14 +100,26 @@ export async function tipsReference({ kaspa, rpc, witness = null, floor = null, 
 }
 
 /**
+ * How far the basis may move after `age` ms, per `unit` (HARDEN_MS harder, FLOOR_DOUBLING_MS easier): 2^(age/unit) up to one unit, then 1 + age/unit.
+ * The first part compounds exactly (2^a x 2^b = 2^(a+b)), so however often the basis is updated it moves at most double per unit; the second keeps a
+ * single step after a long absence small (7-fold after 6 units, not 64). Until 1 Dec 2026 it was 1 + age/unit at every step, which compounds to e
+ * (2.7-fold) per unit at one update a minute: the "at most double a day" the paper claimed did not hold (ninth review). Returns a factor in 1e12ths.
+ */
+const STEP_ONE = 1_000_000_000_000n;
+export function basisStep(age, unit) {
+  const x = Math.max(0, Number(age)) / Number(unit);
+  return x <= 1 ? BigInt(Math.round(Math.pow(2, x) * 1e12)) : STEP_ONE + (STEP_ONE * BigInt(Math.floor(Number(age)))) / BigInt(unit);
+}
+/**
  * The next basis after verified tips at target `tip` (a bigint, the reference given by tips both nodes know), from the basis in effect `prev`
- * ({ target, at }): the tip's target, but never easier than `prev.target` grown by (1 + age / FLOOR_DOUBLING_MS), and never harder than
- * `prev.target` shrunk by (1 + age / HARDEN_MS), its age by this page's clock. Returns { target, at: nowMs }.
+ * ({ target, at }): the tip's target, but never easier than `prev.target` x basisStep(age, FLOOR_DOUBLING_MS), and never harder than `prev.target`
+ * / basisStep(age, HARDEN_MS), its age by this page's clock. So at most double as hard per day and double as easy per 30 days, whatever the number of
+ * updates; raising it 64-fold takes at least six days, with an update at least once a day. Returns { target, at: nowMs }.
  */
 export function nextBasis(prev, tip, nowMs) {
-  const age = BigInt(Math.max(0, Math.floor(Number(nowMs) - Number(prev.at))));
-  const easiest = prev.target + (prev.target * age) / BigInt(FLOOR_DOUBLING_MS);
-  const hardest = (prev.target * BigInt(HARDEN_MS)) / (BigInt(HARDEN_MS) + age);
+  const age = Math.max(0, Math.floor(Number(nowMs) - Number(prev.at)));
+  const easiest = (prev.target * basisStep(age, FLOOR_DOUBLING_MS)) / STEP_ONE;
+  const st = basisStep(age, HARDEN_MS), hardest = (prev.target * STEP_ONE + st - 1n) / st;   // rounded up: never harder than the bound
   const t = BigInt(tip);
   return { target: t > easiest ? easiest : t < hardest ? hardest : t, at: Number(nowMs) };
 }
