@@ -86,6 +86,13 @@ export const FIXES = [
   { commit: 'b93ef35', what: 'a pin that returns a header without verboseData proving a chain block is not agreeing', test: 'test/browser.test.mjs', check: /THE FIX \(pin proof\)/ },
   { commit: 'b93ef35', what: 'a pin\'s "yes" counts only for a tip verified through another node, or one another node in use also has', test: 'test/browser.test.mjs', check: /THE FIX \(not its own word\)/ },
   { commit: 'b93ef35', what: 'under reader rules 7 an app is handed only orders the page would sign (2,000 bytes for every kind, no back or batch)', test: 'test/browser.test.mjs', check: /THE FIX \(reader rules 7\)/ },
+  { commit: 'f0cc739', what: 'a chain tip frozen past the grace (60 s) holds the view (dimmed as possibly false), not only signing, with checks running or hung', test: 'test/lane.test.mjs', check: /THE FIX \(view hold\): a frozen tip/ },
+  { commit: 'f0cc739', what: 'a work check required here and unavailable past the grace holds the view', test: 'test/lightclient.test.mjs', check: /THE FIX \(view hold\): the work check required/ },
+  { commit: 'f0cc739', what: 'in the running app (hostLane), a frozen chain past the grace sets the view hold the page dims the app by', test: 'test/pruned.test.mjs', check: /THE FIX \(view hold, running app\): a chain frozen/ },
+  { commit: 'f0cc739', what: 'in the running app, a required work check unavailable past the grace sets the view hold', test: 'test/pruned.test.mjs', check: /THE FIX \(view hold, running app\): a work check/ },
+  { commit: 'f0cc739', what: 'the page dims a held app behind a banner (the loader and index.html)', test: 'test/browser.test.mjs', check: /THE FIX \(view hold, page\)/ },
+  { commit: 'f0cc739', what: 'value is refused when two pins are admitted but the nodes in use are not given as a list (fails closed)', test: 'test/browser.test.mjs', check: /THE FIX \(value fails closed\)/ },
+  { commit: 'f0cc739', what: 'the box lets no <a> or <area> exist (pressing a link made Chromium look its host up)', test: 'test/browser.test.mjs', check: /THE FIX \(links the pointer presses\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };

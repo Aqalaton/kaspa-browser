@@ -3,6 +3,31 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 22 (1 Dec 2026): `f0cc739` and the commit adding this entry
+
+The last fix round before publishing: a review that checked the paper against the code found one blocking item.
+- **The view hold** (`host.js` createViewGuard, VIEW_GRACE_MS; `lanefeed.js` stats.movedAt; `loader.js` showViewHold; `index.html`
+  `#viewheld`): a chain that stopped moving, a tip held by the wall clock and a required work check that could not verify held signing
+  only, and the app went on showing its last state as current. Two nodes of one attacker could mine the few headers a false lane needs once,
+  stop, and show it for as long as anyone looked; one such branch served every visitor they eclipsed. Now, past 60 s of any of the three, the
+  app's frame is dimmed and inert behind a banner ("what this app shows may be false"), the bar says NOT CURRENT, and nothing is signed;
+  the last state shows only behind the banner. Judged every second on its own timer, on the page's clock, so a check that hangs counts too.
+- **Value fails closed** (`host.js` valueRefusal): two admitted pins but no list of the nodes in use now refuses, never judges the count.
+- **No link to press in the box** (`fetch.js` LINKS THE POINTER PRESSES): Chrome 157 and Edge 134 looked a link's host up on pointerdown
+  from inside the box (`tools/dns-leaks.mjs` anchorPress: LEAKED; a capture listener removing the href came too late). The box now lets no
+  `<a>` or `<area>` exist, as no `<link>`: the seal, createElement, the string sinks and `execCommand("createLink")` refuse them. Resting the
+  pointer on a link made no lookup from a frame. `test/leaks.html` has hover and press probes (ports 5300-5308) and `leak-ci.mjs` moves
+  the pointer; Playwright's headless Chromium makes no such lookups at all, so only `dns-leaks.mjs` with a real Chrome or Edge shows them.
+- Paper: an hour's price now buys a branch kept moving past the checks; a frozen one is shown a minute a load for one header mined once,
+  then dimmed (abstract, guarantee box, Table 1, 6.3, 6.4's table, 6.6, the worked attack, 16.1, the conclusion, Table 2's new row);
+  pinned is not independent (A2: two addresses, not two operators; the day protects nothing against one operator who runs both); the
+  attacker chooses the version (front matter, abstract); S2's caveats at S2; the resolver's sixteen hosts (`Resolvers.toml`) and the
+  fee floor (`mining/src/mempool/config.rs` line 20, set by Toccata) cited; commit ids moved from the front matter to Table 2 and
+  Appendix B; W defined before use; links in section 4 and Appendix A.
+- Tests: seven new "fails on the old code" claims (77 in all, `tools/old-code-check.mjs`). Local leak run (Windows, Playwright 1.65.1,
+  Node 22): Chromium 23 of 23 held, the two anchor probes no signal there; `dns-leaks.mjs` in Chrome 157 and Edge 134: the press leaked
+  from 339f86a's sandbox, held in f0cc739's.
+
 ## Round 21 (1 Dec 2026): `b93ef35` and the commit adding this entry
 
 A review that checked the paper's claims against the code. Not in any Arweave copy yet (the newest, cf3d149, lacks it).

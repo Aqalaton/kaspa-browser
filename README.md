@@ -53,6 +53,8 @@ What this protects, and what it does not:
    - WebKit opens a `<link rel=preconnect>`'s connection whatever the policy says (found by CI on Linux, 1 Dec 2026), so the box lets **no
      `<link>` element** exist: the app's markup may have none, `createElement("link")` and its relatives throw, and HTML written from a string
      goes through the box's own Trusted Types policy, which refuses a link tag. This also stops the DNS lookups such hints made in Chromium.
+     For the same reason the box lets no `<a>` or `<area>` exist: Chrome 157 and Edge 134 look up a link's host the moment the pointer is
+     pressed on it, inside the box, whatever the policy says (`tools/dns-leaks.mjs` probe anchorPress, 1 Dec 2026).
      WebTransport and WebSocketStream are taken away with WebRTC.
 
    `test/leaks.html` checks all of this in a real browser with hostile probe apps, against a control (the box before 29 Nov 2026) that leaked
@@ -135,7 +137,9 @@ What this protects, and what it does not:
    from your last visit, not from the build. A first visit with a build whose header is more than 60 days
    old reads no lanes: it says "this version is too old to verify difficulty". Headers are checked one at a time, not as a chain, so that
    fraction is all a branch costs, per header the page asks for; each node's tips must stay consistent (blue work never falls), and signing
-   waits while the verified chain tip has not moved for a minute.
+   waits while the verified chain tip has not moved for a minute. Past a minute the page also stops showing the app's state as current: when
+   the verified tip has not moved for 60 s, or the tip has been held by the clock check for 60 s, or the work check this device needs has not
+   verified for 60 s, the app is dimmed behind a banner saying what it shows may be false (the view hold), until the chain is current again.
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
    Kaspa path m/44'/111111'/0'/0/0, so the same words open the same wallet in Kaspium, Kasware or Kaspa NG (checked against rusty-kaspa's own
@@ -250,7 +254,8 @@ snapshot is built. The name registry's draft counts a reveal only at `c` (`docs/
 
 1. Write the rules with no imports (see `src/apps/canvas/core.js`), a page (`app.html` with `<script>/*APP*/</script>`) and `app.js`.
    The page may have **one** inline script (the bundle), no event-handler attributes (`onclick="..."`; use `addEventListener` or
-   `element.onclick = ...` in the script) and no `<link>` element (it could load nothing anyway). The browser refuses anything else.
+   `element.onclick = ...` in the script) and no `<link>`, `<a>` or `<area>` element (it could load or open nothing anyway; use a button). The
+   browser refuses anything else.
 2. `npm run build-app -- NAME` bundles it into one HTML file (`dist-apps/NAME.html`) and prints its SHA-256.
 3. Give it a lane: a fresh subnetwork id and a start block (`src/apps/canvas/lane.json` shows the fields), and a lane feed that serves it.
 4. `AR_KEY=<arweave key file> node tools/publish-app.mjs NAME` uploads it to Arweave (ar.io's free testnet), reads it back, checks the hash,
@@ -326,7 +331,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   an app could send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the browser's own network
   log). Turning DNS prefetching off stopped it in Firefox 161, not in Chromium. Since 1 Dec 2026 the box lets no `<link>` exist, and the same tool
   saw no lookup from the box in Edge 134 (Windows) or Chrome for Testing 159 (Linux). Other ways to make an engine look a name up are not known
-  to us, and WebKit's lookups are not measured. The string sinks are covered only where the engine has Trusted Types, so the page takes DNS to
+  to us (since 1 Dec 2026 also no `<a>`: pressing a link made Chrome 157 and Edge 134 look its host up from the box), and WebKit's lookups are
+  not measured. The string sinks are covered only where the engine has Trusted Types, so the page takes DNS to
   leak from the box in Firefox before 148, Safari before 26 and engines it does not recognise (`engine.js` boxLeaksDns), and closed elsewhere.
 
 - **Trusted Types, by engine.** The page's policy allows inline scripts (a `srcdoc` frame inherits it) and requires Trusted Types. Enforced in
