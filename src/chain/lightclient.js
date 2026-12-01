@@ -14,7 +14,8 @@
 //  2. THE TIP STRETCH (dense, the last STRETCH_MS of the selected chain, every chain block): each header hashes to its block, meets its proof of work, names
 //     the previous one as its selected parent and is consistent with it the way consensus makes them (DAA score, blue score and blue work grow by its
 //     merge set; Kaspa's difficulty rule; timestamp after the past median time and not after this page's clock + 132 s); and the stretch carries at
-//     least 1/WORK_SLACK of the chain work the anchor-era network puts on the selected chain in that time. Then it is followed live, block by block.
+//     least 1/WORK_SLACK of the chain work the anchor-era network puts on the selected chain in that time. Then it is followed live, block by block
+//     (opt-in), or both proofs are made again every 10 minutes from the last pass (createLightClient says what that places).
 //
 // THE DIFFICULTY RULE, chain-only (difficulty.rs calculate_difficulty_bits, window.rs sampled_mergeset_iterator). Since Crescendo a block's `bits` come
 // from a SAMPLED window: of the blocks its merge set adds in consensus order (the selected parent first), the one at DAA position p is a sample when
@@ -53,6 +54,7 @@ export const LEVEL_COUNT = 40;               // the work proof counts between th
 export const MIN_COUNT = 24;                 // fewer than this counted is too noisy to judge (the walk drops a level)
 export const WALK_MARGIN = 4n;               // the level walk keeps this many of a level's blocks above the anchor before dropping a level
 export const SP_WALK_BLOCKS = 16n;           // below a level this frequent (one block in 16), the walk follows selected parents
+export const SHORT_GAP_MS = 300000;          // a work proof over a gap this short counts the selected chain's work, block by block (proveWork)
 export const KEEP_MS = 300000;               // chain blocks kept (compactly) behind the verified tip: the past median time needs ~270 s
 
 // ---------------------------------------------------------------- numbers
@@ -176,7 +178,7 @@ export function createChainRun(base, { nowFn = () => Date.now() } = {}) {
   let last = base, maxTs = base.ts;
   let bound = kept[0];                              // the difficulty bound's base block
   const hashes = new Map([[base.hash, base.daa]]); // every verified chain block: hash -> DAA score
-  const firstDaa = base.daa;
+  let firstDaa = base.daa;                          // the oldest DAA score whose chain block is still among `hashes`
   function add(c, v) {
     const why = stepProblem(last, c, v, nowFn());
     if (why) return why;
@@ -198,7 +200,12 @@ export function createChainRun(base, { nowFn = () => Date.now() } = {}) {
     let drop = 0;
     while (drop < kept.length - 1 && kept[drop].ts < c.ts - KEEP_MS && kept[drop] !== bound) drop++;
     if (drop > 256) kept = kept.slice(drop);
-    if (hashes.size > MAX_HASHES) { const it = hashes.keys(); for (let i = 0; i < 1000; i++) hashes.delete(it.next().value); }
+    if (hashes.size > MAX_HASHES) {
+      // forget the oldest 1000; "covers" then starts after them (a block there may be a chain block this run no longer lists)
+      const it = hashes.entries(); let gone = firstDaa;
+      for (let i = 0; i < 1000; i++) { const [h, daa] = it.next().value; hashes.delete(h); if (daa > gone) gone = daa; }
+      firstDaa = gone + 1n;
+    }
     return null;
   }
   /** Cut the run back to `hash` (a reorganisation: blocks after it left the chain). False when `hash` is not among the kept blocks. */
@@ -225,6 +232,8 @@ export function createChainRun(base, { nowFn = () => Date.now() } = {}) {
     /** a DAA score inside the verified range: a chain block there must be in the run */
     covers: daa => BigInt(daa) >= firstDaa && BigInt(daa) <= last.daa,
     get last() { return last; }, get kept() { return kept; }, get size() { return hashes.size; },
+    /** every verified chain block still listed: hash -> DAA score (read only) */
+    get hashes() { return hashes; }, get firstDaa() { return firstDaa; },
   };
 }
 
@@ -301,14 +310,20 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     if (lvl === mu) { counted++; work += levelWork(mu, next.target, L); }
     cur = next; connected = connected || namesAnchor(cur);
   }
-  // the selected chain down to the anchor
+  // the selected chain down to the anchor. A SHORT gap (under about two minutes: a reload soon after the last visit, a re-check soon after a pass) has
+  // no level sparse enough to count, so the walk is at the tip still: it then follows selected parents all the way to the anchor and counts the
+  // chain work it meets instead (until 1 Dec 2026 it counted nothing there, and refused an honest node for "0.00%" of the work)
+  const fromTip = cur === tip && counted === 0 && gapMs <= SHORT_GAP_MS;
+  if (fromTip) connected = false;
+  let chainWork = 0n;
   const above = [];
   while (!connected) {
     if (++steps > 20000) return fail('the walk to the anchor did not end');
+    chainWork += workOfTarget(cur.target);
     const sp = cur.verbose && lc(cur.verbose.sp);
     if (!sp || !cur.parents[0].includes(sp)) return fail('the node gave no selected parent for ' + cur.hash.slice(0, 12));
     const p = await get(sp);
-    if (p.hash === anchor.hash || namesAnchor(p)) { connected = true; break; }
+    if (p.hash === anchor.hash || (fromTip ? (p.parents[0] || []).includes(anchor.hash) : namesAnchor(p))) { connected = true; if (p.hash !== anchor.hash) chainWork += workOfTarget(p.target); break; }
     if (p.bw <= anchor.bw) break;
     above.push(cur); cur = p;
   }
@@ -324,6 +339,12 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     if (!connected) return fail('the chain does not descend from the anchor (no path of parents reaches it)');
   }
   const res = { work, need, mu, counted, headers: fetched, connected: true, tip };
+  if (fromTip) {
+    // the short gap: every chain block in it was met; their work against what the anchor-era network puts on the selected chain (as the tip stretch)
+    const needC = stretchNeed(anchor.target, gapMs, network, slack);
+    if (chainWork < needC) return { ...res, ok: false, work: chainWork, need: needC, why: 'the chain since the anchor carries ' + ratio(chainWork, needC * slack) + ' of the chain work the network puts on the selected chain in that time (needs 1/' + slack + ')' };
+    return { ...res, ok: true, work: chainWork, need: needC };
+  }
   if (counted < MIN_COUNT && gapMs > 10 * 60000 && mu > 0) {
     // too few blocks counted to judge (bad luck, or a chain with little work): ask for a lower level (the walk caches what it met)
     if (count < 1000 && work < need) return proveWork({ kaspa, source: { block: async h => { const c = cache.get(lc(h)); return c ? { header: c.raw, verbose: c.verbose } : source.block(h); } }, anchor, tipHash, nowMs, network, slack, count: count * 2 })
@@ -431,30 +452,75 @@ export function saveAnchor(storage, network, a) {
 
 /**
  * The light client. `anchors`: candidate anchors, trusted ([{ hash, header, from }]: the page's saved one, the build's reference header); the newest
- * that verifies is used. status(): { state, why?, anchorFrom, proof, stretch, tip, target, ... } where state is
+ * that verifies is used. status(): { state, why?, anchorFrom, proof, stretch, tip, target, passes, placed, retries, nextCheckMs, ... } where state is
  *   'starting';
- *   'verified'    the chain from an anchor to the node's tip checked out, and is being followed;
- *   'refused'     the node's chain BROKE a rule (proof of work, Kaspa's difficulty rule, links, too little work since the anchor): the node lies;
- *   'unavailable' it could not be checked (the node did not answer, no longer keeps the anchor's blocks, or its tip stands still): nothing is known.
- * onChain(hash, daa?): 'yes' (on the verified chain), 'no' (its DAA score is inside the verified range and it is not on it), 'unknown'.
+ *   'verified'    the chain from an anchor to the node's tip checked out, and is being followed or re-checked;
+ *   'refused'     the node's chain BROKE a rule (proof of work, Kaspa's difficulty rule, links, too little work since the anchor): the node lies. Final:
+ *                 nothing is tried again (a reload picks other nodes);
+ *   'unavailable' it could not be checked (the node did not answer, no longer keeps the anchor's blocks, or its tip stands still): nothing is known
+ *                 meanwhile. It is tried again after RETRY_MS, doubling up to `reverifyMs` (30 s, 1, 2, 4, 8, then every 10 min), from the last block it
+ *                 verified, and is 'verified' again once a check passes.
+ * onChain(hash, daa?): 'yes' (a verified chain block), 'no' (its DAA score is inside a densely verified range and it is not on it), 'unknown'.
+ *
+ * WHAT IS PLACED. Every chain block of every dense stretch this page verified (each pass's last minute, and every followed block), as long as the
+ * next pass's work proof starts from inside it: the stretch up to that pass's anchor stays placed for HISTORY_MS (its blocks newer than the anchor
+ * are let go: they were the newest when verified, and the newest may still have been reorganised). Between two passes (about 9 of every 10 minutes
+ * in the default mode) only the work proof's sparse headers are seen, so a block there is 'unknown' and judged by the verified target alone.
  */
 // `follow`: follow every chain block live (about 60-110 MB an hour on testnet-10: opt-in). Without it the client re-verifies every `reverifyMs` from the
 // newest block it verified (a work proof over the minutes since, plus the last 60 s of chain: about 2 MB, so about 12 MB an hour at 10 minutes).
 export const REVERIFY_MS = 600000;
-export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, onRefuse = () => {}, log = () => {} }) {
+export const RETRY_MS = 30000;               // the first retry after a check that could not be made; it doubles up to reverifyMs
+export const RECHECK_DEPTH_MS = 20000;       // a re-check's work proof starts from the last pass's chain block this far below its tip (then 60 s below)
+export const HISTORY_MS = 24 * 3600 * 1000;  // earlier passes' verified chain blocks are kept (placed) this long
+export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, retryMs = RETRY_MS,
+  timers = { set: (f, ms) => setTimeout(f, ms), clear: t => clearTimeout(t) }, onRefuse = () => {}, log = () => {} }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
-  const st = { state: 'starting', why: null, anchorFrom: null, proof: null, stretch: null, tip: null, target: null, followed: 0, headers: 0, ms: 0 };
-  let run = null, timer = null, busy = false, latest = null;          // latest: the newest verified anchor { hash, header, from } (re-verifying starts there)
-  const stopAs = (state, why) => { st.state = state; st.why = why; run = null; clearInterval(timer); timer = null; if (state === 'refused') { log('light client: REFUSED the node\'s chain: ' + why); onRefuse(why); } };
+  const st = { state: 'starting', why: null, anchorFrom: null, proof: null, stretch: null, tip: null, target: null, followed: 0, headers: 0, ms: 0, passes: 0, placed: 0, retries: 0, nextCheckMs: null };
+  let run = null, held = null, timer = null, busy = false, latest = null, stopped = false, failures = 0;   // latest: the newest verified anchor { hash, header, from }
+  // earlier passes, still placed: { hashes (hash -> DAA score), lo, hi (the DAA range every chain block of which is in hashes), ts (of hi) }
+  const passes = [];
+  const stopAs = (state, why) => {
+    st.state = state; st.why = why;
+    if (run) held = run;                                               // the last verified pass: a re-check starts from it, and keeps it placed
+    run = null;
+    if (state === 'refused') {
+      held = null; passes.length = 0; timers.clear(timer); timer = null; st.nextCheckMs = null;
+      log('light client: REFUSED the node\'s chain: ' + why); onRefuse(why);
+    }
+  };
   const errText = e => String((e && e.message) || e);
+  /** Keeps pass `r` placed up to `upTo` (the anchor the next pass's work proof started from: it links the two), and forgets passes past HISTORY_MS. */
+  function keepPass(r, upTo) {
+    const lo = r.firstDaa, hi = upTo.daa;
+    if (hi >= lo) {
+      const hashes = new Map();
+      for (const [h, daa] of r.hashes) if (daa <= hi) hashes.set(h, daa);
+      passes.push({ hashes, lo, hi, ts: upTo.ts });
+    }
+    let total = passes.reduce((s, p) => s + p.hashes.size, 0);
+    while (passes.length && (passes[0].ts < nowFn() - HISTORY_MS || total > MAX_HASHES)) total -= passes.shift().hashes.size;
+  }
   async function start() {
     const t0 = Date.now();
     const refused = [], unavailable = [];
+    const prev = run || held;                                          // the last pass this page verified (a re-check starts from it)
     let list;
-    try { list = [...anchors].filter(Boolean).map(a => ({ ...a, n: norm(a.header, a.hash) })).sort((a, b) => b.n.ts - a.n.ts); }
-    catch (e) { return stopAs('unavailable', 'an anchor could not be read: ' + errText(e)); }
+    try {
+      if (latest) {
+        // a RE-CHECK: the node's chain must descend from what this page verified. From the last pass's chain block RECHECK_DEPTH_MS below its tip (so
+        // that pass stays placed up to there), then from the saved anchor a minute below it. The build's header is not tried again: a chain that does
+        // not descend from blocks this page verified is not taken because it descends from an older one.
+        list = [];
+        const e = prev && [...prev.kept].reverse().find(x => x.ts <= prev.last.ts - RECHECK_DEPTH_MS);
+        if (e && e.raw && e.hash !== latest.hash) list.push({ hash: e.hash, header: e.raw, from: latest.from });
+        list.push(latest);
+        list = list.map(a => ({ ...a, n: norm(a.header, a.hash) }));
+      } else list = [...anchors].filter(Boolean).map(a => ({ ...a, n: norm(a.header, a.hash) })).sort((a, b) => b.n.ts - a.n.ts);
+    } catch (e) { return stopAs('unavailable', 'an anchor could not be read: ' + errText(e)); }
     if (!list.length) return stopAs('unavailable', 'no anchor to start from');
-    for (const a of (latest ? [{ ...latest, n: norm(latest.header, latest.hash) }, ...list] : list)) {
+    let got = null, from = null;
+    for (const a of list) {
       const pw = checkPow(kaspa, a.n, L);
       if (!pw.ok) { unavailable.push(a.from + ': ' + pw.why); continue; }   // a broken anchor is ours to fix, not the node's lie
       a.n.level = pw.level;
@@ -467,20 +533,23 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
         const ts = Date.now();
         const s = await verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n });
         st.headers += s.headers; st.stretchMs = Date.now() - ts;
-        run = s.run;
+        got = s.run; from = a;
         st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK) };
         st.stretch = { blocks: s.blocks, headers: s.headers };
         st.anchorTarget = a.n.target;
         break;
       } catch (e) { (e && e.rule ? refused : unavailable).push(a.from + ': ' + errText(e)); }
     }
-    if (!run) return refused.length ? stopAs('refused', refused.join('; ')) : stopAs('unavailable', unavailable.join('; ') || 'no anchor verified');
+    const say = l => [...new Set(l)].join('; ');                       // the two re-check anchors share a name (and often a reason)
+    if (!got) return refused.length ? stopAs('refused', say(refused)) : stopAs('unavailable', say(unavailable) || 'no anchor verified');
+    if (prev && latest) keepPass(prev, from.n);                       // the work proof linked the last pass to this one: its blocks stay placed
+    run = got; held = null;
     setTip();
     st.state = 'verified'; st.why = null; st.ms = Date.now() - t0;
     save();
     log('light client: verified from ' + st.anchorFrom + ' (' + st.headers + ' headers, ' + st.ms + ' ms)');
   }
-  const setTip = () => { const l = run.last; st.tip = { hash: l.hash, daa: l.daa, ts: l.ts }; st.target = l.target; };
+  const setTip = () => { const l = run.last; st.tip = { hash: l.hash, daa: l.daa, ts: l.ts }; st.target = l.target; st.passes = passes.length; st.placed = run.size + passes.reduce((s, p) => s + p.hashes.size, 0); };
   // the anchor for next time: a block a minute below the tip (a reorganisation that deep does not happen on an honest chain)
   function save() {
     if (!run) return;
@@ -522,7 +591,30 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
   function onChain(hash, daa = null) {
     if (!run) return 'unknown';
     if (run.has(hash)) return 'yes';
-    return daa !== null && run.covers(daa) ? 'no' : 'unknown';
+    const h = lc(hash);
+    if (passes.some(p => p.hashes.has(h))) return 'yes';
+    if (daa === null) return 'unknown';
+    const d = BigInt(daa);
+    return run.covers(d) || passes.some(p => d >= p.lo && d <= p.hi) ? 'no' : 'unknown';
+  }
+  /** The next step: follow (live, verified), re-check (default, verified), or try again with back-off (unavailable, or never verified). */
+  function schedule() {
+    timers.clear(timer); timer = null;
+    if (stopped || st.state === 'refused') { st.nextCheckMs = null; return; }
+    let ms;
+    if (st.state === 'verified') { failures = 0; ms = following ? every : reverifyMs; }
+    else { ms = Math.min(reverifyMs, retryMs * 2 ** failures); failures++; }
+    st.retries = failures; st.nextCheckMs = ms;
+    timer = timers.set(tick, ms);
+  }
+  async function tick() {
+    timer = null;
+    if (stopped || st.state === 'refused') return;
+    if (!busy) {
+      if (st.state === 'verified' && following) await follow();
+      else { busy = true; try { await start(); } finally { busy = false; } }
+    }
+    schedule();
   }
   return {
     status: () => ({ ...st }), start, follow, onChain,
@@ -531,7 +623,9 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     get target() { return st.state === 'verified' ? st.target : null; },
     get run() { return run; },
     get following() { return following; },
-    begin() { return start().then(() => { if (st.state === 'verified' && !timer) timer = following ? setInterval(follow, every) : setInterval(() => { if (st.state === 'verified' && !busy) { busy = true; start().finally(() => { busy = false; }); } }, reverifyMs); }); },
-    stop() { clearInterval(timer); timer = null; },
+    /** earlier passes still placed: [{ lo, hi, size }] */
+    get passes() { return passes.map(p => ({ lo: p.lo, hi: p.hi, size: p.hashes.size })); },
+    begin() { stopped = false; busy = true; return start().finally(() => { busy = false; schedule(); }); },
+    stop() { stopped = true; timers.clear(timer); timer = null; },
   };
 }

@@ -198,8 +198,12 @@ window.addEventListener('message', async e => {
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
         S.lane = s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
+        // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
+        // build's floor, or the floor alone while none counts
+        const by = { 'two-node reference': 'the two nodes\' verified tips (never easier than the build\'s floor)', 'one-node reference': 'the node\'s verified tip (never easier than the build\'s floor)', floor: 'the build\'s floor', none: 'nothing yet' };
+        const judged = by[s.laneCheck && s.laneCheck.difficulty] || 'the nodes\' verified tips, never easier than the build\'s floor';
         if (!s.lie && ch) S.lane += ch.state === 'verified' ? ', <span class="ok">chain verified</span> (light client, from ' + esc(ch.anchorFrom) + ')'
-          : ', <span class="dim">chain not verified (' + esc(ch.why || ch.state) + '): difficulty judged by the build\'s floor</span>';
+          : ', <span class="dim">chain not verified (' + esc(ch.why || ch.state) + (ch.state === 'unavailable' && ch.retryInS ? '; checking again within ' + ch.retryInS + ' s' : '') + '): difficulty judged by ' + judged + '</span>';
         const mb = s.mined;                                            // blocks that mined orders from outside the lane, checked as published (lanefeed.js)
         if (!s.lie && mb && (mb.confirmed || mb.old || mb.unchecked)) S.lane += ', mining blocks: ' + mb.confirmed + ' published' + (mb.old ? ', ' + mb.old + ' too old to check' : '') + (mb.unchecked ? ', <span class="dim">' + mb.unchecked + ' not checked (no second node)</span>' : '');
         bar();

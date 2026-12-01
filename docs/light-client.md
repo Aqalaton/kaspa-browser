@@ -1,6 +1,7 @@
 # A header light client for the Kaspa Browser
 
-Branch `light-client`. This branch is for review only and is not wired to the live site.
+In `main` since 1 Dec 2026 (merged from branch `light-client`), wired into the lane check (`host.js`, `loader.js`). Not yet deployed: the live site
+runs an earlier build.
 
 Until now the browser trusted a node's chain like this: it sampled a header now and then, checked its hash and proof of work, and refused it only if its target was more than 4 times easier than a reference. That reference was never easier than the build's shipped header, made 16 to 32 times more generous for age. So a node that lied had to mine one header at 1/64 of the difficulty. On testnet-10 that is about 43,000 kHeavyHash evaluations, a fraction of a second on one CPU.
 
@@ -24,7 +25,7 @@ Until now the browser trusted a node's chain like this: it sampled a header now 
 
 The exact DAA needs the window: every chain block's merge set over 44 minutes, plus the off-chain samples' headers. That is about 13.7k chain headers, roughly **55 MB**. Two consequences of the rule can still be checked from chain blocks alone:
 
-- **Exact rule.** Suppose the DAA range (selected parent's score, own score] of a chain block holds no multiple of 40. Then it adds no sample, so its window *is* its selected parent's window, and **its bits must equal its selected parent's bits**. On the recording, 1278 of 1344 steps were like this, and every one kept its bits exactly.
+- **Exact rule.** Suppose the DAA range (selected parent's score, own score] of a chain block holds no multiple of 40. Then it adds no sample, so its window *is* its selected parent's window, and **its bits must equal its selected parent's bits**. On the recording, 1949 of 2047 steps were like this, and every one kept its bits exactly.
 - **Bound.** When j samples enter, the average moves by at most j/660 of the targets' spread. The duration grows only as far as the newest timestamp, and consensus keeps that within 132 s of real time. So from a base block B: `target(C) ≤ target(B) × (1 + 0.2·j/660) × (1 + (newest chain ts + 132 s − (ts(B) − 10 s)) / 1320 s)`. Difficulty cannot fall faster than claimed time passes, and claimed time cannot outrun the page's clock.
   - Assumption: B's own window lasted at least half the expected 2640 s, which is true of an honest window.
   - On the real chain, sample steps moved the target by at most 0.17%.
@@ -36,20 +37,38 @@ Everything runs from an **anchor**: the chain block this page verified on its la
 1. **Work proof (sparse), anchor → tip** (`proveWork`). Every header names its nearest ancestors at every PoW level. The walk follows level-μ parents from the tip back toward the anchor. μ is chosen so that 40-80 level-μ blocks are expected in the gap. Every header met is checked for hash, PoW, and level ≥ the level it was named at.
    - The walk keeps 4 of a level's blocks above the anchor, then drops a level. Near the anchor it follows selected parents, and if the anchor later left the chain it does a small search of direct parents. It must reach the anchor by hash.
    - Each counted block stands for `2^256 / min(target+1, 2^(L−μ))` hashes. The total must be ≥ ¼ of what the network at the anchor's difficulty makes in the time since the anchor, by the page's clock (`WORK_SLACK = 4`). This is the light-client form of the pruning proof's per-level comparison. On real data the counts came to 90-112% of expected, over 1-7.5 h gaps.
+   - A gap under about 2 minutes (a reload soon after the last visit) has no level sparse enough to count. For gaps up to 5 min (`SHORT_GAP_MS`) whose walk counted nothing, it follows selected parents from the tip all the way to the anchor and counts their chain work instead. That chain work must be ≥ ¼ of what the anchor-era network puts on the selected chain in the gap, the same rule as the tip stretch. Before 1 Dec 2026 nothing was counted there, so an honest node was refused for "0.00%".
 2. **Tip stretch (dense)** (`verifyStretch`, `createChainRun`).
    - It fetches the last 60 s of the selected chain (about 330 blocks). It uses one `getVirtualChainFromBlock` from a level parent of the tip, then fetches the blocks in parallel.
    - Every chain step must satisfy `stepProblem`: it names the previous block as a parent and as its selected parent; the DAA, blue score and blue work steps are consistent with its merge set; the exact bits rule holds; and the timestamp is ≤ clock + 132 s. The difficulty bound and the estimated PMT are then checked.
    - The stretch must also carry ≥ 1/8 of the anchor-era network's work rate: 50% chain share ÷ 4. The tip must be under 180 s old.
-3. **Following.** By default the client does **not** follow every block. Every 10 minutes it re-verifies from the newest block it verified: a work proof over those minutes plus the last 60 s of chain, about 2 MB, so **about 12 MB an hour**. Live following is opt-in (browser storage `kb.lc.follow = 1`, `follow: true`) because it costs 60-110 MB an hour. Without it, a block newer than the last verification is "unknown" to the client, so it is judged against the verified target × 4. When on (`follow`, every 10 s): New chain blocks are checked the same way. A reorganisation is followed back to the fork point if that point is among the kept blocks. The rolling 60 s must keep its work, and the saved anchor moves forward (a block a minute deep).
+3. **Following.** By default the client does **not** follow every block. Every 10 minutes it **re-checks** (a "pass"): a work proof from the last pass to the node's tip, plus the last 60 s of chain, about 2 MB, so **about 12 MB an hour**. Live following is opt-in (browser storage `kb.lc.follow = 1`, `follow: true`) because it costs 60-110 MB an hour. When on (`follow`, every 10 s): new chain blocks are checked the same way. A reorganisation is followed back to the fork point if that point is among the kept blocks. The rolling 60 s must keep its work, and the saved anchor moves forward (a block a minute deep). Section 2a says exactly what each mode checks.
+   - A re-check starts only from what this page verified: the last pass's chain block 20 s below its tip (`RECHECK_DEPTH_MS`), else the saved anchor 60 s below it. The build's header is not tried again, so a chain that does not descend from the last pass is refused, not taken because it descends from something older.
+   - Before 1 Dec 2026 a re-check that failed changed nothing: the client stayed `verified` on its old chain, even when the re-check found a broken rule. In live following, an `unavailable` client stayed so until a reload.
 4. **States.**
    - `verified`.
-   - `refused`: a rule was broken. The node lies, so the lane halts with the reason.
-   - `unavailable`: the node did not answer, does not keep the anchor's blocks any more, or its tip stands still. The page falls back to the old floor, and the status bar says so.
+   - `refused`: a rule was broken, at the first check or at any later one. The node lies, so the lane halts with the reason. This is final: nothing is tried again; a reload picks other nodes.
+   - `unavailable`: the node did not answer, does not keep the anchor's blocks any more, or its tip stands still. The lane falls back to the two-node reference (below), and the status bar says so. The client tries again after 30 s, then 1, 2, 4 and 8 min, then every 10 min (`RETRY_MS`, doubling up to the re-check interval), from the last block it verified. It is `verified` again as soon as a try passes.
 5. **Lane check** (`lanefeed.js createLaneCheck`, `host.js hostLane`, `loader.js`).
    - A lane proof at a block the light client places **off** the verified chain (inside its DAA range, not on it) is a lie.
    - A block it cannot place is judged against the **verified** target × 4 instead of the build's floor (×16 to ×32, then ×4).
    - Mining blocks (`targetOk`) also use the verified target.
-   - `stats.difficulty` is `light client` or `floor`. The status bar shows "chain verified (light client, from …)", or "chain not verified (why): difficulty judged by the build's floor".
+   - Without a verified light client, difficulty is judged as before the light client: by the two-node reference (`reference.js`). That is the easier of the two nodes' verified tips that the other node also knows, never easier than the build's floor. With no second node it is the node's own tip, never easier than the floor. The floor alone judges only while no tip counts yet, or when the floor is the stricter.
+   - `stats.difficulty` says which judges: `light client`, `two-node reference`, `one-node reference`, `floor` (or `none` before anything can judge). The status bar shows "chain verified (light client, from …)", or "chain not verified (why; checking again within N s): difficulty judged by the two nodes' verified tips (never easier than the build's floor)", or "… by the build's floor". Until 1 Dec 2026 it said "floor" whatever judged.
+
+### 2a. What default mode checks, and what live following adds
+
+| | Default: a pass every 10 min | Live following (opt-in) |
+|---|---|---|
+| Between the anchor (or the last pass) and the tip | The work proof: about 60-150 sparse headers (hash, PoW, level, links by level), ≥ ¼ of the network's hashes over the gap. Under 5 min: every selected-chain block, its chain work ≥ ¼ of the chain's share | Every chain block, step by step, as it arrives |
+| The last 60 s of each pass | Every chain block: links, scores, the exact bits rule and the bound, timestamps, the past median time. The minute carries ≥ ⅛ of the network's rate | The same, over every rolling minute |
+| Chain blocks **placed** (`onChain` says `yes`, and `no` for any other block in range) | Each pass's minute, up to the anchor the next pass started from (its oldest ~40 s once the next pass links it), kept 24 h (`HISTORY_MS`, at most 500k hashes); and the current pass's whole minute. About 40 s of every 10 min, about 7% | Every chain block since the client started, up to 500k (about a day) |
+| Not placed (`unknown`) | The ~9 min between two passes, and every block newer than the last pass. That includes the chain tip a lane check proves at. Linking every block between passes would mean fetching every chain block, which is live following | Only blocks newer than the last 10 s step (a lane check follows first) |
+| An `unknown` block is judged by | The verified target × 4 | The same |
+
+So **"12.5% of the network's hash rate in real time" holds only under live following**, where every rolling minute is checked. In default mode the same ⅛ is required only of the last minute before each pass. Showing a fork *at a pass* needs ≥ ¼ of the network's hashes over the gap as well, about 10 min. But a lane proof at a block newer than the last pass, or between passes, is never placed. One forged header there, mined at ≥ ¼ of the verified difficulty, is all the light client asks: about 0.7M hashes on testnet-10, against 43k before the light client. (The second node's checks in `lanefeed.js` still apply to it.)
+
+A block placed in an earlier pass stays placed because the next pass's work proof starts inside that pass, 20 s below its tip, and blocks 20 s deep do not reorganise on an honest chain. If that anchor is not on the node's chain, the pass falls back to the 60 s anchor.
 
 ## 3. What an attacker must now do
 
@@ -57,7 +76,7 @@ Testnet-10 numbers: target ≈ 2^235, so about 2.76M hashes per block and about 
 
 | Attack | Before | Now |
 |---|---|---|
-| A fake lane block on a private branch | One header (plus its parent) at 1/64 of the difficulty: about 43k hashes | Every forged chain block obeys the exact bits rule or the bound. That means at least about 1/1.15 of the real difficulty, so about 2.4M or more hashes **per block**, roughly 55× more. The rolling 60 s needs ≥ 1/8 of the network rate, so a sustained fork needs **≥ 12.5% of the network's hash rate in real time**. |
+| A fake lane block on a private branch | One header (plus its parent) at 1/64 of the difficulty: about 43k hashes | **Live following:** every forged chain block obeys the exact bits rule or the bound. That means at least about 1/1.15 of the real difficulty, so about 2.4M or more hashes **per block**, roughly 55× more. The rolling 60 s needs ≥ 1/8 of the network rate, so a sustained fork needs **≥ 12.5% of the network's hash rate in real time**. **Default mode:** a block the client has not placed (newer than the last pass, or between passes) needs one header at ≥ ¼ of the verified difficulty, about 0.7M hashes (16× more than before). A fork shown at a pass needs ≥ ¼ of the network's hashes since the last pass (section 2a). |
 | Long-range branch from the anchor (or any point near it), stamped up to now | The same few cheap headers | **≥ ¼ of all the network's hashes over the whole gap.** For a 1 h gap that is 2.5·10^10 hashes, or 9000 full blocks. A 1/4096-difficulty branch scored 0.00% (test). |
 | Restamp real headers (time-warp) | Not checked | The timestamp is in the PoW input, so restamping means re-mining. Timestamps more than 132 s ahead are refused. Easing is bounded by elapsed time. |
 | Show a branch off the chain, or skip blocks | Sampled at random | Every link is checked, and an off-chain block inside the verified range is refused. |
@@ -70,7 +89,7 @@ Still assumed or trusted:
 - The node's merge-set colouring. This is used only as bounds on blue score and blue work.
 - Off-chain samples' bits. Their effect is bounded by the 0.2 spread over j/660.
 
-A node can also make the client `unavailable` (fail to answer), which returns the page to the floor. Only *refusal* is fatal. Pinning nodes or a second node narrows this.
+A node can also make the client `unavailable` (fail to answer), which returns the page to the two-node reference, bounded by the floor, until a retry passes. Only *refusal* is fatal. Pinning nodes or a second node narrows this.
 
 ## 4. Bandwidth and latency
 
@@ -88,7 +107,7 @@ The work proof's cost grows with the logarithm of the gap, not the gap itself.
 
 A **month** of dense headers (about 50 GB) is infeasible, and so is a day. The work proof covers any gap the node still holds headers for. On testnet-10 that is about **30-32 h**, the pruning depth (`PRUNING_DURATION = 108000` s, `constants.rs:73`). Below the pruning point `getBlock` answers "some data is missing".
 
-An anchor older than that is out of reach. The page then reports the client `unavailable` and uses the floor. This is why the page saves a fresh anchor on every visit: a person who visits at least once every 30 h always gets the light client.
+An anchor older than that is out of reach. The page then reports the client `unavailable` and uses the two-node reference, bounded by the floor. This is why the page saves a fresh anchor on every visit: a person who visits at least once every 30 h always gets the light client.
 
 **Gaps beyond the pruning point need one of these:**
 
@@ -111,13 +130,19 @@ An anchor older than that is out of reach. The page then reports the client `una
   - the real chain judged 10 h later (11% of the needed work);
   - a chain not descending from the anchor;
   - a silent node (`unavailable`, not `refused`);
-  - in the lane check: on-chain counts, off-chain is a lie, an unplaced block is judged against the verified difficulty, and an unavailable client falls back to the floor.
+  - in the lane check: on-chain counts, off-chain is a lie, an unplaced block is judged against the verified difficulty, and an unavailable client falls back to the nodes' tips, labelled `one-node reference`, `two-node reference` or `floor` by what bounds them.
+- **Short gap.** A work proof over a 65 s gap counts the selected chain's work and passes (it was refused before).
+- **Re-checks** (fake timers, a node that stops answering, then answers again):
+  - a re-check the node does not answer makes the client `unavailable`, retried after 30 s, 1, 2, 4, 8 and then every 10 min;
+  - once the node answers, the client is `verified` again from the last block it verified;
+  - the first pass stays placed: its chain blocks say `yes`, a real off-chain block inside it says `no`, and a block between the passes says `unknown`;
+  - a re-check that meets a tip failing its proof of work is `refused` for good, with no retry.
 
 ## 6. What remains for a full light client
 
 - **Exact DAA.** Build the sampled window from followed chain blocks' merge sets plus the off-chain samples' headers, ordered by blue work. Then check `bits` equality on every chain block, not only the steps with no sample. The same window with 100/27 sampling gives the exact past median time.
 - **GHOSTDAG colouring.** Needed to make blue score and blue work exact rather than bounded. That requires the full DAG of headers (about 41 KB/s); it can be done but is heavy.
 - **Anchors beyond the pruning point.** Section 4, options 1-2.
-- **Reaching the light client through a second, independent node**, so that a node making it `unavailable` cannot force the floor. Also an option to refuse lanes when unavailable.
+- **Reaching the light client through a second, independent node**, so that a node making it `unavailable` cannot force the fallback (the two-node reference, bounded by the floor). Also an option to refuse lanes when unavailable.
 - **Following without fetching every chain block** (about 60-100 MB/h today). Lane checks could verify only the path from the verified tip to the block they need.
 - **Mainnet:** `max_block_level` is 225, and `CHAIN_SHARE` should be measured there.

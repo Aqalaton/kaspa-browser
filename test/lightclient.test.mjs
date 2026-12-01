@@ -137,6 +137,11 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   ok(p.ok && p.counted >= LC.MIN_COUNT, 'work proof on the real chain: ' + p.counted + ' level-' + p.mu + ' blocks in ' + p.headers + ' headers, ' + (Number(p.work * 1000n / (p.need * LC.WORK_SLACK)) / 10) + '% of the work the network made since the anchor');
   const late = await LC.proveWork({ kaspa: k, source: fixtureSource(d), anchor, tipHash: d.sinks[0], nowMs: d.startedAt + 10 * 3600e3, mu: p.mu });
   ok(!late.ok && /of the work the network made/.test(late.why), '...the same chain shown 10 h later (a node holding back the chain) is refused: ' + late.why);
+  // a SHORT gap (a reload a minute after the last visit saved its anchor): no level is sparse enough to count, so the selected chain's own work is
+  // counted, block by block (until 1 Dec 2026 nothing was counted there and an honest node was refused for "0.00%")
+  const tS = chain[chain.length - 1], aS = chain.findLast(c => c.ts <= tS.ts - 60000);
+  const short = await LC.proveWork({ kaspa: k, source: fixtureSource(d), anchor: LC.norm(aS.raw, aS.hash), tipHash: tS.hash, nowMs: tS.ts + 5000 });
+  ok(short.ok && short.counted === 0, 'a work proof over a 65 s gap counts the selected chain\'s work (' + short.headers + ' headers): ' + (short.why || 'ok, ' + (Number(short.work * 1000n / (short.need * LC.WORK_SLACK)) / 10) + '% of what the network puts on the chain'));
   // (b) a long-range branch from the anchor itself: 40 headers at 1/4096 of its difficulty, stamped up to now, naming only real high-level parents
   //     the attacker can name (the anchor's own); it costs nothing like the hour of the network's work it stands for
   const blocks = new Map(d.blocks);
@@ -167,7 +172,7 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   const empty = { async sink() { return d.sinks[0]; }, async block(h) { throw new Error('cannot find header ' + h.slice(0, 8)); }, async chainFrom() { throw new Error('no'); } };
   const un = LC.createLightClient({ kaspa: k, source: empty, anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => d.startedAt });
   await un.start();
-  ok(un.state === 'unavailable', 'a node that does not answer leaves the light client "unavailable" (the lane falls back to the floor, and says so)');
+  ok(un.state === 'unavailable', 'a node that does not answer leaves the light client "unavailable" (the lane falls back to the two-node reference, bounded by the floor, and says so)');
 }
 
 // ---- the lane check with a light client: a proof at a block off the verified chain is a lie; the difficulty is the verified one
@@ -184,8 +189,69 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   ok(/not on the chain the light client verified/.test(offIt.why), '...a proof at a block the light client knows is off the chain is a lie: "' + offIt.why.slice(0, 90) + '"');
   const strict = await run({ ready: true, target: tip.target / 8n, onChain: () => 'unknown', follow: async () => {} });
   ok(/far easier/.test(strict.why), '...a block it cannot place is judged against the VERIFIED difficulty (x' + 4 + '), not the build\'s generous floor');
-  const none = await run({ ready: false, state: 'unavailable', target: null, onChain: () => 'unknown' });
-  ok(!/light client/.test(none.why) && none.stats.difficulty === 'floor', '...an unavailable light client leaves the old floor to judge, and the status says "floor"');
+  // an unavailable light client: the nodes' tips that count judge, never easier than the floor, and the label says which (until 1 Dec 2026 it said
+  // "floor" whatever judged)
+  const down = { ready: false, state: 'unavailable', target: null, onChain: () => 'unknown' };
+  const label = async (floor, witness = null, checks = 1) => {
+    const c = createLaneCheck({ kaspa: k, rpc: node, laneKey, current: () => null, lightClient: down, floor, witness, onLie: () => {}, verifyProof: () => ({ active: false }) });
+    for (let i = 0; i < checks; i++) await c.check();
+    return c.stats.difficulty;
+  };
+  const lone = await label(tip.target * 64n);
+  ok(lone === 'one-node reference', '...an unavailable light client leaves the node\'s verified tip (bounded by the floor) to judge, and the status says so: "' + lone + '"');
+  const two = await label(tip.target * 64n, node, 2);
+  ok(two === 'two-node reference', '...with a second node that knows the tip: "' + two + '"');
+  const fl = await label(tip.target / 2n);
+  ok(fl === 'floor', '...and "floor" only when the floor is what bounds it: "' + fl + '"');
+}
+
+// ---- re-checks (the default mode): a node that fails is tried again with back-off, and the client is verified again from the last block it verified;
+//      the earlier pass's chain blocks stay placed; a rule broken at a re-check is final. (Until 1 Dec 2026 a failed re-check was never retried, and a
+//      refused one left the client "verified" on its old chain.)
+{
+  const newest = client.status().tip.hash;                            // the followed tip, minutes after the recording's first sink
+  // the first pass ends about 40 s after a real block off the chain (so that block lies in the part of the pass the re-check keeps), and starts from a
+  // chain block 80 s before its tip (a trusted anchor, as a saved one is); the re-check then goes to the newest tip, minutes later
+  const offX = [...d.blocks.values()].filter(b => b.verbose && !b.verbose.chain).map(b => BigInt(b.header.daaScore)).sort((a, b) => (a < b ? -1 : 1)).find(x => x > chain[0].daa + 1200n);
+  const tip1 = chain.find(c => c.daa >= offX + 400n), anchor1 = chain.findLast(c => c.daa <= tip1.daa - 800n);
+  const base = fixtureSource(d), extra = new Map();
+  let down = false, sinkNow = tip1.hash;
+  const no = () => { throw new Error('the node did not answer'); };
+  const flaky = {
+    async block(h) { if (down) no(); return extra.has(h) ? { header: { ...extra.get(h).raw }, verbose: extra.get(h).verbose } : base.block(h); },
+    async chainFrom(h) { if (down) no(); return base.chainFrom(h); },
+    async sink() { if (down) no(); return sinkNow; },
+  };
+  let pending = null; const delays = [];
+  const timers = { set: (f, ms) => { pending = f; delays.push(ms); return 1; }, clear: () => { pending = null; } };
+  const fire = async () => { const f = pending; pending = null; if (f) await f(); };
+  const rc = LC.createLightClient({ kaspa: k, source: flaky, anchors: [{ from: 'a saved anchor', hash: anchor1.hash, header: anchor1.raw }], nowFn: () => Math.max(d.startedAt, base.served.maxTs + 1000), timers });
+  await rc.begin();
+  ok(rc.ready && delays[0] === LC.REVERIFY_MS, 're-checks: verified, and the next re-check is in 10 minutes');
+  const pass1 = rc.run;
+  down = true; sinkNow = newest;
+  await fire();
+  ok(rc.state === 'unavailable' && delays.at(-1) === LC.RETRY_MS, '...a re-check the node does not answer leaves it "unavailable", tried again in 30 s: ' + rc.status().why);
+  for (let i = 0; i < 6; i++) await fire();
+  ok(rc.state === 'unavailable' && delays.slice(-7).join() === '30000,60000,120000,240000,480000,600000,600000', '...then 1, 2, 4, 8 and every 10 minutes while it does not (' + delays.slice(-7).map(x => x / 1000 + ' s').join(', ') + ')');
+  down = false;
+  await fire();
+  ok(rc.ready && rc.status().anchorFrom === 'the last verified chain' && rc.status().tip.hash === newest && delays.at(-1) === LC.REVERIFY_MS, '...and once it answers, the client is "verified" again from the last block it verified, re-checked every 10 minutes');
+  // the first pass stays placed up to the re-check's anchor: its chain blocks say "yes", a block off the chain inside it says "no"
+  const p = rc.passes[0] || { lo: -1n, hi: -1n };
+  const old = [...pass1.hashes].find(([h, daa]) => daa < p.hi && !rc.run.has(h));
+  ok(rc.passes.length === 1 && !!old && rc.onChain(old[0], old[1]) === 'yes', '...the first pass\'s chain blocks stay placed (' + (p.size || 0) + ' blocks): a lane proof there counts');
+  const inside = ([h, b]) => b.verbose && !b.verbose.chain && !pass1.has(h) && BigInt(b.header.daaScore) >= p.lo && BigInt(b.header.daaScore) <= p.hi;
+  const off = [...d.blocks.entries()].find(inside);
+  ok(!!off && rc.onChain(off[0], off[1].header.daaScore) === 'no', '...and a real block off the chain inside the first pass says "no" (a lane proof there is refused)');
+  const gap = [...d.blocks.entries()].find(([h, b]) => b.verbose && !b.verbose.chain && BigInt(b.header.daaScore) > p.hi && BigInt(b.header.daaScore) < rc.run.firstDaa);
+  ok(!!gap && rc.onChain(gap[0], gap[1].header.daaScore) === 'unknown', '...while a block between the two passes (only the work proof covers it) says "unknown"');
+  // a re-check that finds a broken rule (here a tip whose proof of work fails) refuses, and nothing is tried again
+  const t = chain[chain.length - 1], bad = forge(t, { nonce: String(BigInt(t.raw.nonce) + 1n) }, { mine: false });
+  extra.set(bad.hash, bad); sinkNow = bad.hash;
+  await rc.start();
+  ok(rc.state === 'refused' && pending === null, '...a re-check that finds a broken rule REFUSES the node, for good (no retry): ' + String(rc.status().why).slice(0, 90));
+  rc.stop();
 }
 
 client.stop();

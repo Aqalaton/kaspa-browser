@@ -238,8 +238,9 @@ export function tipStepProblem(prev, cur, easiest = null) {
 }
 // `floor` (optional): the easiest target the build's reference header allows (src/chain/reference.js floorTarget), applied always, with or without a second node.
 // `lightClient` (optional, src/chain/lightclient.js): once it has verified the chain from an anchor, a proof counts only at a block ON that chain, a block
-// it shows is NOT on it is a lie, and the chain's difficulty is the one it verified instead of the build's floor. Until then (or when it could not run)
-// the floor judges, as before; stats.difficulty says which.
+// it shows is NOT on it is a lie, and the chain's difficulty is the one it verified instead of the build's floor. Until then (or while it is
+// unavailable) the two-node reference judges, as before (the nodes' tips that count, never easier than the floor; the floor alone while none counts);
+// stats.difficulty says which: 'light client', 'two-node reference', 'one-node reference' (no second node), 'floor' or 'none'.
 export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
@@ -272,7 +273,17 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   const lcReady = () => !!(lightClient && lightClient.ready && lightClient.target !== null);
   const refNow = () => (lcReady() ? lightClient.target : checkReferenceOf(wit() ? { ...tipTargets, floor } : { node: lone, floor }));
   const tooEasy = t => { const ref = refNow(); return ref !== null && t > ref * EASY_FACTOR; };
-  stats.difficulty = 'floor'; stats.onChain = { yes: 0, unknown: 0 };
+  // what judges difficulty now, for stats and the status bar: 'light client'; else the nodes' tips that count ('two-node reference' with a second node,
+  // 'one-node reference' alone), unless the floor bounds them or none counts yet ('floor'); 'none' with neither (nothing is judged yet)
+  const difficultyBy = () => {
+    if (lcReady()) return 'light client';
+    const tips = (wit() ? [tipTargets.node, tipTargets.witness] : [lone]).filter(t => t !== null);
+    if (!tips.length) return floor === null ? 'none' : 'floor';
+    const easiest = tips.reduce((a, b) => (b > a ? b : a));
+    if (floor !== null && floor < easiest) return 'floor';
+    return wit() ? 'two-node reference' : 'one-node reference';
+  };
+  stats.difficulty = difficultyBy(); stats.onChain = { yes: 0, unknown: 0 };
   // does node `n` have block `hash` with a header that checks and has target `target`? (a tip of the other node: it then counts)
   const knowsTip = async (n, t) => { try { const v = verifyHeader(kaspa, (await n.getBlock({ hash: t.hash, includeTransactions: false })).block.header, t.hash); return v.ok && v.target === t.target; } catch { return false; } };
   // The newest verified tip's DAA score and when (by this page's clock) it last grew: signing waits while it has stood still for STALL_MS.
@@ -316,7 +327,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
         if (on === 'no') return { bad: 'it is not on the chain the light client verified from its anchor (a branch the node shows)' };
         stats.onChain[on === 'yes' ? 'yes' : 'unknown']++;
       }
-      stats.difficulty = lcReady() ? 'light client' : 'floor';
+      stats.difficulty = difficultyBy();
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
       try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), blueWork: blueWorkOf(b.header), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
@@ -464,7 +475,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
       if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled) stats.covered = cover;
       return true;
-    } finally { busy = false; stats.rounds++; }
+    } finally { busy = false; stats.rounds++; stats.difficulty = difficultyBy(); }
   }
   /**
    * The lane's history, stretch by stretch: a proof at a stretch's last block commits to every block of that stretch (each tip includes the one before),

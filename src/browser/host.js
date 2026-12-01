@@ -129,7 +129,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   if (lightClient) {
     onStatus({ phase: 'verifying the chain (light client)' });
     for (let t = 0; t < LIGHT_WAIT_MS && lightClient.state === 'starting'; t += 500) await sleep(500);
-    // a chain that BROKE Kaspa\'s rules is a lying node: no lane from it. One that could not be checked leaves the floor to judge (stats.chain says so).
+    // a chain that BROKE Kaspa\'s rules is a lying node: no lane from it. One that could not be checked leaves the two-node reference
+    // (bounded by the floor) to judge, and is tried again with back-off (lightclient.js); stats.chain and stats.laneCheck.difficulty say which judges.
     if (lightClient.state === 'refused') throw new Error('the node\'s chain failed the light client: ' + lightClient.status().why + '. Reload to try other nodes');
   }
   await refreshTarget();
@@ -208,7 +209,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       stats.source = source(); stats.feedDropped = src.stats ? src.stats.lies : 0;  // a feed caught lying on a transaction is dropped (lanefeed.js)
       if (lightClient) {                                               // the light client follows the chain; a rule broken later halts the app too
         const ls = lightClient.status();
-        stats.chain = { state: ls.state, why: ls.why, anchorFrom: ls.anchorFrom, followed: ls.followed };
+        stats.chain = { state: ls.state, why: ls.why, anchorFrom: ls.anchorFrom, followed: ls.followed, retryInS: ls.nextCheckMs && ls.state !== 'verified' ? Math.round(ls.nextCheckMs / 1000) : null };
         if (ls.state === 'refused') halt('the light client refused the node\'s chain: ' + ls.why, 'node');
       }
       onStatus({ ...stats, phase: 'live' });
