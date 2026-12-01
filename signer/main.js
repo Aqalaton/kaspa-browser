@@ -12,6 +12,10 @@ import { readLaneTx, SIGNER_PROTOCOL } from '../src/signer/txcheck.js';
 import { visible, secretInOrder } from '../src/browser/protocol.js';
 import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from '../src/browser/grant.js';
 import { armButtons } from '../src/browser/arm.js';
+import { processRisk, unseenAllowed } from '../src/browser/engine.js';
+// NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (engine.js unseenAllowed, eighteenth review): where this window may share a process with
+// the browser's page and its apps' boxes (WebKit, Chrome and Firefox on Android), no grant is offered or honoured here
+const UNSEEN_OK = unseenAllowed(processRisk(), 'window');
 
 /* global __KB_SIGNER_ALLOW__ */
 const ALLOW = typeof __KB_SIGNER_ALLOW__ !== 'undefined' ? __KB_SIGNER_ALLOW__ : [];
@@ -56,7 +60,7 @@ function ask({ order, fee, lane }, app, note) {
     $('a-order').textContent = visible(JSON.stringify(order, null, 1));
     $('a-note').textContent = note || ''; $('a-note').hidden = !note;
     $('a-kind').textContent = order.t; $('a-limits').textContent = grantText().replace('closing the tab', 'closing this window');
-    $('a-again').checked = false;
+    $('a-again').checked = false; $('a-again-box').hidden = !UNSEEN_OK;
     $('ask').hidden = false;
     try { window.focus(); } catch { /* a browser may not allow it */ }
     // CLICKJACKING AND TYPING (eleventh review): this window comes forward when asked, often while the person is clicking or typing in the app. Sign
@@ -97,14 +101,14 @@ async function sign(m) {
   try { r = readLaneTx(m.tx, { spk: mySpk, lane: /^[0-9a-f]{40}$/i.test(String(m.lane)) ? m.lane : null }); }
   catch (e) { return { error: 'the signer refused it: ' + e.message }; }
   const app = String(m.app || '').slice(0, 40).replace(/[^\w.-]/g, '');
-  const gk = r.lane, g = grants.get(gk), bytes = orderBytes(r.order);
+  const gk = r.lane, g = UNSEEN_OK ? grants.get(gk) : null, bytes = orderBytes(r.order);
   const covered = grantCovers(g, r.order.t), secret = covered ? secretInOrder(r.order) : null, limit = covered && !secret ? unseenRefusal(g, total, Date.now(), r.fee, bytes) : null;
   let unseen = false;
   if (!covered || secret || limit) {
     const note = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : limit ? 'Shown although you said not to ask again: ' + limit + '.' : '';
     if (!(await ask(r, app, note))) return { error: 'you cancelled it' };
     if (!key) return { error: 'you logged out', code: 'closed' };
-    if ($('a-again').checked) { if (g && !grantRefusal(g, Date.now(), r.fee, bytes)) g.kinds.add(r.order.t); else grants.set(gk, newGrant(r.order.t, Date.now())); }
+    if (UNSEEN_OK && $('a-again').checked) { if (g && !grantRefusal(g, Date.now(), r.fee, bytes)) g.kinds.add(r.order.t); else grants.set(gk, newGrant(r.order.t, Date.now())); }
   } else {
     // signed without showing: the fee is exact here (the transaction says it), so it is counted at once
     unseenSettle(g, total, unseenTake(g, total, Date.now(), r.fee, bytes), r.fee, { submitted: true });

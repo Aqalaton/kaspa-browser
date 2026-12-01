@@ -18,7 +18,7 @@ import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetc
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
-import { processWarning, signerWindowWarning, kasiaWarning } from './engine.js';
+import { processWarning, signerWindowWarning, kasiaWarning, unseenAllowed } from './engine.js';
 import { readerRulesOf } from '../lane/readerrules.js';
 import { signWith } from './outside.js';
 import { armButtons } from './arm.js';
@@ -363,7 +363,8 @@ window.addEventListener('message', async e => {
     // its text counts against the grant's byte budget (grant.js GRANT_BYTES): what can leave unseen per look is small, whatever its encoding
     // With the signer window, the signer shows the order (read from the transaction itself) and keeps "don't ask again"; this page asks nothing.
     const viaWindow = !!(outside && outside.kind === 'window');
-    const g = viaWindow ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
+    // NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (engine.js unseenAllowed, eighteenth review): there no grant is honoured
+    const g = viaWindow || !UNSEEN_OK ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
     const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? unseenRefusal(g, unseenTotal, Date.now(), undefined, bytes) : null;
     let hold = null;
     if (viaWindow) { if (!outside.isOpen()) { walletGone(); reply({ ok: false, error: 'the signer window was closed: log in again' }); return; } outside.focus(); }
@@ -582,6 +583,8 @@ function askAbility(name, what) {
 }
 /** In every signing dialog, on a browser where an app's box shares this page's process (engine.js): the same warning as the wallet panel's. */
 const SHARED_WARNING = processWarning();
+/** Whether an order may be signed unseen here at all (engine.js unseenAllowed): not where an app's box shares this page's process with the key. */
+const UNSEEN_OK = unseenAllowed();
 const sayShared = id => { const w = outside ? null : SHARED_WARNING; $(id).textContent = w || ''; $(id).hidden = !w; };   // (an outside wallet's key is not here)
 /** Show what a Kasia request will send, as the browser will seal it (never text the app wrote about it). */
 function confirmKasia(name, r) {
@@ -617,7 +620,8 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     $('c-limits').textContent = grantText();
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
     // (nor with a wallet extension, which asks about every order itself)
-    $('c-againbox').hidden = !!(rec.caps && rec.caps.length) || !!outside;
+    // (nor where the box shares this page's process with the key: engine.js unseenAllowed)
+    $('c-againbox').hidden = !!(rec.caps && rec.caps.length) || !!outside || !UNSEEN_OK;
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
     // (one that could not take another order of this size is replaced, or ticking again after its byte budget ran out would change nothing)
     const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now(), undefined, orderBytes(order))) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };

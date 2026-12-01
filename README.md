@@ -311,8 +311,16 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   hardware timing attacks; use a desktop Chromium browser for anything valuable. The engine is told by feature tests (`src/browser/engine.js`:
   `navigator.userAgentData` exists only in Chromium, `window.mozInnerScreenX` only in Gecko), and anything not shown to be desktop Chromium 127 or
   later is warned. The long-term fix is a key outside the page: a wallet extension, or a signer on a site of its own.
+  Where they share a process, **no order is signed unseen**: "don't ask again" is not offered there and no grant is honoured (an app that read
+  the key through a side channel could otherwise send it out in orders nobody sees), and the signer window does the same where it may share
+  one (WebKit, Android). And the **watchdog cannot stop a looping app** there: the box runs on the page's own thread, so the timer that would
+  halt it never fires (a batch that crawls and then finishes is still caught). The wallet panel says both before login. Running the app's
+  rules in a Worker, or the box in a frame of another site (its own process in desktop Firefox, not in WebKit), would fix it; neither is built.
 - The box is tested automatically in Chromium, Firefox and WebKit on every change and every week (`tools/leak-ci.mjs`,
-  `.github/workflows/leaks.yml`), and was tested by hand in Chrome, Firefox 161 and WebKit (29 Nov 2026). Not in Safari itself: run
+  `.github/workflows/leaks.yml`), and was tested by hand in Chrome, Firefox 161 and WebKit (29 Nov 2026). 28 probes (form submission, meta
+  refresh, WebSocket, EventSource, speculation rules and CSS `url()` added 1 Dec 2026); a probe counts only if it reached the logger with no
+  policy in that engine: the box held 22 of 22 such probes in Chromium 159, 20 of 20 in Firefox 161 and 17 of 17 in Playwright's WebKit,
+  which has no WebRTC (so its removal is not tested in WebKit). Not in Safari itself: run
   `test/leaks.html` there before trusting it (`npm run dev`, `node tools/leak-logger.mjs` behind a public address passed as `?log=`, then
   `/test/leaks.html` and `/test/leaks.html?control`).
 - The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
@@ -342,7 +350,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - **Reader rules are versioned** (`src/lane/readerrules.js`): which transactions are orders, their limits and the lane-intrinsic rule `c`. A record
   pins the version it expects (`"readerRules": 3`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch; 3: as 2,
   with a bounded coin set; 4: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`, the sender as
-  proven and how in `seen`, for display only; 5, the current one: as 4, and a coin older than the finality depth leaves the set) or refuses to
+  proven and how in `seen`, for display only; 5: as 4, and a coin older than the finality depth leaves the set; 6, the current one: as 5, and
+  every ten minutes of blue score a set of more than 50,000 coins loses its oldest down to 37,500, so a busy or flooded lane cannot fill a
+  reader's memory, at the price that whoever makes 50,000 coins can evict honest wallets' coins, whose next order is then `c = 0`) or refuses to
   open the app. A record that pins none is refused, however old (version 1 lets a feed forge lane-intrinsic senders, so no record gets it
   without asking for it; until the seventeenth review an unpinned record made before 1 Dec 2026 was read under 1). The published canvas pins 3; its
   rebuilt rules (canvas rules 2, not yet published) read a painter only when `c` is 1.

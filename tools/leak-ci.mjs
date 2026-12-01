@@ -46,6 +46,7 @@ try {
       result[mode] = Object.entries(r.out).filter(([, v]) => v.leak).map(([k]) => k); result[mode + 'All'] = r.out;
       result[mode + 'Hints'] = ['hintsMarkup', 'hintsScript', 'preconnect', 'later'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
       result[mode + 'New'] = ['fullscreen', 'pointerLock', 'worker', 'sharedWorker', 'audioWorklet', 'webTransport', 'ping'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
+      result[mode + 'R18'] = ['formSubmit', 'metaRefresh', 'webSocket', 'eventSource', 'speculation', 'speculationMarkup', 'cssUrl', 'webrtc'].map(k => k + ' ' + r.out[k].reached + ' [' + r.out[k].saw + ']').join('; ');
     }
     // the browser's own page (index.html) under its own policy: markup slipped into it must not run script, neither through an inline handler nor
     // through a srcdoc frame it makes (which would be of the page's origin; Trusted Types refuse it)
@@ -74,6 +75,7 @@ try {
     console.log('     ' + name.padEnd(9) + 'with no policy, these reached the outside: ' + (result.bare.join(', ') || 'none'));
     for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' hints: ' + result[m + 'Hints']);
     for (const m of ['bare', 'fix']) console.log('     ' + name.padEnd(9) + m + ' round-4 probes: ' + result[m + 'New']);
+    for (const m of ['bare', 'control', 'fix']) console.log('     ' + name.padEnd(9) + m + ' round-18 probes: ' + result[m + 'R18']);
     console.log('     ' + name.padEnd(9) + 'blank frame: bare [' + result.bareAll.blankFrame.saw + '], box [' + result.fixAll.blankFrame.saw + ']');
     const all = Object.keys(result.fixAll), signal = all.filter(k => result.fixAll[k].observable && result.bare.includes(k)), none = all.filter(k => !signal.includes(k));
     const controlOk = result.control.length > 0, fixOk = result.fix.length === 0;

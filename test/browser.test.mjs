@@ -377,6 +377,23 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(hidden.shared && none.engine === 'unknown' && none.shared, 'a Chromium with its client hints switched off, and an unknown engine: warned (the warning errs toward being shown)');
   const w = processWarning(ff);
   ok(/same process as your key/.test(w) && /hardware timing attacks/.test(w) && /desktop Chromium browser/.test(w) && /Testnet only/.test(w), 'the warning says: same process as your key, timing attacks, a desktop Chromium browser for anything valuable, testnet only');
+  // NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (eighteenth review, engine.js unseenAllowed): an app that read the key through a side
+  // channel could send it out unseen through "don't ask again" orders (512 bytes a grant, 200 orders a tab). Where the box shares the key's process,
+  // every signature needs approval: no checkbox, no grant honoured, in the page and in the signer window. Told by the same engine detection.
+  const E = await import('../src/browser/engine.js'), fs = await import('node:fs');
+  const ua = { ff: 'Mozilla/5.0 (Windows NT 10.0; rv:161.0) Gecko/20100101 Firefox/161.0', ffAndroid: 'Mozilla/5.0 (Android 14; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0', safari: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15' };
+  const allowed = typeof E.unseenAllowed === 'function' ? E.unseenAllowed : () => true;
+  const pageRows = [[desk, true], [edge, true], [old, false], [android, false], [ff, false], [spoofed, false], [safari, false], [crios, false], [hidden, false], [none, false]];
+  const windowRows = [[desk, CHROME_UA, true], [ff, ua.ff, true], [ff, ua.ffAndroid, false], [safari, ua.safari, false], [android, CHROME_UA, false], [none, 'Something/1.0', false]];
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8'), signerSrc = fs.readFileSync(new URL('../signer/main.js', import.meta.url), 'utf8');
+  ok(pageRows.every(([r, want]) => allowed(r, 'page') === want) && windowRows.every(([r, u, want]) => allowed(r, 'window', u) === want)
+    && /!UNSEEN_OK \? null : grants\.get\(name\)/.test(loaderSrc) && /c-againbox'\)\.hidden = [^;]*!UNSEEN_OK/.test(loaderSrc) && /UNSEEN_OK \? grants\.get\(gk\) : null/.test(signerSrc) && /a-again-box'\)\.hidden = !UNSEEN_OK/.test(signerSrc),
+    'THE FIX (no unseen signing in a shared process): "don\'t ask again" is offered and honoured only where the box has a process apart from the key (desktop Chromium 127+; the signer window also in desktop Firefox); in Firefox, WebKit, Chrome on Android, Chromium 126 and unknown engines every order is shown, in the page and in the signer window');
+  // THE WATCHDOG WHERE THE BOX SHARES THE PAGE'S THREAD (eighteenth review, engine.js watchdogCanFire): a looping app blocks the page's thread there,
+  // so the watchdog's timer cannot fire; the warning at login says so
+  const canFire = typeof E.watchdogCanFire === 'function' ? E.watchdogCanFire : () => true;
+  ok(canFire(desk) && !canFire(ff) && !canFire(safari) && !canFire(android) && /loops freezes this tab/.test(processWarning(ff) || '') && /"don't ask again" is off/.test(processWarning(safari) || '') && processWarning(desk) === null,
+    'THE FIX (watchdog risk said): in Firefox, WebKit and Chrome on Android the watchdog cannot stop a looping app (it shares the page\'s thread), and the login warning says so and that every order is shown; desktop Chromium has no warning');
 }
 
 // ---- node addresses pinned instead of the public resolver (host.js pinnedNodes): the record's first, then the person's; only encrypted sockets

@@ -35,14 +35,51 @@ export function processRisk(env = globalThis) {
 }
 
 const NAMES = { 'chromium-android': 'Chrome on Android', chromium: 'this version of Chromium', gecko: 'Firefox', webkit: 'Safari and every browser on iPhone and iPad (WebKit)', unknown: 'this browser' };
-/** The warning shown before login or unlock and in every signing dialog, or null where the box has a process of its own. Plain words, testnet only. */
+/**
+ * The warning shown before login or unlock and in every signing dialog, or null where the box has a process of its own. Plain words, testnet only.
+ * From the eighteenth review it also says what follows from sharing the process: every order is shown (no "don't ask again": unseenAllowed), and
+ * an app whose code loops freezes the tab, which the browser cannot stop there (watchdogCanFire).
+ */
 export function processWarning(r = processRisk()) {
   if (!r || !r.shared) return null;
   const where = NAMES[r.engine] || NAMES.unknown;
   const maybe = r.engine === 'chromium-android' ? ' may run' : ' runs';
-  return 'On ' + where + ', an app\'s code' + maybe + ' in the same process as your key. A hostile app could try hardware timing attacks to read it. '
+  return 'On ' + where + ', an app\'s code' + maybe + ' in the same process as your key. A hostile app could try hardware timing attacks to read it, '
+    + 'so here every order is shown before it is signed ("don\'t ask again" is off). An app that loops freezes this tab, and the browser cannot stop it here: close the tab. '
     + 'For anything valuable, use a desktop Chromium browser (Chrome, Edge, Brave), which keeps apps in a process of their own. Testnet only.';
 }
+
+/**
+ * NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (eighteenth review, 1 Dec 2026). A "don't ask again" grant (grant.js) lets an app have
+ * orders signed without showing them: 512 bytes of order text a grant, 200 orders a tab. Where the app's box runs in the same process as the key
+ * (Firefox, WebKit, Chrome on Android, an unknown engine), an app that read the key through a side channel could send it out through those orders
+ * unseen: a 32-byte key fits in one. Where that is possible, no order is signed unseen: the checkbox is not offered and an earlier grant is not
+ * honoured, so every signature needs the person's approval of the order it carries. `where`: 'page' (the key in this page: the box shares its
+ * process when processRisk says so) or 'window' (the key in the signer window, docs/signer.md: shared where signerWindowWarning is not null).
+ * An approved order can still carry a few bytes in fields that look harmless; what this removes is the unseen channel.
+ */
+export function unseenAllowed(r = processRisk(), where = 'page', ua = undefined) {
+  if (!r) return false;
+  if (where === 'window') return signerWindowWarning(r, ua === undefined ? String((globalThis.navigator && globalThis.navigator.userAgent) || '') : ua) === null;
+  return !r.shared;
+}
+
+/**
+ * THE WATCHDOG WHERE THE BOX SHARES THE PAGE'S THREAD (eighteenth review). The watchdog (host.js createWatchdog) is a timer in the page. Where the box
+ * runs in the page's process (Firefox, WebKit) it runs on the page's main thread too, so an app's rules that loop for ever block that thread, and
+ * the timer that would stop them never fires; a batch that crawls and then finishes is still caught (its 'applied' reports the time it took).
+ * Firefox itself offers to stop a script that runs too long; WebKit's handling was not measured. Two ways to give the box a thread of its own were
+ * weighed and not built:
+ *   - a Worker: the app is a document (it draws, it has buttons), which a Worker cannot hold; only its RULES could run in one, as a second unit of
+ *     code the app ships, admitted by the box's policy (which today lets no worker start: the leak tests' worker probe) and fed the orders while
+ *     the box shows the state the Worker sends back. A Worker has its own thread in every engine, so the watchdog could then stop it everywhere.
+ *   - a frame of another SITE: Firefox (Fission, desktop) gives a frame of another site its own process, and with it its own thread; the box would
+ *     be made by a loader page on a second domain, which this project would have to host and verify. It would not help WebKit, whose site
+ *     isolation is off, nor Firefox for Android (no Fission).
+ * Both are changes to how apps are built and served, not small. Until then, in those engines the risk is said at login (processWarning).
+ * True where the watchdog can stop a looping app: where the box has a process of its own.
+ */
+export const watchdogCanFire = (r = processRisk()) => !!r && !r.shared;
 
 /**
  * The signer window (docs/signer.md) is a pop-up of another site, opened with an opener so the two pages can talk. Where it gets a process of its own:

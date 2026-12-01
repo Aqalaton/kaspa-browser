@@ -27,6 +27,17 @@
 //      most COINS_PER_TX coins per lane transaction of the last finality depth, whatever the stretch's length. The cost: an order spending a coin
 //      made more than 12 hours of blue score earlier is not lane-intrinsic (c = 0), as after a quiet spell; a wallet that waits longer than that
 //      between orders starts again from an outside coin.
+//   6  as 5, and the set is CAPPED (eighteenth review): at the first lane block of every CAP_SWEEP_BLUE blue scores (ten minutes) the set is swept
+//      (expired coins leave) and then, if it holds more than COIN_CAP coins, the oldest leave (by the blue score of the lane block that made
+//      them, then by outpoint) until COIN_KEEP (0.75 COIN_CAP) remain. Under 5 a lane busy for twelve hours could make a reader hold every
+//      coin made in that time: four a lane transaction, about 300 to 420 bytes each (tools: measured in Node 18, 1 Dec 2026: 4.2 MB for 10,000
+//      coins, 15 MB for 50,000, 36 MB for 200,000), so an attacker paying lane fees could fill a phone's memory. Under 6 a reader holds at most
+//      COIN_CAP coins plus what ten minutes of the lane add. COIN_CAP = 50,000: about 15 MB, and one eviction (sorting the set, 12,500 coins
+//      deleted) took 32 to 43 ms in that measurement (200,000: 215 to 311 ms, too long to stall a page on a phone). The rule is KaspaVerse's
+//      (10,000 coins down to 7,500, swept every 6,000 blue scores), with a larger cap. The price: a coin evicted is an honest wallet's lane
+//      coin as often as an attacker's. Whoever makes 50,000 coins within the finality depth evicts the oldest 12,500, and each wallet whose
+//      coin goes has c = 0 on its next order (as after a quiet spell). Coins of 0.1 KAS can be recycled outside the lane (spent there, which
+//      no reader sees), so the cost is mostly fees, not capital: one wave is some 12,500 to 25,000 transactions. 5 stays selectable.
 // MANDATORY PINNING (sixteenth review). A record that names no version was read under the browser's current version, so the same record read
 // differently in each browser version. From the sixteenth review one created before PIN_REQUIRED_FROM got version 1, a fixed meaning, with a
 // warning; one created on or after it was refused.
@@ -55,17 +66,34 @@ export function readerOrder(payload) {
   return o;
 }
 
-export const READER_RULES = 5;                 // this browser's current version
+export const READER_RULES = 6;                 // this browser's current version
 export const PIN_REQUIRED_FROM = '2026-12-01T00:00:00Z';   // when pinning became mandatory (for the refusal's wording: every lane record must pin, readerRulesOf)
 export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
 export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
+export const COIN_CAP = 50_000;                // version 6: the most coins the set holds after a sweep (above it, the oldest leave)
+export const COIN_KEEP = COIN_CAP * 3 / 4;     // ...down to this many
+export const CAP_SWEEP_BLUE = 6000;            // version 6: the set is swept at the first lane block of every this many blue scores (ten minutes)
 export const READER_RULE_SETS = Object.freeze({
   1: Object.freeze({ cRule: 'lane', coins: 'all', from: '1d0733f' }),
   2: Object.freeze({ cRule: 'stretch', coins: 'all', from: '4370fcf' }),
   3: Object.freeze({ cRule: 'stretch', coins: 'bounded', from: 'review14' }),
   4: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', from: 'review15' }),
   5: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, from: 'review16' }),
+  6: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', expire: true, cap: COIN_CAP, from: 'review18' }),
 });
+
+/**
+ * COIN CAP (version 6): the keys ('txid:index') that leave a set of `entries` ([key, { b: blue score }] pairs, in any order) holding more than
+ * `cap` coins: the oldest by blue score, then by key, until `keep` remain. Empty when the set holds `cap` or fewer. The order is the coins' own,
+ * never the set's insertion order (which a reorganisation changes), so every reader evicts the same coins.
+ */
+export function capEvictions(entries, cap = COIN_CAP, keep = Math.floor(cap * 3 / 4)) {
+  const all = [...entries];
+  if (all.length <= cap) return [];
+  const old = all.map(([key, v]) => [v && v.b !== undefined ? Number(v.b) : -1, key]);
+  old.sort((x, y) => (x[0] - y[0]) || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0));
+  return old.slice(0, all.length - keep).map(x => x[1]);
+}
 const SCHNORR_COIN = /^0000(20[0-9a-f]{64}ac)$/;
 const P2PK_ANY = /^0000(20[0-9a-f]{64}ac|21[0-9a-f]{66}ab)$/;
 /**

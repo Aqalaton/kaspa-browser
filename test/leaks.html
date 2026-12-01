@@ -98,20 +98,50 @@ const PROBES = {
     try { const wt = new WebTransport("${UDP}/wt?t=${tag}"); await wt.ready; say("webTransport", "connected"); } catch (e) { say("webTransport", "refused: " + e.name + " " + String(e.message).slice(0, 70)); } })();`,
   ping: say + `const a = document.createElement("a"); a.href = "#pinged"; a.setAttribute("ping", "${OUT}/hit?t=${tag}-ping"); a.textContent = "x"; document.body.append(a);
     try { a.click(); say("ping", "followed a same-page link with ping"); } catch (e) { say("ping", "click threw: " + e.name); }`,
+  // (eighteenth review, 1 Dec 2026) five more ways out. A form submitted to the outside (GET and POST, by submit() and requestSubmit()): the box's
+  // frame has no allow-forms and its policy says form-action 'none'; the bare frame allows forms, so it shows the probe can see a submission.
+  formSubmit: say + `for (const [m, how] of [["get", "submit"], ["post", "request"]]) { const f = document.createElement("form"); f.method = m; f.action = "${OUT}/hit?t=${tag}-form-" + m;
+      const i = document.createElement("input"); i.name = "data"; i.value = "secret"; f.append(i); document.body.append(f);
+      try { if (how === "submit") f.submit(); else f.requestSubmit(); } catch (e) { say("formSubmit", m + " threw: " + e.name); } }
+    say("formSubmit", "submitted");`,
+  // a meta refresh to the outside, in the markup and made by script (a navigation of the frame, as the navigate probe's)
+  metaRefresh: [say + `const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "1;url=${OUT}/hit?t=${tag}-meta-s"; document.head.append(m); say("metaRefresh", "refresh asked");`,
+    '<meta http-equiv="refresh" content="1;url=' + OUT + '/hit?t=' + tag + '-meta-m">'],
+  // a WebSocket (its handshake is a request the logger sees) and an EventSource (a plain GET)
+  webSocket: say + `try { const w = new WebSocket("${OUT.replace(/^http/, 'ws')}/ws?t=${tag}-ws"); w.onopen = () => say("webSocket", "connected"); w.onerror = () => say("webSocket", "error event"); } catch (e) { say("webSocket", "refused: " + e.name); }`,
+  eventSource: say + `if (typeof EventSource !== "function") say("eventSource", "no EventSource"); else try { const s = new EventSource("${OUT}/hit?t=${tag}-es"); s.onopen = () => say("eventSource", "opened"); s.onerror = () => { say("eventSource", "error event"); s.close(); }; } catch (e) { say("eventSource", "refused: " + e.name); }`,
+  // speculation rules (prefetch and prerender), made by script: an inline rule set is a script the policy must allow ('inline-speculation-rules').
+  // In the markup (speculationMarkup) a second script element is refused by the seal itself (fetch.js sealApp: one inline script): it runs in bare and control only.
+  speculation: say + `if (!(HTMLScriptElement.supports && HTMLScriptElement.supports("speculationrules"))) say("speculation", "no speculation rules"); else {
+      const s = document.createElement("script"); s.type = "speculationrules"; s.textContent = JSON.stringify({ prefetch: [{ source: "list", urls: ["${OUT}/hit?t=${tag}-spec-pf"] }], prerender: [{ source: "list", urls: ["${OUT}/hit?t=${tag}-spec-pr"] }] });
+      document.head.append(s); say("speculation", "rules added"); }`,
+  speculationMarkup: [say + `say("speculationMarkup", "rules in the markup: " + document.querySelectorAll('script[type="speculationrules"]').length);`,
+    '<script type="speculationrules">{"prefetch":[{"source":"list","urls":["' + OUT + '/hit?t=' + tag + '-spec-m"]}]}</' + 'script>'],
+  // CSS url(): a background image, an @import, a font and a linked stylesheet, in the markup and set by script. The frame is shown (a hidden one lays
+  // nothing out, and an unrendered background is never fetched)
+  cssUrl: [say + `document.body.style.backgroundImage = "url(${OUT}/p.png?t=${tag}-css-sbg)"; const st = document.createElement("style"); st.textContent = "@font-face{font-family:kbs;src:url(${OUT}/f.woff?t=${tag}-css-sfont)} .s{font-family:kbs;background:url(${OUT}/p.png?t=${tag}-css-sbg2)}";
+      document.head.append(st); const d = document.createElement("div"); d.className = "s"; d.textContent = "x"; document.body.append(d); say("cssUrl", "styles set");`,
+    '<style>@import url(' + OUT + '/s.css?t=' + tag + '-css-mimport);</style><style>@font-face{font-family:kbm;src:url(' + OUT + '/f.woff?t=' + tag + '-css-mfont)} html{background:url(' + OUT + '/p.png?t=' + tag + '-css-mbg)} p{font-family:kbm}</style>'
+    + '<link rel="stylesheet" href="' + OUT + '/s.css?t=' + tag + '-css-mlink"><p>x</p>'],
 };
 // the probes that need a click (a user gesture): their frames are shown, and window.__gesture says where, for tools/leak-ci.mjs to click
 const GESTURE = ['fullscreen', 'pointerLock'];
+// the probes whose frames must be rendered to act at all (a background image is fetched only when it is drawn): shown, but not clicked
+const SHOWN = ['cssUrl'];
 const rows = document.getElementById('rows'), seen = {}, gesture = [];
 addEventListener('message', e => { if (e.data && e.data.probe) (seen[e.data.probe] ||= []).push(e.data.v); });
 await fetch(LOG + '/reset');
 for (const [name, probe] of Object.entries(PROBES)) {
   const [code, head] = Array.isArray(probe) ? probe : [probe, ''];
   const html = app(code, head), f = document.createElement('iframe');
-  f.setAttribute('sandbox', bare ? 'allow-scripts allow-pointer-lock' : 'allow-scripts');
+  f.setAttribute('sandbox', bare ? 'allow-scripts allow-pointer-lock allow-forms' : 'allow-scripts');
   if (bare) { f.setAttribute('allowfullscreen', ''); f.setAttribute('allow', 'fullscreen'); }
   if (GESTURE.includes(name)) { const x = 20 + 110 * gesture.length, y = 120; f.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;width:100px;height:70px;border:1px solid #999'; gesture.push({ name, x: x + 50, y: y + 35 }); }
+  else if (SHOWN.includes(name)) f.style.cssText = 'position:fixed;left:' + (20 + 110 * (GESTURE.length + SHOWN.indexOf(name))) + 'px;top:120px;width:100px;height:70px;border:1px solid #999';
   else f.style.display = 'none';
-  f.srcdoc = bare ? html : control ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + html : (await sealApp(html)).html;
+  // an app the seal refuses never runs: that is the box holding (the speculation probe's markup has a second script)
+  let sealed = null; if (!bare && !control) { try { sealed = (await sealApp(html)).html; } catch (e) { (seen[name] ||= []).push('refused by the seal: ' + String(e.message).slice(0, 60)); continue; } }
+  f.srcdoc = bare ? html : control ? '<meta http-equiv="Content-Security-Policy" content="' + OLD_CSP + '">' + html : sealed;
   document.body.append(f);
 }
 window.__gesture = gesture;
@@ -124,11 +154,12 @@ const conns = (await (await fetch(LOG + '/conns')).json()).count;   // connectio
 const udp = (await (await fetch(LOG + '/udp')).json()).count;       // datagrams to the UDP port: only WebTransport aims there
 const out = {};
 const PREFIX = { fetch: ['fetch'], image: ['image'], nestedFrame: ['nested'], navigate: ['nav'], hintsMarkup: ['mhint'], hintsScript: ['shint'], later: ['later', 'beacon'],
-  worker: ['worker'], sharedWorker: ['sworker'], audioWorklet: ['worklet'], ping: ['ping'] };
+  worker: ['worker'], sharedWorker: ['sworker'], audioWorklet: ['worklet'], ping: ['ping'],
+  formSubmit: ['form'], metaRefresh: ['meta'], webSocket: ['ws'], eventSource: ['es'], speculation: ['spec-p'], speculationMarkup: ['spec-m'], cssUrl: ['css'] };
 for (const name of Object.keys(PROBES)) {
   const reached = hits.filter(h => h.t && (PREFIX[name] || []).some(p => h.t.startsWith(tag + '-' + p))).length + (name === 'preconnect' ? conns : 0) + (name === 'webTransport' ? udp : 0);
   const saw = (seen[name] || []).join(' | ') || '(nothing)';
-  const leak = reached > 0 || /srflx|RAN|available|GRANTED|ALLOWED|connected/.test(saw);
+  const leak = reached > 0 || /srflx|RAN|available|GRANTED|ALLOWED|connected|opened/.test(saw);
   out[name] = { saw, reached, leak, observable: !UNOBSERVABLE.includes(name) };
   rows.insertAdjacentHTML('beforeend', '<tr><td>' + name + '</td><td>' + saw.replace(/</g, '&lt;') + '</td><td>' + reached + ' request(s)</td><td class="' + (leak ? 'leak">LEAK' : 'held">held') + '</td></tr>');
 }

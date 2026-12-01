@@ -394,7 +394,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     const state = x => JSON.stringify(x.map(({ seen: _shown, ...rest }) => rest));
     ok(state(view(ev, r4)) === state(view(other, r4)) && JSON.stringify(view(ev, r3)) !== JSON.stringify(view(other, r3)),
       '...so two sources that name different senders for an order paid from outside the lane hand state rules the same events under 4, and different ones under 3');
-    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 5, 'the published canvas record stays on reader rules 3 until its rebuilt app (cooldown for lane-intrinsic painters only) is published; 5 is the current version');
+    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 6, 'the published canvas record stays on reader rules 3 until its rebuilt app (cooldown for lane-intrinsic painters only) is published; 6 is the current version');
   }
   // ---- BOUNDED COIN SET (fourteenth review): reader rules 3 keep as lane coins only plain Schnorr keys of 0.1 KAS or more, the first four a
   // transaction, and only the current stretch's; 2 kept every plain output, Schnorr or ECDSA, of any value, for the whole replay
@@ -428,6 +428,37 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
       'THE FIX (coins expire, reader rules 5): in one stretch kept alive, a coin made more than the finality depth before the order spending it is not lane-intrinsic under 5 and is swept from the set (c = 1 under 4, where it stayed until spent); swept under 5: ' + (x5.stats && x5.stats.expired));
     const s3 = await pinned([oldB, newB], 3);
     ok(s3.stats.coinsMax >= 1 && s3.stats.coins <= s3.stats.coinsMax, 'every version removes a coin a lane transaction spends (the set held ' + s3.stats.coinsMax + ' at most)');
+  }
+  // ---- COIN CAP (eighteenth review, reader rules 6): at the first lane block of every 6,000 blue scores the set is swept, and a set over the cap
+  // loses its oldest (blue score, then outpoint) down to three quarters of it. Under 5 nothing bounds it within the finality depth. Here the cap is
+  // 4 (createLaneReplay coinCap, tests only): a filler transaction makes 4 coins at blue 5000, a second 4 at 5100; at blue 6100 (a new window)
+  // the set of 8 keeps the newest 3, so an order spending a filler coin of the first is not lane-intrinsic under 6 (c = 1 under 5).
+  {
+    const capped = async (blocks, readerRules, coinCap) => {
+      const body = JSON.stringify({ blocks });
+      const f = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+      let one = true;
+      const r = createLaneReplay({ rpc: { getVirtualChainFromBlockV2: async a => (one ? (one = false, f.getVirtualChainFromBlockV2(a)) : empty) }, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, readerRules, coinCap });
+      await r.catchUp();
+      return r;
+    };
+    const filler = (n, prev) => { const t = orderTx({ t: 'fill', n }, victim, prev); t.outputs = [0, 1, 2, 3].map(() => ({ value: '10000000', scriptPublicKey: victim.spk })); return resign(t, victim); };
+    const pT = (n) => ({ ...prevT, inputs: [{ ...prevT.inputs[0], previousOutpoint: { transactionId: (n + '9').repeat(32).slice(0, 64), index: 0 } }] });
+    const fa = filler(1, { transactionId: txIdOf(k, pT(1)), index: 0 }), fb = filler(2, { transactionId: txIdOf(k, pT(2)), index: 0 });
+    const ida = txIdOf(k, fa), idb = txIdOf(k, fb);
+    const coinA = { ...victim, entry: { amount: '10000000', scriptPublicKey: victim.spk } };
+    const useA = orderTx({ t: 'register', name: 'oldcoin' }, coinA, { transactionId: ida, index: 1 }), useB = orderTx({ t: 'register', name: 'newcoin' }, coinA, { transactionId: idb, index: 3 });
+    const bA = blk('d1'.repeat(32), 5000, 5005, [{ transactionId: ida, mergeIndex: 1, tx: fa, prev0: pT(1) }]);
+    const bB = blk('d2'.repeat(32), 5100, 5105, [{ transactionId: idb, mergeIndex: 1, tx: fb, prev0: pT(2) }]);
+    const bC = blk('d3'.repeat(32), 6100, 6105, [{ transactionId: txIdOf(k, useA), mergeIndex: 1, tx: useA, prev0: fa }, { transactionId: txIdOf(k, useB), mergeIndex: 2, tx: useB, prev0: fb }]);
+    const c5 = await pinned([bA, bB, bC], 5), c6 = await capped([bA, bB, bC], 6, 4).catch(e => ({ err: e }));
+    ok(cOf(c5, 'oldcoin') === 1 && cOf(c5, 'newcoin') === 1 && c5.stats.coinsMax >= 8 && c6.stats && c6.stats.evicted === 5 && cOf(c6, 'oldcoin') === 0 && cOf(c6, 'newcoin') === 1,
+      'THE FIX (coin cap, reader rules 6): at the first lane block of a new 6,000-blue-score window a set over its cap (4 here, 8 held) loses its oldest coins (by blue score, then outpoint) down to 3, so an order spending an evicted coin is not lane-intrinsic (c = 1 under 5, which holds ' + c5.stats.coinsMax + '); evicted under 6: ' + (c6.stats && c6.stats.evicted));
+    const ev = (rrMod.capEvictions || (() => null));
+    const ents = [['bb:0', { b: '7' }], ['aa:1', { b: '7' }], ['cc:0', { b: '5' }], ['dd:0', { b: '9' }], ['ee:0', { b: '8' }]];
+    const one = ev(ents, 4, 3), two = ev([...ents].reverse(), 4, 3);
+    ok(JSON.stringify(one) === '["cc:0","aa:1"]' && JSON.stringify(two) === JSON.stringify(one) && JSON.stringify(ev(ents, 5, 3)) === '[]' && rrMod.COIN_CAP === 50000 && rrMod.READER_RULE_SETS[5] && !rrMod.READER_RULE_SETS[5].cap,
+      'the evictions depend on the coins only (blue score, then outpoint), not on the order the set holds them in (a reorganisation changes that); none at or under the cap; the cap is 50,000; version 5 stays selectable, uncapped');
   }
   ok(names.canvas.readerRules === 3, 'the canvas record pins reader rules 3 (its rules read t, a and o only, never c or p, and a is the same under 2 and 3, so its state is the same)');
 }

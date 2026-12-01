@@ -17,7 +17,7 @@ import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, lane
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
 // the order limits and refusals every reader applies, and the versions of the reader rules (src/lane/readerrules.js)
-import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES, coinOutputs } from './readerrules.js';
+import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES, coinOutputs, capEvictions, CAP_SWEEP_BLUE } from './readerrules.js';
 export { ORDER_CHARS, ENGINE_KINDS };
 export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: onDeep, below)
 export const EXPIRE_SWEEP = 256;               // reader rules 5: expired coins are swept from the set every this many blocks (or when it has doubled)
@@ -59,8 +59,10 @@ export const EXPIRE_SWEEP = 256;               // reader rules 5: expired coins 
 // `readerRules` (src/lane/readerrules.js): the version of the reader rules to apply, as the app's record pins it (default: this browser's current).
 // Version 1 counted a coin of ANY earlier lane transaction as lane-intrinsic; version 2, the same stretch only.
 // `coins`: the size of the set of lane coins this reader holds now (stats.coins, stats.coinsMax: its largest), for the paper's memory bound.
-export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {}, readerRules = READER_RULES }) {
+// `coinCap` (tests only): a smaller cap for reader rules 6, so a test need not make 50,000 coins.
+export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {}, readerRules = READER_RULES, coinCap = null }) {
   const rules = READER_RULE_SETS[readerRules];
+  const cap = rules && rules.cap ? (coinCap || rules.cap) : 0;
   if (!rules) throw new Error('reader rules version ' + readerRules + ' is not known to this browser');
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
@@ -68,7 +70,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
   // QUIET SPELLS READ FROM A NODE (sixteenth review): true while every chain block played since the lane last moved (or since the start) came from a
   // node's full data, asked from that block on: the node then listed every chain block of the quiet spell, so no stretch can hide in it
   let quietByNode;
-  const stats = { blocks: 0, orders: 0, reorgs: 0, coins: 0, coinsMax: 0, expired: 0, sweptAt: 1 };
+  const stats = { blocks: 0, orders: 0, reorgs: 0, coins: 0, coinsMax: 0, expired: 0, sweptAt: 1, evicted: 0 };
   const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); quietByNode = true; };
   const spkHex = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
   const keyOf = op => String(op.transactionId).toLowerCase() + ':' + Number(op.index);
@@ -98,6 +100,15 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     if (rules.expire && blueNow !== null && outs.size && (stats.blocks % EXPIRE_SWEEP === 0 || outs.size >= stats.sweptAt * 2)) {
       for (const [kk, v] of outs) if (!live(v)) { undo.spent.push([kk, v]); outs.delete(kk); stats.expired++; }
       stats.sweptAt = Math.max(1, outs.size);
+    }
+    // COIN CAP (version 6, readerrules.js): at the first lane block of every CAP_SWEEP_BLUE blue scores (the lane's own clock, so the same block
+    // for every reader), expired coins leave, then the oldest beyond the cap. What the set holds then is the same in every reader of the stretch.
+    if (cap && blueNow !== null && outs.size && sn !== stretches.length) {
+      const prevBlue = world.lane && world.lane.blue !== undefined ? BigInt(world.lane.blue) : null, W = BigInt(CAP_SWEEP_BLUE);
+      if (prevBlue === null || blueNow / W !== prevBlue / W) {
+        for (const [kk, v] of outs) if (!live(v)) { undo.spent.push([kk, v]); outs.delete(kk); stats.expired++; }
+        for (const kk of capEvictions(outs, cap)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); stats.evicted++; }
+      }
     }
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;

@@ -94,18 +94,27 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   const ref = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/reference-header.json'), 'utf8'));
   const when = Number(ref.header.timestamp);
   const c = checkReference(k, ref, 'testnet-10', when);
-  ok(c.hash === ref.hash && c.target > 0n && c.floor === c.target * 4n && checkReference(k, ref, 'testnet-10', when + 10 * 86400000).floor === c.target * FLOOR_DRIFT,
-    'the shipped reference header hashes to its block and meets its proof of work; its floor is 4 times its target on its first day, ' + FLOOR_DRIFT + ' times at ten days');
+  ok(c.hash === ref.hash && c.target > 0n && c.floor === c.target * 2n && checkReference(k, ref, 'testnet-10', when + 10 * 86400000).floor === c.target * FLOOR_DRIFT,
+    'the shipped reference header hashes to its block and meets its proof of work; its floor is 2 times its target on its first day, ' + FLOOR_DRIFT + ' times at ten days');
   const bent = { ...ref, header: { ...ref.header, bits: ref.header.bits + 1 } };
   ok(/does not hash/.test(throws(() => checkReference(k, bent, 'testnet-10'))), 'a reference header with an easier target written in does not hash to its block');
   ok(/not testnet-11/.test(throws(() => checkReference(k, ref, 'testnet-11'))), 'a reference header of another network is refused');
   ok(/could not be read/.test(await loadReference(k, 'testnet-10', { fetchImpl: async () => { throw new Error('404'); } }).catch(e => e.message)), 'without its reference header the page does not start a lane (fails closed)');
-  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, FLOOR_DOUBLING_MS) === 32000n && floorTarget(1000n, 0, FLOOR_MAX_AGE_MS) === 32000n && floorTarget(1000n, 5000, 0) === 4000n,
-    'the floor: x16 up to 30 days, x32 up to 60 days, and no more generous than that (a clock before the header counts as no age)');
+  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 8000n && floorTarget(1000n, 0, FLOOR_DOUBLING_MS) === 16000n && floorTarget(1000n, 0, FLOOR_MAX_AGE_MS) === 16000n && floorTarget(1000n, 5000, 0) === 2000n,
+    'the floor: x8 up to 30 days, x16 up to 60 days, and no more generous than that (a clock before the header counts as no age)');
   {
     const DAY = 86400000;
-    ok(floorTarget(1000n, 0, DAY - 1) === 4000n && floorTarget(1000n, 0, DAY) === 8000n && floorTarget(1000n, 0, 7 * DAY - 1) === 8000n && floorTarget(1000n, 0, 7 * DAY) === 16000n,
-      'THE FIX (margin by age): a basis under a day old gives a floor 4 times its target, under a week 8 times (before: 16 from the start), so a page visited daily accepts headers at most 16 times easier than the chain, not 64');
+    ok(floorTarget(1000n, 0, DAY - 1) === 2000n && floorTarget(1000n, 0, DAY) === 4000n && floorTarget(1000n, 0, 7 * DAY - 1) === 4000n && floorTarget(1000n, 0, 7 * DAY) === 8000n,
+      'the margin by age: a basis under a day old gives a floor 2 times its target, under a week 4 times, under 30 days 8');
+    // MARGINS FROM DATA (eighteenth review): the worst honest falls in difficulty in the explorers' history (reference.js) must pass with room to
+    // spare: 2.94-fold (mainnet, any window up to 60 days, outside the launch and Crescendo) and 1.71-fold (testnet-10, its nine days). An honest
+    // chain is refused past floor x EASY_FACTOR; the margins must keep that at least 2.5 times the worst fall, and no more than 4 times
+    // (the old x4 / x8 / x16 / x32 margins let 16 / 32 / 64 / 128-fold through: 5 to 44 times the worst fall).
+    const { EASY_FACTOR } = await import('../src/chain/headers.js');
+    const WORST = 2.94, windows = [DAY - 1, 7 * DAY - 1, 30 * DAY - 1, FLOOR_MAX_AGE_MS];
+    const allowed = windows.map(a => Number(floorTarget(1000n, 0, a) * EASY_FACTOR) / 1000);
+    ok(allowed.every(x => x >= 2.5 * WORST) && allowed[0] <= 4 * WORST && allowed.join() === '8,16,32,64',
+      'THE FIX (margins from data): an honest chain is refused only past an 8 / 16 / 32 / 64-fold fall within a day / week / month / two months of its basis (' + allowed.join(' / ') + '), 2.7 times the worst fall the explorers show (2.94), not 16 / 32 / 64 / 128');
   }
   ok(/too old to verify difficulty/.test(throws(() => floorTarget(1000n, 0, FLOOR_MAX_AGE_MS + 1))) && /too old to verify difficulty/.test(throws(() => checkReference(k, ref, 'testnet-10', when + FLOOR_MAX_AGE_MS + 1))),
     'a reference header more than 60 days old is refused: "this version is too old to verify difficulty" (before: the floor halved every month, 1/4096 after six)');
@@ -133,8 +142,8 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     const b0 = { target: 1_000_000n, at: 0 };
     ok(nextBasis(b0, 600_000n, DAY).target === 600_000n && nextBasis(b0, 400_000n, DAY).target === 500_000n && nextBasis(b0, 1n, 0).target === 1_000_000n,
       'a harder tip becomes the basis, but no more than twice as hard per day of the basis\'s age (nothing at once)');
-    // two colluding nodes showing tips 1000 times too hard at every minute's refresh: a day of that hardens the basis at most double (a lockout
-    // needs 64: the floor is 16 times the basis, and a header 4 times easier than that is refused). NINTH REVIEW: the old rule, 1 + age/day at every
+    // two colluding nodes showing tips 1000 times too hard at every minute's refresh: a day of that hardens the basis at most double (a lockout of a
+    // page whose basis is a month old needs 64: the floor is 16 times the basis, and a header 4 times easier than that is refused). NINTH REVIEW: the old rule, 1 + age/day at every
     // step, compounded to e (2.7-fold) a day at one update a minute, so the claimed "at most double a day" failed (this test fails on the old code).
     const BIG = 10n ** 30n;                                                 // a real target's size: rounding is then negligible
     const hardenFor = (days, everyMs) => { let rb = { target: BIG, at: 0 }; for (let t = everyMs; t <= days * DAY; t += everyMs) rb = nextBasis(rb, rb.target / 1000n, t); return rb.target; };

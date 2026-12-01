@@ -17,12 +17,12 @@
 //
 // Generous, because difficulty moves honestly: Kaspa's difficulty adjustment follows the hash rate within minutes, and a build (or a version on
 // Arweave) may be opened weeks later. So the floor is the header's target times a margin that grows with its age by the page's own clock (FLOOR_STEPS,
-// fifteenth review: x4 under a day, x8 under a week, x16 under 30 days; before, x16 from the start), and x32 in the next 30 days; on top of that
-// EASY_FACTOR (4) applies as everywhere. So a branch must be mined at no less than 1/16 of the build's difficulty on its first day, 1/32 in its first
-// week, 1/64 in its first month and 1/128 in its second. The floor stops decaying there: a header older than
+// eighteenth review: x2 under a day, x4 under a week, x8 under 30 days, x16 in the next 30 days); on top of that EASY_FACTOR (4) applies as
+// everywhere. So a branch must be mined at no less than 1/8 of the build's difficulty on its first day, 1/16 in its first week, 1/32 in its first
+// month and 1/64 in its second. The floor stops decaying there: a header older than
 // FLOOR_MAX_AGE_MS (60 days) is refused ("this version is too old to verify difficulty"), and that version reads no lanes until a newer build ships a
 // newer header. (Before 30 Nov 2026 the floor doubled every month without end: 1/4096 after six months.) An honest chain is refused only if its
-// difficulty fell more than 64 times within a month of the build, or 128 times within two.
+// difficulty fell more than 8 times within a day of the basis, 16 within a week, 32 within a month, or 64 within two (MARGINS FROM DATA, below).
 //
 // WEAK SUBJECTIVITY (30 Nov 2026, from an outside review: a 60-day expiry on an immutable version is a dead-man's switch). A page that has verified the
 // chain's tips keeps, per network, the newest basis it has seen (browser storage: { target, at }), and judges by THAT from then on instead of the
@@ -38,7 +38,7 @@
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { ANCHOR_KEY, ANCHOR_REACH_MS } from './lightclient.js';
 
-export const FLOOR_DRIFT = 16n;                 // the floor's margin for a basis one to four weeks old (FLOOR_STEPS)
+export const FLOOR_DRIFT = 8n;                  // the floor's margin for a basis one to four weeks old (FLOOR_STEPS)
 /**
  * THE MARGIN SHRINKS FOR A RECENT BASIS (fifteenth review, 1 Dec 2026). The floor's margin is there for honest falls in difficulty since the basis was
  * taken, so it should be no larger than the time since then allows. It was x16 whatever the basis's age, so a person who visits daily (a basis
@@ -49,7 +49,20 @@ export const FLOOR_DRIFT = 16n;                 // the floor's margin for a basi
  * until the basis loosens or a reset, citing the easy tips as evidence, forgets it; and two colluding nodes now lock a daily visitor's page out by
  * raising the basis 16-fold (four days, headers up to 16 W) instead of 64-fold.
  */
-export const FLOOR_STEPS = Object.freeze([[24 * 3600 * 1000, 4n], [7 * 24 * 3600 * 1000, 8n], [30 * 24 * 3600 * 1000, 16n]]);
+/*
+ * MARGINS FROM DATA (eighteenth review, 1 Dec 2026). The largest fall in difficulty, as the public explorers' history gives it (api.kaspa.org and
+ * api-tn10.kaspa.org, /info/hashrate/history, 15-minute and hourly samples, read on 1 Dec 2026), from any sample to any later one within the window:
+ *   mainnet, June 2022 to 4 May 2025 and 7 May 2025 to 1 Dec 2026 (the launch months, and Crescendo's tenfold block rate of 5 May 2025, which cut
+ *   each block's difficulty tenfold by a rule change, left out): 2.94-fold within a day, a week, 30 or 60 days (15-minute samples, one spike on
+ *   15-16 Dec 2023; hourly samples: 2.10); since Crescendo alone 1.70 / 1.78 / 2.04 / 2.14 within a day / week / 30 / 60 days;
+ *   testnet-10, 22 Nov to 1 Dec 2026 (all the history its explorer keeps): 1.67 within a day, 1.71 within the nine days.
+ * The rise over 36 hours, which EASY_FACTOR must cover for a block proven that long after the reference, reached 4.35 in June 2022 (1.66 since
+ * Crescendo), so EASY_FACTOR stays 4. The margins were x4 / x8 / x16 / x32 (an honest chain refused past a 16 / 32 / 64 / 128-fold fall); they are
+ * now x2 / x4 / x8 / x16 (refused past 8 / 16 / 32 / 64), at least 2.7 times the worst fall seen. A branch costs a daily visitor's page twice what it
+ * did (1/8 of the chain's difficulty, not 1/16); two colluding nodes now lock that page out by raising its basis 8-fold, not 16-fold (three days
+ * of headers at 2, 4 and 8 W, 14 W in all, instead of 30 W over four), which a reset citing the easy tips undoes.
+ */
+export const FLOOR_STEPS = Object.freeze([[24 * 3600 * 1000, 2n], [7 * 24 * 3600 * 1000, 4n], [30 * 24 * 3600 * 1000, 8n]]);
 export const FLOOR_DOUBLING_MS = 30 * 24 * 3600 * 1000;
 export const FLOOR_MAX_AGE_MS = 2 * FLOOR_DOUBLING_MS;
 export const HARDEN_MS = 24 * 3600 * 1000;      // the basis may grow at most twice as hard per this much of its age, however often it is updated (nextBasis)
@@ -57,7 +70,7 @@ export const TOO_OLD = 'this version is too old to verify difficulty: its refere
 
 /**
  * The easiest target the page takes as the reference: the basis's `target` (the shipped header's, or the newest this page verified), made generous for
- * its age (`headerMs` to `nowMs`, FLOOR_STEPS): x4 under a day, x8 under a week, x16 under 30 days, x32 up to 60 days. Older: throws TOO_OLD (the floor
+ * its age (`headerMs` to `nowMs`, FLOOR_STEPS): x2 under a day, x4 under a week, x8 under 30 days, x16 up to 60 days. Older: throws TOO_OLD (the floor
  * does not keep decaying). A clock before the header counts as no age.
  */
 export const floorDrift = age => { for (const [ms, d] of FLOOR_STEPS) if (age < ms) return d; return FLOOR_DRIFT * 2n; };
