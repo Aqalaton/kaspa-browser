@@ -1,12 +1,12 @@
 // The Kaspa browser's runtime, loader side (README.md): for one app, read its lane (a lane feed checked by lane proofs, or the node),
 // replay it with src/lane/replay.js (every order of the lane, with the tick it landed on), and stream those verified orders to the app's sandbox.
-import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf, FRESH_MS, FRESH_DAA } from '../chain/lanefeed.js';
+import { createLaneSource, createLaneCheck, createMinedCheck, laneKeyOf, feedConflict, FRESH_MS, FRESH_DAA, PRUNING_DEPTH_DAA, PRUNE_MARGIN_DAA } from '../chain/lanefeed.js';
 import { EASY_FACTOR } from '../chain/headers.js';
 import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { readerRulesOf } from '../lane/readerrules.js';
 import { createArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
-import { diffEvents, KB } from './protocol.js';
+import { diffEvents, stateView, KB } from './protocol.js';
 
 /**
  * A synced testnet node through Kaspa's public resolver. About one lookup in four through the resolver waits some 20 s before it answers, even for a
@@ -61,10 +61,53 @@ export async function connectWitness(kaspa, networkId, avoidUrl, urls = null) {
  */
 export const NODES_KEY = network => 'kb.nodes.' + network;
 const NODE_URL = /^(wss:\/\/[a-z0-9.-]+(:\d{1,5})?|ws:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?)(\/[^\s]*)?$/i;
-export function pinnedNodes(rec, storage = null) {
-  const own = (() => { try { const v = storage ? JSON.parse(storage.getItem(NODES_KEY(rec.network)) || '[]') : []; return Array.isArray(v) ? v : []; } catch { return []; } })();
+export function pinnedNodes(rec, storage = null, nowMs = Date.now()) {
+  const own = storage ? ownPins(storage, rec.network, nowMs).ready : [];
   const all = [...(Array.isArray(rec && rec.nodes) ? rec.nodes : []), ...own].filter(u => typeof u === 'string' && NODE_URL.test(u));
   return [...new Set(all)].slice(0, 8);
+}
+
+/**
+ * A PIN IS WHAT AN ATTACKER WOULD SCRIPT (fifteenth review, 1 Dec 2026). Pinned nodes replace the public resolver, so "paste this to pin these nodes" is
+ * the cheapest way to hand a person two nodes of one attacker (A2): no resolver, no certificate, only persuasion. Like a reset of chain checks
+ * (reference.js A RESET IS WHAT AN ATTACKER WANTS), a pin the person adds (browser storage kb.nodes.<network>) therefore takes effect only when
+ *   - PIN_DELAY_MS (a day) has passed since this page first saw it (kb.nodes.seen.<network>: { url: { at, agreed } }), so a script that urges
+ *     "pin now" gets nothing now, and the bar names the pinned nodes' operators (their hosts) all day with a warning; and
+ *   - the node AGREED with the chain this page verified while it waited: it had, on its chain, the chain tip a lane check of this page proved
+ *     (notePinCheck; the loader asks once a page load). A node that disagreed is never used, until the person removes it and pins it again.
+ * Nodes a record names are part of the page's list (A1) and count at once. Returns { ready: [urls], waiting: [{ url, host, since, until, agreed }] }
+ * and records first sightings; pins no longer listed are forgotten.
+ */
+export const PIN_DELAY_MS = 24 * 3600 * 1000;
+export const PINS_SEEN_KEY = network => 'kb.nodes.seen.' + network;
+const readJson = (storage, key, empty) => { try { const v = JSON.parse(storage.getItem(key) || 'null'); return v && typeof v === 'object' ? v : empty; } catch { return empty; } };
+export function ownPins(storage, network, nowMs = Date.now()) {
+  const list = readJson(storage, NODES_KEY(network), []);
+  const own = [...new Set((Array.isArray(list) ? list : []).filter(u => typeof u === 'string' && NODE_URL.test(u)))].slice(0, 8);
+  const was = readJson(storage, PINS_SEEN_KEY(network), {}), seen = {};
+  for (const u of own) { const e = was[u]; seen[u] = e && Number.isFinite(Number(e.at)) ? { at: Number(e.at), agreed: e.agreed === true ? true : e.agreed === false ? false : null } : { at: nowMs, agreed: null }; }
+  try { storage.setItem(PINS_SEEN_KEY(network), JSON.stringify(seen)); } catch { /* storage off: nothing pinned counts either */ }
+  const hostOf = u => { try { return new URL(u.replace(/^ws/, 'http')).host; } catch { return u; } };
+  const ready = [], waiting = [];
+  for (const u of own) { const e = seen[u]; if (e.agreed === true && nowMs - e.at >= PIN_DELAY_MS) ready.push(u); else waiting.push({ url: u, host: hostOf(u), since: e.at, until: e.at + PIN_DELAY_MS, agreed: e.agreed }); }
+  return { ready, waiting };
+}
+/** Records whether a waiting pin had, on its chain, a chain tip this page's lane check proved (`agreed`); once false, it stays false. */
+export function notePinCheck(storage, network, url, agreed) {
+  const seen = readJson(storage, PINS_SEEN_KEY(network), {});
+  if (!seen[url] || seen[url].agreed === false) return;
+  seen[url].agreed = !!agreed;
+  try { storage.setItem(PINS_SEEN_KEY(network), JSON.stringify(seen)); } catch { /* storage off */ }
+}
+/** Does `node` have block `tipHash` on its chain? (for notePinCheck; false when it does not answer) */
+export async function pinAgrees(node, tipHash) {
+  try { const b = (await node.getBlock({ hash: tipHash, includeTransactions: false })).block; return !!(b && b.header && !(b.verboseData && b.verboseData.isChainBlock === false)); } catch { return false; }
+}
+/** The bar's warning while pins wait (ownPins `waiting`), or ''. */
+export function pinWarning(waiting, when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') {
+  if (!waiting || !waiting.length) return '';
+  const one = w => w.host + (w.agreed === false ? ' (it disagreed with the chain this page verified: never used)' : ' (from ' + when(w.until) + (w.agreed === true ? ', agreed with the chain' : ', if it agrees with the chain this page verifies') + ')');
+  return 'nodes you pinned, run by whoever runs ' + waiting.map(one).join(', ') + ', are not used yet. Pinned nodes replace the public resolver: anyone telling you to pin nodes may be the attacker. Remove them (browser storage kb.nodes) if you did not choose them yourself';
 }
 
 /**
@@ -233,9 +276,37 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     if (stats.lie) return;
     stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer);
     post({ kb: KB, type: 'halt', why });
-    onStatus({ ...stats });
+    if (stats.lieBy === 'feed') judgeFeed().then(() => onStatus({ ...stats })); else onStatus({ ...stats });
   };
-  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor, lightClient,
+  // THE FEED'S OWN EVIDENCE (lanefeed.js feedConflict): before a feed is blamed (and skipped by the loader), the blocks it sent with headers and a lane
+  // proof of their own are weighed against the nodes' view. If they hold and the nodes' view cannot contain them, the app stays halted with BOTH shown
+  // (lieBy 'conflict', stats.conflict) and the feed is not skipped: a reload reads it again. Meanwhile lieBy is 'judging' (the loader skips nothing).
+  const judgeFeed = async () => {
+    const ev = typeof src.evidence === 'function' ? src.evidence() : [];
+    if (!ev.length || source() !== 'feed') return;
+    stats.lieBy = 'judging';
+    let v = null;
+    try {
+      const t = lc.stats.tip, tipDaa = lc.stats.tipDaa;
+      v = await feedConflict(kaspa, { evidence: ev, laneOf: h => idx.laneOf(h), laneKey: laneKeyOf(kaspa, sub), reference: refTarget, nodes: [rpc, wit() || null],
+        nodeLane: t && t.atBlue ? { active: !!t.active, blue: t.blue, tip: t.tip, atBlue: t.atBlue } : null,
+        keptAfterDaa: tipDaa ? String(BigInt(tipDaa) - PRUNING_DEPTH_DAA + PRUNE_MARGIN_DAA) : null });
+    } catch (e) { log('weighing the feed\'s evidence failed: ' + (e.message || e)); }
+    if (v && v.conflict) {
+      const c = v.conflict, t = lc.stats.tip;
+      stats.lieBy = 'conflict'; stats.conflict = c;
+      stats.lie = 'CONFLICTING EVIDENCE. The feed (' + String(stats.source === 'feed' && src.stats ? src.stats.using : 'feed') + ') sent ' + c.why + ', with headers carrying at least the reference\'s work and a lane proof that matches its transactions; '
+        + 'the nodes show chain tip ' + String(t && t.hash || '?').slice(0, 12) + (t && t.active ? ', the lane last moved at blue score ' + t.blue : '') + '. They cannot both be the chain. '
+        + 'This page cannot tell which is (it was first told: ' + stats.lie + '). Pin nodes you trust, or ask the app\'s operator';
+      post({ kb: KB, type: 'halt', why: stats.lie });
+    } else {
+      stats.lieBy = 'feed';
+      if (v && v.fails) stats.feedEvidence = v.fails;                   // its own evidence failed: blamed as before
+    }
+  };
+  // THE WALL CLOCK (lanefeed.js tipClockProblem): every verified tip near this device's clock, at a DAA score that fits the time since the shipped header
+  const clock = { now: () => Date.now(), ref: reference && reference.header ? { ts: Number(reference.header.timestamp), daa: String(reference.header.daaScore) } : null };
+  const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor, lightClient, clock,
     onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
   // the history is proven again whenever any stretch's last block changes (a new stretch, or a block added to the newest one), not only when their
   // number does: a feed adding orders to a quiet lane's last stretch must meet a proof at its own new block
@@ -247,17 +318,18 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   await proveHistory();
   await mc.check();
   lieSink = halt;
-  if (stats.lie) { post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
+  if (stats.lie) { if (stats.lieBy === 'feed') await judgeFeed(); post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
   lc.start();
   minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
-  const sendAll = () => { if (stats.lie) return; const ev = show(marked(idx.world.ev)); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
+  const view = ev => stateView(show(marked(ev)), rr.rules);          // what the app is handed (reader rules 4: protocol.js stateView)
+  const sendAll = () => { if (stats.lie) return; const ev = view(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; post({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick }); };
   sendAll();
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
       if (stopped) break;
       proveHistory();                                                  // a new stretch began (the lane woke after a long quiet spell)
-      const ev = show(marked(idx.world.ev)), d = diffEvents(sent, ev), tick = idx.world.tick;
+      const ev = view(idx.world.ev), d = diffEvents(sent, ev), tick = idx.world.tick;
       if (d.kind === 'reset') { sent = d.events; post({ kb: KB, type: 'reset', events: sent, startTick, tick }); }
       else if (d.kind === 'append') { sent = sent.concat(d.events); post({ kb: KB, type: 'events', from: d.from, events: d.events, tick }); }
       else post({ kb: KB, type: 'tick', tick });

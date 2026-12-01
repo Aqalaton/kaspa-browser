@@ -360,9 +360,11 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
 // ---- node addresses pinned instead of the public resolver (host.js pinnedNodes): the record's first, then the person's; only encrypted sockets
 {
   const { pinnedNodes, NODES_KEY } = await import('../src/browser/host.js');
-  const store = v => ({ getItem: k => (k === NODES_KEY('testnet-10') ? v : null) });
+  // (fifteenth review: the person's pins count only once a day old and agreed with the chain: here they are, by the seen map below)
+  const agreedLongAgo = urls => JSON.stringify(Object.fromEntries(urls.map(u => [u, { at: 0, agreed: true }])));
+  const store = v => { const m = new Map([[NODES_KEY('testnet-10'), v], ['kb.nodes.seen.testnet-10', agreedLongAgo((() => { try { return JSON.parse(v); } catch { return []; } })())]]); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
   const rec = { network: 'testnet-10', nodes: ['wss://node.example.org/kaspa/testnet-10/wrpc/borsh', 'ws://node.example.org', 'https://x.org', 'wss://a b'] };
-  const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])));
+  const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])), 2 * 86400000);
   ok(l.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443,ws://localhost:17210',
     "pinned nodes: the record's, then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
   ok(pinnedNodes({ network: 'testnet-10' }, store('not json')).length === 0 && pinnedNodes({ network: 'testnet-10' }, null).length === 0, 'none pinned, or unreadable: the resolver');
@@ -370,6 +372,31 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const { nodeSourceNote } = await import('../src/browser/host.js');
   ok(/one public resolver: not independent/.test(nodeSourceNote(null)) && /resolver: not independent/.test(nodeSourceNote(['wss://a'])) && !/not independent/.test(nodeSourceNote(['wss://a', 'wss://b'])),
     'the bar marks nodes named by the resolver as not independent, and says nothing of the kind for two pinned nodes');
+}
+
+// ---- A PIN IS WHAT AN ATTACKER WOULD SCRIPT (fifteenth review, host.js ownPins): a pin the person adds waits a day, and must agree with the chain
+{
+  const H = await import('../src/browser/host.js');
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 1, 12), U = 'wss://helpful.example/kaspa/testnet-10/wrpc/borsh', V = 'wss://other.example';
+  const m = new Map([['kb.nodes.testnet-10', JSON.stringify([U, V])]]);
+  const st = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) };
+  const rec = { network: 'testnet-10' };
+  const now = H.pinnedNodes(rec, st, T0);
+  ok(now.length === 0, 'THE FIX: a node the person pins now (as "paste this to pin these nodes" would have them do) is not used now: the resolver is (before, at once)');
+  const w0 = H.ownPins ? H.ownPins(st, 'testnet-10', T0 + 60000).waiting : [];
+  const warn = H.pinWarning ? H.pinWarning(w0) : '';
+  ok(w0.length === 2 && /helpful\.example/.test(warn) && /other\.example/.test(warn) && /may be the attacker/.test(warn), '...the bar names the pinned nodes\' operators (their hosts) all the while, with the warning that whoever tells you to pin nodes may be the attacker');
+  ok(H.pinnedNodes(rec, st, T0 + 2 * DAY).length === 0, '...a day later it is still not used if it has not been checked against the chain this page verified');
+  const node = known => ({ getBlock: async ({ hash }) => { if (!known.includes(hash)) throw new Error('cannot find header'); return { block: { header: {}, verboseData: { isChainBlock: true } } }; } });
+  if (H.notePinCheck) { H.notePinCheck(st, 'testnet-10', U, await H.pinAgrees(node(['ab'.repeat(32)]), 'ab'.repeat(32))); H.notePinCheck(st, 'testnet-10', V, await H.pinAgrees(node([]), 'ab'.repeat(32))); }
+  ok(H.pinnedNodes(rec, st, T0 + DAY - 60000).length === 0 && H.pinnedNodes(rec, st, T0 + DAY + 1000).join() === U,
+    '...one that had the verified chain tip on its chain is used once a day has passed since it was first seen; one that did not have it is never used');
+  if (H.notePinCheck) H.notePinCheck(st, 'testnet-10', V, true);
+  ok(H.pinnedNodes(rec, st, T0 + 3 * DAY).join() === U, '...and a later "yes" does not undo a "no" (the person removes and pins it again to start over)');
+  m.set('kb.nodes.testnet-10', JSON.stringify([U]));
+  H.pinnedNodes(rec, st, T0 + 3 * DAY); m.set('kb.nodes.testnet-10', JSON.stringify([U, V]));
+  ok(H.ownPins(st, 'testnet-10', T0 + 3 * DAY).waiting.some(x => x.url === V && x.agreed === null && x.since === T0 + 3 * DAY), '...removing it forgets it: pinned again, it waits a day again');
+  ok(H.pinnedNodes({ network: 'testnet-10', nodes: ['wss://record.example'] }, st, T0).includes('wss://record.example'), 'nodes the app\'s record names count at once (they are part of the page, A1)');
 }
 
 // ---- A THROW IS A FORK (eleventh review): an app whose rules throw on one batch stops applying orders and tells the browser ('diverged'), which

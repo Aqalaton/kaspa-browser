@@ -5,7 +5,7 @@
 // therefore holds between browsers applying the SAME reader-rules version, and an app's record pins the one it expects (`readerRules: N`). This
 // browser applies that version's rules, or refuses to open the app's lane with a message saying so.
 //
-// The versions so far. They differ only in the c rule; the order limits and refusals are the same in both:
+// The versions so far. The order limits and refusals are the same in all; they differ in the c rule, the coin set and what state rules are handed:
 //   1  c = 1 when the coin an order's first input spends was made by ANY earlier lane transaction (1d0733f, the eighth review)
 //   2  c = 1 only when that transaction is in the SAME STRETCH (4370fcf, the ninth review): a dropped old stretch no longer changes c
 //   3  as 2, with a BOUNDED COIN SET (fourteenth review): an output joins the set of lane coins only if it is a plain Schnorr key (script version 0,
@@ -16,6 +16,10 @@
 //      after the coins were spent outside the lane. Under 3 a reader holds at most COINS_PER_TX coins for each lane transaction of the CURRENT
 //      stretch, a constant factor on what it holds for those transactions anyway (their orders). The rule is KaspaVerse's (rules 18), whose
 //      coin set this browser's rule was first adapted into.
+//   4  as 3, and what an app's STATE RULES are handed is only what the lane fixes (fifteenth review): an order whose sender is not lane-intrinsic
+//      (c = 0) reaches the app with sender null, and no proof level p; the sender as this browser proved it and how come apart, as `seen`, for
+//      showing people only (src/browser/protocol.js stateView). An app reading `a` of every order to decide its state (the canvas's cooldown does)
+//      must stay on 3, where S3 holds for it only under A5 (no re-signed copy of an order paid from outside the lane was mined).
 // A record that names no version gets the current one, and no promise across browser versions (the bar says so).
 // The blocklist (src/browser/blocklist.js) is not a reader rule for an app that declares shared state: such an app is handed every order.
 import { decodeOrder } from '../chain/sender.js';
@@ -38,13 +42,14 @@ export function readerOrder(payload) {
   return o;
 }
 
-export const READER_RULES = 3;                 // this browser's current version
+export const READER_RULES = 4;                 // this browser's current version
 export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
 export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
 export const READER_RULE_SETS = Object.freeze({
   1: Object.freeze({ cRule: 'lane', coins: 'all', from: '1d0733f' }),
   2: Object.freeze({ cRule: 'stretch', coins: 'all', from: '4370fcf' }),
   3: Object.freeze({ cRule: 'stretch', coins: 'bounded', from: 'review14' }),
+  4: Object.freeze({ cRule: 'stretch', coins: 'bounded', senders: 'intrinsic', from: 'review15' }),
 });
 const SCHNORR_COIN = /^0000(20[0-9a-f]{64}ac)$/;
 const P2PK_ANY = /^0000(20[0-9a-f]{64}ac|21[0-9a-f]{66}ab)$/;

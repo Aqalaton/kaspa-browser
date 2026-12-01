@@ -28,6 +28,7 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
  *   world                  { tick, lane, ev: [{ t, a, o, p, c? }] } (p: how the sender was proven, README "proof levels": 'chained', 'prev',
  *                          'linked' or 'mined' from a feed or archive, 'node' from a node; c: 1 when the sender is LANE-INTRINSIC, below)
  *   laneAt(back)           { hash, lane } of the block `back` before the newest (for createLaneCheck)
+ *   laneOf(hash)           the lane state right after that block, while the replay holds it (for lanefeed.js feedConflict)
  *   stretches              the lane's history between quiet spells: [{ firstTick, last: { hash, daa, lane } }]. After a quiet spell longer than
  *                          the finality depth Kaspa restarts the lane's tip, so a proof at a stretch's last block vouches for that stretch only
  *                          (createLaneCheck.checkStretches proves each one)
@@ -239,6 +240,8 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     poll,
     async catchUp(onProgress) { for (;;) { const r = await poll(); if (onProgress) onProgress(stats.blocks); if (!r.blocks) return; } },
     laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, daa: String(h.daa), lane: h.laneAfter } : null; },
+    // the lane right after block `hash`, if the replay still holds it (undefined if not): a feed's own evidence is checked against it (lanefeed.js feedConflict)
+    laneOf: hash => { for (let i = history.length - 1; i >= 0; i--) if (history[i].hash === hash) return history[i].laneAfter; return undefined; },
     get world() { return world; },
     get stretches() { return stretches; },
     get lastDaa() { return lastDaa; },

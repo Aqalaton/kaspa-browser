@@ -6,7 +6,21 @@ import { WORDS } from './bip39-english.js';
 
 // an event: { t, a, o, p, c? } (p: how its sender was proven, README "proof levels"; c: 1 when the lane itself proves the sender, below); h: 1 when
 // the blocklist marks it hidden
-const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.p && x.c === y.c && x.h === y.h && JSON.stringify(x.o) === JSON.stringify(y.o));
+const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.p && x.c === y.c && x.h === y.h && JSON.stringify(x.o) === JSON.stringify(y.o)
+  && JSON.stringify(x.seen) === JSON.stringify(y.seen));
+
+/**
+ * WHAT STATE RULES ARE HANDED (fifteenth review, 1 Dec 2026). S3 (the paper) says every honest browser that proves a stretch hands an app the same
+ * ticks, orders and lane-intrinsic senders. Until reader rules 4 the event also carried `a` for an order whose sender is NOT lane-intrinsic (c = 0),
+ * and `p`: both depend on the source (a re-signed copy mined by someone, A5; what a source still holds; the time), so an app whose state reads them
+ * (the canvas's cooldown reads `a` of every paint) was outside S3. Under reader rules 4 (`rules.senders === 'intrinsic'`) an event is
+ * { t, a, o, c, h?, seen }: `a` is the sender only when c = 1 and null otherwise, there is no `p`, and `seen: { a, p }` carries the sender as this
+ * browser proved it and how, for SHOWING people only (state rules that read it leave S3 again). Under versions 1 to 3 the events are as before.
+ */
+export function stateView(ev, rules) {
+  if (!rules || rules.senders !== 'intrinsic') return ev;
+  return ev.map(e => { const v = { t: e.t, a: e.c === 1 ? e.a : null, o: e.o, c: e.c === 1 ? 1 : 0, seen: { a: e.a === undefined ? null : e.a, p: e.p === undefined ? null : e.p } }; if (e.h) v.h = e.h; return v; });
+}
 
 /**
  * The sender a STATE RULE may grant anything by (a name, an item, a vote): `e.a` when the lane itself proves it (`e.c === 1`: the coin the order spends

@@ -94,13 +94,19 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   const ref = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/reference-header.json'), 'utf8'));
   const when = Number(ref.header.timestamp);
   const c = checkReference(k, ref, 'testnet-10', when);
-  ok(c.hash === ref.hash && c.target > 0n && c.floor === c.target * FLOOR_DRIFT, 'the shipped reference header hashes to its block and meets its proof of work; its floor is ' + FLOOR_DRIFT + ' times its target');
+  ok(c.hash === ref.hash && c.target > 0n && c.floor === c.target * 4n && checkReference(k, ref, 'testnet-10', when + 10 * 86400000).floor === c.target * FLOOR_DRIFT,
+    'the shipped reference header hashes to its block and meets its proof of work; its floor is 4 times its target on its first day, ' + FLOOR_DRIFT + ' times at ten days');
   const bent = { ...ref, header: { ...ref.header, bits: ref.header.bits + 1 } };
   ok(/does not hash/.test(throws(() => checkReference(k, bent, 'testnet-10'))), 'a reference header with an easier target written in does not hash to its block');
   ok(/not testnet-11/.test(throws(() => checkReference(k, ref, 'testnet-11'))), 'a reference header of another network is refused');
   ok(/could not be read/.test(await loadReference(k, 'testnet-10', { fetchImpl: async () => { throw new Error('404'); } }).catch(e => e.message)), 'without its reference header the page does not start a lane (fails closed)');
-  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, FLOOR_DOUBLING_MS) === 32000n && floorTarget(1000n, 0, FLOOR_MAX_AGE_MS) === 32000n && floorTarget(1000n, 5000, 0) === 16000n,
-    'the floor: x16 in the header\'s first 30 days, x32 up to 60 days, and no more generous than that (a clock before the header counts as no age)');
+  ok(floorTarget(1000n, 0, FLOOR_DOUBLING_MS - 1) === 16000n && floorTarget(1000n, 0, FLOOR_DOUBLING_MS) === 32000n && floorTarget(1000n, 0, FLOOR_MAX_AGE_MS) === 32000n && floorTarget(1000n, 5000, 0) === 4000n,
+    'the floor: x16 up to 30 days, x32 up to 60 days, and no more generous than that (a clock before the header counts as no age)');
+  {
+    const DAY = 86400000;
+    ok(floorTarget(1000n, 0, DAY - 1) === 4000n && floorTarget(1000n, 0, DAY) === 8000n && floorTarget(1000n, 0, 7 * DAY - 1) === 8000n && floorTarget(1000n, 0, 7 * DAY) === 16000n,
+      'THE FIX (margin by age): a basis under a day old gives a floor 4 times its target, under a week 8 times (before: 16 from the start), so a page visited daily accepts headers at most 16 times easier than the chain, not 64');
+  }
   ok(/too old to verify difficulty/.test(throws(() => floorTarget(1000n, 0, FLOOR_MAX_AGE_MS + 1))) && /too old to verify difficulty/.test(throws(() => checkReference(k, ref, 'testnet-10', when + FLOOR_MAX_AGE_MS + 1))),
     'a reference header more than 60 days old is refused: "this version is too old to verify difficulty" (before: the floor halved every month, 1/4096 after six)');
   ok(referenceTarget({ node: 9000n, floor: 4000n }) === 4000n && referenceTarget({ node: 3000n, floor: 4000n }) === 3000n,
@@ -292,6 +298,54 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
     ok(!!same.covered && !!same.fresh, 'both nodes at the same tip: the state is vouched for, and fresh');
     ok(!!ahead.covered && ahead.fresh === null && FRESH_DAA + 80n < NODE_LAG_MAX,
       '...the second node ' + (FRESH_DAA + 80n) + ' DAA ahead (within the minute tolerated): still vouched for, but not fresh, so a first-come or trade order waits');
+
+    // THE WALL CLOCK (fifteenth review, lanefeed.js tipClockProblem): every verified tip must be near this page's clock, at a DAA score that fits
+    // the time since the shipped header. Fails on the old code, which had no clock and vouched for a tip of any date.
+    {
+      const L = await import('../src/chain/lanefeed.js');
+      const TS = 1700000000000, all = [P, T1, T2, T3];
+      const run = async (now, ref = null) => {
+        const lies = [], lc = createLaneCheck({ kaspa: k, rpc: fakeNode(all, [T3]), witness: fakeNode(all, [T3]), laneKey, current: () => null, latest: () => null, floor: null,
+          onLie: w => lies.push(w), verifyProof: () => ({ active: false }), clock: { now: () => now, ref } });
+        await lc.check(); await lc.check();
+        return { covered: lc.stats.covered, hold: lc.stats.clockHold, lie: lies[0] || '' };
+      };
+      const fine = await run(TS + 5000), old = await run(TS + 10 * 60000), early = await run(TS - 10 * 60000);
+      ok(!!fine.covered && !old.covered && /before this device/.test(old.hold || '') && !early.covered && /ahead of this device/.test(early.hold || ''),
+        'THE FIX (wall clock): a chain tip dated ten minutes before (or after) this device\'s clock is not vouched for, so nothing is signed on it; one five seconds old is');
+      const fits = await run(TS + 5000, { ts: TS - 100000, daa: '4020' }), off = await run(TS + 5000, { ts: TS - 100000, daa: '-5980' });
+      ok(!!fits.covered && !fits.lie && /should be near/.test(off.lie), 'THE FIX (wall clock): a tip whose DAA score does not fit ten a second since the shipped header is a lie (10,000 off over 100 s); one that fits passes');
+      const tc = L.tipClockProblem;
+      ok(!!tc && tc({ ts: 1796108949261, daa: '637731863' }, 1796108956109, { ts: 1796081140640, daa: '637453725' }) === null,
+        '...the real testnet-10 tip of 1 Dec 2026 against the shipped header (10.002 a second over 7.7 hours) passes');
+    }
+    // A FEED'S OWN EVIDENCE (fifteenth review, lanefeed.js feedConflict): a feed that sends a block's own headers and lane proof is not dropped on the
+    // nodes' word: if its evidence holds and the nodes' chain cannot contain it, that is conflicting evidence (the app halts, the feed is kept).
+    {
+      const L = await import('../src/chain/lanefeed.js');
+      const X = mineHdr(P.hash, 0x207fffff, 5030n), lane = { tip: 'aa'.repeat(32), blue: String(X.header.blueScore) };
+      const ev = (h = X.header) => [{ hash: X.hash, daa: String(X.header.daaScore), blue: String(X.header.blueScore), end: { header: h, parentHash: P.hash, parentHeader: P.header, proof: {} } }];
+      const proofSays = tip => () => ({ active: true, tip, blueScore: BigInt(X.header.blueScore) });
+      const judge = (o = {}) => (L.feedConflict ? L.feedConflict(k, { evidence: ev(), laneOf: h => (h === X.hash ? lane : undefined), laneKey, reference: X.target, verifyProof: proofSays(lane.tip), ...o }) : Promise.resolve('none'));
+      const without = await judge({ nodes: [fakeNode([P, T1, T2, T3], [T3]), fakeNode([P, T1, T2, T3], [T3])] });
+      ok(!!(without && without.conflict) && without.conflict.hash === X.hash && /first node: unknown/.test(without.conflict.why),
+        'THE FIX (a feed\'s own evidence): a block the feed sent with headers at the reference\'s work and a lane proof matching its transactions, which neither node has, is CONFLICTING EVIDENCE, not a lying feed (before: the feed was dropped and the node read)');
+      const behind = await judge({ nodes: [fakeNode([P, X, T3], [T3])], nodeLane: { active: true, blue: String(X.header.blueScore - 0 + 600), tip: 'bb'.repeat(32), atBlue: '9000' } });
+      const cannot = await judge({ nodes: [fakeNode([P, X, T3], [T3])], nodeLane: { active: true, blue: '4000', tip: 'bb'.repeat(32), atBlue: '9000' } });
+      ok(behind === null && !!(cannot && cannot.conflict) && /could not follow/.test(cannot.conflict.why),
+        '...nodes that have the block on their chain, whose tip shows the lane moved later: the feed is merely behind (blamed as before); a tip showing the lane last moved BEFORE the feed\'s proven block cannot be on a chain through it: conflict');
+      const easy = await judge({ nodes: [fakeNode([P], [P])], reference: X.target / 2n });
+      const forged = await judge({ nodes: [fakeNode([P], [P])], evidence: ev({ ...X.header, nonce: String(BigInt(X.header.nonce) + 1n) }) });
+      const otherTip = await judge({ nodes: [fakeNode([P], [P])], verifyProof: proofSays('cc'.repeat(32)) });
+      ok(!!(easy && easy.fails) && /easier than the reference/.test(easy.fails) && !!(forged && forged.fails) && !!(otherTip && otherTip.fails) && /does not match/.test(otherTip.fails),
+        '...but evidence that fails (a header easier than the reference, a header that does not hash to the block, a lane proof that does not match the feed\'s blocks) leaves the feed blamed as before');
+      // the feed reader keeps what a feed sends with its blocks (`end`), for the judge above
+      const body = JSON.stringify({ removed: [], blocks: [{ hash: X.hash, daaScore: X.header.daaScore, blueScore: X.header.blueScore, parentTimestamp: '1', parentSeqCommit: 'ab'.repeat(32), txs: [], end: ev()[0].end }] });
+      const srcX = L.createLaneSource({ kaspa: k, node: {}, feeds: [{ url: 'https://feed.example', fetchImpl: async () => ({ ok: true, status: 200, text: async () => body }) }], subnetworkId: sub, network: 'testnet-10' });
+      await srcX.getVirtualChainFromBlockV2({ startHash: 'ab'.repeat(32) });
+      const kept = typeof srcX.evidence === 'function' ? srcX.evidence() : [];
+      ok(kept.length === 1 && kept[0].hash === X.hash && kept[0].end.parentHash === P.hash, '...and the feed reader keeps the headers and proof a feed sends with a block, for that judgement');
+    }
   }
 
   // signing waits for a clean check covering what the app shows (lanefeed.js stats.covered, host.js waitSignable). The proof itself is stubbed

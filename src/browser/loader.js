@@ -10,7 +10,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -91,6 +91,7 @@ function bar() {
   if (S.lane) parts.push(S.lane);
   if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>')
     + (S.nodesFrom ? ' (<span class="dim">' + esc(S.nodesFrom) + '</span>)' : ''));   // host.js nodeSourceNote: A2 is not met while the resolver names both
+  if (S.pins) parts.push('<span class="bad">' + esc(S.pins) + '</span>');
   $('status').innerHTML = asHtml(parts.join(' &middot; ') + resetNote());
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) + (outside ? ' (' + (outside.kind === 'window' ? 'signer' : outside.label) + ')' : '') : 'Log in';
   const rec = current && names[current];
@@ -111,11 +112,27 @@ function findWitness(network, again = false, pins = null) {
 }
 // node addresses pinned by the app's record or the person (host.js pinnedNodes), used instead of the public resolver; null: the resolver
 const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })()); return l.length ? l : null; };
+// PINS WAIT (host.js A PIN IS WHAT AN ATTACKER WOULD SCRIPT): the bar names waiting pins' operators with a warning; once a lane check of this page has
+// proved a chain tip, each waiting pin is asked whether it has that tip on its chain (once a page load), and the answer is kept
+let pinsChecked = false;
+async function checkPins(network, h) {
+  const st = localStore(); if (!st) return;
+  S.pins = pinWarning(ownPins(st, network).waiting); bar();
+  if (pinsChecked) return; pinsChecked = true;
+  for (let i = 0; i < 30 && !(h.stats.laneCheck && h.stats.laneCheck.tip && h.stats.laneCheck.tip.hash) && !h.halted; i++) await new Promise(r => setTimeout(r, 2000));
+  const tip = h.stats.laneCheck && h.stats.laneCheck.tip && h.stats.laneCheck.tip.hash;
+  if (!tip || h.halted) return;
+  for (const w of ownPins(st, network).waiting.filter(x => x.agreed === null)) {
+    let n = null; try { n = await connectNode(kaspa, network, { urls: [w.url], attempts: 1 }); notePinCheck(st, network, w.url, await pinAgrees(n, tip)); } catch { /* not reached: asked again next load */ }
+    if (n) try { n.disconnect().catch(() => {}); } catch { /* gone */ }
+  }
+  S.pins = pinWarning(ownPins(st, network).waiting); bar();
+}
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
 const notSignable = (h, fresh = false) => (h.historyHold ? 'nothing is signed on history no node could prove: ' + h.historyHold : h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
-  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : fresh && h.freshHold ? 'this order asks for the newest state, and ' + h.freshHold + ', so nothing was signed; try again in a moment' : NOT_COVERED);   // lanefeed.js STALL_MS, FRESHNESS
+  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : h.stats && h.stats.laneCheck && h.stats.laneCheck.clockHold ? 'nothing is signed while ' + h.stats.laneCheck.clockHold + '; check this device\'s clock, or reload to use other nodes' : fresh && h.freshHold ? 'this order asks for the newest state, and ' + h.freshHold + ', so nothing was signed; try again in a moment' : NOT_COVERED);   // lanefeed.js STALL_MS, FRESHNESS
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
 let sigMemoReady = null;              // the memo of checked signatures, opened once (sigmemo.js)
@@ -251,13 +268,14 @@ window.addEventListener('message', async e => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie && s.lieBy === 'app') S.phase = '<span class="bad">stopped</span>: this app\'s own rules threw on its orders, so its state may differ from other browsers\'; it gets no more orders and nothing more is signed for it. Reload to replay it.';
+        else if (s.lie && s.lieBy === 'conflict') S.phase = '<span class="bad">stopped on conflicting evidence</span>: this app\'s feed proved a lane the nodes\' chain cannot hold, and this page cannot tell which is the chain\'s. Nothing more is signed for it, and the feed is NOT skipped: a reload reads both again; pinning nodes you trust settles it. ' + RESET_BTN;
         else if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const hist = !h ? '' : h.proven === h.stretches ? ', <span class="ok">history proven</span> (every stretch the feed sent)'
           : ', history: ' + h.proven + ' of ' + h.stretches + ' stretches proven' + (h.gone ? ', <span class="dim">' + h.gone + ' too old to prove (nodes no longer keep those blocks: their orders reach the app marked unproven)</span>' : '');
         const rrNote = s.readerRules ? ', reader rules v' + s.readerRules.version + (s.readerRules.pinned ? '' : ' <span class="dim">(not pinned by the record: other browser versions may read it differently)</span>') : '';
-        S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
+        S.lane = s.lie && s.lieBy === 'app' ? '<span class="bad">app diverged</span>' : s.lie && s.lieBy === 'conflict' ? '<span class="bad">' + esc(s.lie) + '</span>' : s.lie ? '<span class="bad">lane proof FAILED: ' + esc(s.lie) + '</span>' : (s.feedDropped ? '<span class="bad">a feed was caught lying and dropped</span>, ' : '') + (s.laneCheck && s.laneCheck.proofs ? '<span class="ok">lane proofs ok (' + s.laneCheck.proofs + ')</span> via ' + s.source : 'lane via ' + s.source + ', <span class="dim">not yet checked against the chain</span>') + hist;
         if (!s.lie) S.lane += rrNote + (s.history && s.history.gone ? (rec.lane.unprovenHistory === 'tolerate' ? ', <span class="dim">its record tolerates unproven history</span>' : ', <span class="bad">signing held on unproven history</span>') : '');
         const ch = s.chain;                                            // the light client (src/chain/lightclient.js)
         // what judges difficulty meanwhile (lanefeed.js createLaneCheck stats.difficulty): the nodes' verified tips that count, never easier than the
@@ -272,6 +290,7 @@ window.addEventListener('message', async e => {
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
       host = h;
+      checkPins(rec.network, h);                                      // pins the person added wait a day and must agree with the chain (host.js ownPins)
     } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'diverged') {

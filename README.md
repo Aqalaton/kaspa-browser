@@ -274,6 +274,11 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   spends test KAS from a key the lane's owner provides (`KB_KEEPALIVE_KEY_FILE`), so it is the owner's to run; it is not running for the canvas.
 - **Both nodes come from one resolver** unless you pin two (`kb.nodes.<network>` in this site's storage, a JSON list of `wss://` addresses): the
   bar then says "not independent", because whoever runs the resolver could name both.
+- **A feed may send its blocks' own headers and lane proof** (`end` on a block, as an archive item ends). When such a feed and the nodes disagree
+  and the feed's evidence holds (headers at no less than the reference's work, a proof matching its blocks) while the nodes' chain cannot hold
+  that block, the app halts on CONFLICTING EVIDENCE with both shown, and the feed is not skipped. A feed without them is skipped as before.
+- **Every verified chain tip must fit the clock**: dated within 162 s of this device's clock (Kaspa allows 132 s ahead), or nothing is signed;
+  at a DAA score ten a second from the build's shipped header (within 2%), or it is a lie.
 - **Reset chain checks** (home page, and wherever a lane stops) forgets the difficulty basis, the light client's anchor and skipped feeds this
   page saved, never the wallet: the next check starts from this version's built-in header.
 - **DNS is not closed in Chromium.** A `dns-prefetch` or `preconnect` link in an app makes Chromium look a name up even though the box's policy
@@ -315,8 +320,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   cannot prove is too old for them is decided by its age in DAA score against the verified tip (Kaspa's 30-hour pruning depth), or either node's
   pruning point if that is older: one node cannot relabel a made-up recent stretch as merely old.
 - **Reader rules are versioned** (`src/lane/readerrules.js`): which transactions are orders, their limits and the lane-intrinsic rule `c`. A record
-  pins the version it expects (`"readerRules": 2`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch) or refuses
-  to open the app. Two browsers agree on an app's orders only under the same version. A transaction every reader refuses as an order costs no
+  pins the version it expects (`"readerRules": 3`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch; 3: as 2,
+  with a bounded coin set; 4, the current one: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`,
+  the sender as proven and how in `seen`, for display only) or refuses to open the app. The canvas pins 3: its cooldown reads every paint's sender. Two browsers agree on an app's orders only under the same version. A transaction every reader refuses as an order costs no
   signature check: refusals come first. An archive item's end header is checked only for its own work against the reference. A proof
   at a later block covers older history only when no quiet spell longer than the finality window comes between: then it is one stretch, proven.
 - **The two nodes come from one resolver.** Kaspa's public resolver (one service, whose hosts are under kaspa.blue, kaspa.green, kaspa.red and
@@ -324,6 +330,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   socket). So a network attacker without a valid certificate for those names cannot hand out nodes, but whoever runs the resolver, or holds such
   a certificate, can hand out two nodes of one attacker: then only the shipped difficulty floor stands. A record may pin its own nodes
   (`"nodes": ["wss://..."]`), and so may you, in browser storage: `localStorage.setItem('kb.nodes.testnet-10', JSON.stringify(['wss://...']))`.
+  A node you pin is used only a day after the page first sees it, and only if, meanwhile, it had on its chain a chain tip this page verified;
+  the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once.
   With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box

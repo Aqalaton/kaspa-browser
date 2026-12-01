@@ -16,11 +16,16 @@
 //
 // A feed block: { hash, blueScore, daaScore, parentTimestamp, parentSeqCommit, txs: [{ transactionId, version, mergeIndex, payload }] }, in chain order,
 // only blocks that accepted transactions of the lane. `parentTimestamp` is the selected parent's header timestamp (the lane tip's context uses it).
+// A block may also carry `end`: { header, parentHash, parentHeader, proof }, its own header, its selected parent's and the lane proof there (as a lane
+// archive item ends: lanearchive.js); a feed that sends them is not dropped on the nodes' word alone (feedConflict).
 import { checkInput, plainSigOf } from './sigcheck.js';
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { minedProblem } from './txproof.js';
 import { referenceTarget } from './reference.js';
 import { readerOrder } from '../lane/readerrules.js';
+// a lane archive's JSON tags for big numbers and bytes ({ $n }, { $b: hex }: lanearchive.js fromPlain), undone, for an `end` an archive passes on
+const unplain = v => (Array.isArray(v) ? v.map(unplain) : v && typeof v === 'object' ? (typeof v.$n === 'string' && Object.keys(v).length === 1 ? BigInt(v.$n)
+  : typeof v.$b === 'string' && Object.keys(v).length === 1 ? Uint8Array.from(v.$b.match(/../g) || [], h => parseInt(h, 16)) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unplain(x)]))) : v);
 const seedOf = blockHash => (typeof blockHash === 'string' && /^[0-9a-f]{8}/.test(blockHash) ? parseInt(blockHash.slice(0, 8), 16) : 0);   // luck from a block hash
 
 /** Kaspa's finality depth in blocks (testnet-10 and mainnet at 10 blocks a second): a lane entry older than this has expired. */
@@ -210,6 +215,30 @@ export const UNCHECKED_MAX = 6;
 /** The page's clock against the chain's verified tip, in ticks (DAA_PER_TICK DAA scores each): never more than CLOCK_SLACK_TICKS (a minute) ahead. */
 export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
 /**
+ * THE WALL CLOCK (fifteenth review, 1 Dec 2026). Until now nothing tied a verified tip to the time: headers mined in advance, for a branch shown at any
+ * later hour, passed every check but "the tip moved within a minute". Now each verified chain tip must also be (a) within FUTURE_MS + CLOCK_MARGIN_MS
+ * of this page's clock, either way (Kaspa itself refuses a header more than FUTURE_MS ahead of a node's clock: rusty-kaspa consensus
+ * pre_ghostdag_validation.rs, timestamp_deviation_tolerance x 1000 ms; an honest tip is seconds old), and (b) at a DAA score that fits its timestamp:
+ * DAA_PER_SECOND a second since the build's shipped header, within DAA_RATE_SLACK of the time between them and never less than DAA_SLACK (measured
+ * 1 Dec 2026: 10.002 a second since the shipped header on testnet-10, 9.998 and 9.996 over 39 and 35 hours on testnet-10 and mainnet). A tip outside
+ * (a) holds signing (the page's own clock may be wrong); one breaking (b) is a lie, since no honest chain does. What this buys: a header is usable
+ * only near the time it names, so a branch's headers cannot be mined once and shown whenever. What it does not: the attacker writes the timestamps
+ * and DAA scores, so headers mined ahead for the minutes they will be shown still pass; the price of a branch is unchanged.
+ */
+export const FUTURE_MS = 132000, CLOCK_MARGIN_MS = 30000, DAA_PER_SECOND = 10, DAA_RATE_SLACK = 0.02, DAA_SLACK = 3000n;
+/** A verified tip ({ ts: ms, daa }) against this page's clock `nowMs` and the shipped header (`ref`: { ts, daa }, or null): null, { hold: why } or { fail: why }. */
+export function tipClockProblem({ ts, daa }, nowMs, ref = null) {
+  const t = Number(ts), off = t - Number(nowMs), bound = FUTURE_MS + CLOCK_MARGIN_MS;
+  if (ref && ref.ts !== undefined && ref.daa !== undefined) {
+    const span = t - Number(ref.ts), want = BigInt(ref.daa) + BigInt(Math.round((span / 1000) * DAA_PER_SECOND)), got = BigInt(daa);
+    const slack = BigInt(Math.round(Math.abs(span / 1000) * DAA_PER_SECOND * DAA_RATE_SLACK)), d = got > want ? got - want : want - got;
+    if (d > (slack > DAA_SLACK ? slack : DAA_SLACK)) return { fail: 'its chain tip claims DAA score ' + got + ' at ' + new Date(t).toISOString() + ', but the chain makes ' + DAA_PER_SECOND + ' a second, so it should be near ' + want + ' (from this build\'s shipped header)' };
+  }
+  if (off > bound) return { hold: 'the chain tip is dated ' + Math.round(off / 1000) + ' s ahead of this device\'s clock (more than Kaspa allows): mined in advance, or this clock is wrong' };
+  if (-off > bound) return { hold: 'the chain tip is dated ' + Math.round(-off / 1000) + ' s before this device\'s clock: an old tip, or this clock is wrong' };
+  return null;
+}
+/**
  * `witness` (optional): a second node, found separately (or a function giving it, or null while it is being found). Each check it must (a) see the block just checked as a chain block, so a node showing the page
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
  * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
@@ -260,7 +289,9 @@ export function tipStepProblem(prev, cur, easiest = null) {
 // it shows is NOT on it is a lie, and the chain's difficulty is the one it verified instead of the build's floor. Until then (or while it is
 // unavailable) the two-node reference judges, as before (the nodes' tips that count, never easier than the floor; the floor alone while none counts);
 // stats.difficulty says which: 'light client', 'two-node reference', 'one-node reference' (no second node), 'floor' or 'none'.
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof }) {   // verifyProof: tests only
+// `clock` (optional): { ref: { ts, daa } of the build's shipped header, or null; now: () => ms }: every verified chain tip is judged by tipClockProblem
+// (THE WALL CLOCK, above); stats.clockHold says why signing waits, if it does.
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof, clock = null }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
   // stats.covered: what the LATEST check vouched for, for signing (src/browser/host.js signable): { tip } of the page's newest lane entry that
@@ -348,7 +379,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       }
       stats.difficulty = difficultyBy();
       if (tooEasy(hv.target) || tooEasy(pv.target)) return { bad: 'its target is far easier than the chain\'s (a branch mined at an easy target of its own)' };
-      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), blueWork: blueWorkOf(b.header), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
+      try { return { blue: BigInt(b.header.blueScore), daa: BigInt(b.header.daaScore), ts: Number(b.header.timestamp), blueWork: blueWorkOf(b.header), target: hv.target, end: verifyProof(kaspa, { proof, laneKey, blockHash: hash, header: b.header, parentHeader: p.header }) }; }
       catch (e) { return { bad: String(e.message || e) }; }
     }
     // Not on the chain: no node could prove the block (none has it, or none has it on its chain), though it is old enough to have settled everywhere
@@ -369,9 +400,13 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     return { gone: true };
   }
   const fail = (why, who) => { stats.bad++; onLie(why, who); return false; };
+  // THE WALL CLOCK (above): a verified tip far from this page's clock holds signing (clockHold); one whose DAA score does not fit its time is a lie
+  let clockHold = null;
+  const clockOf = r => { if (!clock) return null; const p = tipClockProblem({ ts: r.ts, daa: r.daa }, clock.now ? clock.now() : Date.now(), clock.ref || null); if (p && p.hold) clockHold = p.hold; return p && p.fail ? p.fail : null; };
   async function check() {
     if (busy) return null; busy = true;
     let cover;                                                         // what this check vouches for (stats.covered), if it ends clean
+    clockHold = null;
     try {
       let why = null, proved = false, atProved = null;
       stats.covered = null; stats.fresh = null;                        // until this check ends clean, nothing is vouched for
@@ -418,6 +453,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           const e = r.end;
           const step = stepTip('node', r);
           if (step) return fail('the node: ' + step, 'node');
+          const late = clockOf(r);
+          if (late) return fail('the node: ' + late, 'node');
           sinkDaa = r.daa; lone = r.target; nodeTipNow = { hash: sink, target: r.target };
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
@@ -431,7 +468,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           else cover = { tip: mine ? mine.tip : null };               // quiet: no entry, or only one older than the finality depth, as the chain shows
           behind = odd ? behind + 1 : 0;
           extra = added ? extra + 1 : 0;                               // possibly added orders: nothing is signed until a check is clean again
-          stats.tip = { hash: sink, active: e.active, behind };
+          // (with the lane there as the node proved it: a feed's own evidence is weighed against it, src/browser/host.js judgeFeed)
+          stats.tip = { hash: sink, active: e.active, behind, blue: e.active ? String(e.blueScore) : null, tip: e.active ? e.tip : null, atBlue: String(r.blue) };
           if (behind >= HIDE_CHECKS) return fail(odd, 'feed');
           if (!odd) proved = true;
         }
@@ -452,6 +490,8 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           if (!r.gone) {
             const step = stepTip('witness', r);
             if (step) return fail('the second node: ' + step, 'nodes');
+            const late = clockOf(r);
+            if (late) return fail('the second node: ' + late, 'nodes');
             if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
             wDaa = r.daa;
             // the second node's tip of the check before counts once the first node has it (a tip of this instant may not have reached it yet)
@@ -499,7 +539,9 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       stats.stalled = moved.daa !== null && now - moved.at > STALL_MS;
       // 7. what this check vouches for: only when it proved the page's lane and left no suspicion of added orders or a private branch pending
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
-      if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled) stats.covered = cover;
+      stats.clockHold = clockHold;
+      if (lastTipDaa !== null) stats.tipDaa = String(lastTipDaa);
+      if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled && !clockHold) stats.covered = cover;
       // 8. FRESHNESS (above): both tips verified now, close together, and neither shows the lane further than the page has it
       const lagNow = wDaa !== null && sinkDaa !== null ? wDaa - sinkDaa : null;
       if (stats.covered && lagNow !== null && (lagNow < 0n ? -lagNow : lagNow) <= FRESH_DAA && !behind && !hiddenW) stats.fresh = { at: now, lag: String(lagNow) };
@@ -530,6 +572,54 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     return h;
   }
   return { stats, check, checkStretches, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
+}
+
+/**
+ * A FEED'S OWN EVIDENCE (fifteenth review, 1 Dec 2026). When a feed and the nodes disagreed, the page blamed the feed, skipped it for an hour and read the
+ * node. With two nodes of one attacker (A2 unmet, the default) that threw away the one honest witness: the record's feed, showing the real lane, was
+ * dropped in favour of the attacker's branch. A feed may now send, with any block, that block's header, its selected parent's and the lane proof there
+ * (`end`: { header, parentHash, parentHeader, proof }, the shape a lane archive item ends on: lanearchive.js). Before the feed is blamed, the newest
+ * such blocks it sent are weighed (`evidence`: [{ hash, daa, blue, end }], oldest first; at most four, newest first):
+ *   - its own evidence must hold: both headers hash to their blocks and meet their proof of work, the header is the block the feed sent (its DAA and
+ *     blue scores), its target is no easier than the REFERENCE (it carries at least the work of a block at the difficulty the page judges by), and the
+ *     lane proof against it matches the lane the page rebuilt from the feed (`laneOf(hash)`). If not: { fails: why }, and the feed is blamed as before;
+ *   - if it holds, the nodes' view must be able to contain that block: each node (`nodes`) must have it on its chain (one that lacks it while every
+ *     honest node keeps it, `keptAfterDaa`, or has it off its chain, cannot), and the first node's verified lane at its chain tip (`nodeLane`: { active,
+ *     blue, tip, atBlue }, lanefeed.js stats.tip) must be one a chain through it could reach (the lane last moved no earlier, or at the same blue score
+ *     with the same tip, or quiet only after the finality depth). If not: { conflict }, two proven views of the lane that cannot both be the chain's.
+ *     The page cannot weigh the branches (it has no header chain between them, and the blue work in a header is its maker's to write), so it HALTS
+ *     and shows both, and the feed is not skipped (host.js);
+ *   - null: no evidence, or the nodes' view contains it (the feed is behind, or wrong about something newer): the feed is blamed as before.
+ * What it costs a feed to halt an app this way: one header at no less than the reference's difficulty, W under A2.
+ */
+export async function feedConflict(kaspa, { evidence = [], laneOf = () => undefined, laneKey, reference = null, nodes = [], nodeLane = null, keptAfterDaa = null, verifyProof = checkProof }) {
+  for (const ev of evidence.slice(-4).reverse()) {
+    const lane = laneOf(ev.hash), short = String(ev.hash).slice(0, 12), e = ev.end || {};
+    if (lane === undefined) continue;                                  // a block the page no longer holds (a reorganisation): says nothing
+    const hv = verifyHeader(kaspa, e.header || {}, ev.hash, e.parentHash), pv = verifyHeader(kaspa, e.parentHeader || {}, e.parentHash);
+    if (!hv.ok) return { fails: 'the header it sent for block ' + short + ' failed: ' + hv.why };
+    if (!pv.ok) return { fails: 'the parent header it sent for block ' + short + ' failed: ' + pv.why };
+    if (String(e.header.daaScore) !== String(ev.daa) || String(e.header.blueScore) !== String(ev.blue)) return { fails: 'the header it sent for block ' + short + ' is not that block (other scores)' };
+    if (reference === null || reference === undefined) return null;    // nothing to weigh it by yet
+    if (hv.target > BigInt(reference)) return { fails: 'the header it sent for block ' + short + ' is easier than the reference: it is no evidence of the chain' };
+    try { sameLane(verifyProof(kaspa, { proof: e.proof, laneKey, blockHash: ev.hash, header: e.header, parentHeader: e.parentHeader }), lane, !!lane, BigInt(ev.blue)); }
+    catch (x) { return { fails: 'its lane proof at block ' + short + ' does not match the blocks it sent: ' + String((x && x.message) || x) }; }
+    const views = [];
+    for (const n of nodes.filter(Boolean)) {
+      let b = null; try { b = (await n.getBlock({ hash: ev.hash, includeTransactions: false })).block; } catch { /* does not have it */ }
+      views.push(!(b && b.header) ? 'unknown' : b.verboseData && b.verboseData.isChainBlock === false ? 'off its chain' : 'on its chain');
+    }
+    const kept = keptAfterDaa === null || keptAfterDaa === undefined || BigInt(ev.daa) > BigInt(keptAfterDaa);
+    const missing = views.some(v => v === 'off its chain' || (v === 'unknown' && kept));
+    const bX = BigInt(ev.blue);
+    const cannotFollow = !!(nodeLane && lane) && (nodeLane.active ? (BigInt(nodeLane.blue) < bX || (BigInt(nodeLane.blue) === bX && nodeLane.tip !== lane.tip))
+      : !(nodeLane.atBlue !== null && nodeLane.atBlue !== undefined && laneExpired(bX, nodeLane.atBlue)));
+    if (!missing && !cannotFollow) return null;
+    return { conflict: { hash: ev.hash, daa: String(ev.daa), blue: String(ev.blue), target: hv.target, blueWork: blueWorkOf(e.header), lane, nodes: views, nodeLane,
+      why: missing ? 'block ' + short + ' (' + views.map((v, i) => (i ? 'second node: ' : 'first node: ') + v).join(', ') + ')'
+        : 'block ' + short + ', which the nodes\' verified chain tip could not follow (the lane there ' + (nodeLane.active ? 'last moved at blue score ' + nodeLane.blue : 'is quiet') + ', the feed\'s block is at ' + ev.blue + ')' } };
+  }
+  return null;
 }
 
 // ---- the mining block in the accepting chain block's past (sixth review, 30 Nov 2026) -------------------------------------------------------------
@@ -637,6 +727,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
   const lie = m => Object.assign(new Error(m), { lie: true });      // the feed sent something false (not merely: it is down)
   const outs = new Map();          // 'txid:index' -> { addr, spk }: plain pay-to-public-key outputs of checked lane transactions
   let held = [];                   // the chain blocks handed to the indexer, oldest first (what it holds)
+  let evidence = [];               // the newest blocks the feed sent with their own headers and lane proof (`end`), for feedConflict
   const stats = { bytes: 0, txs: 0, sigChecks: 0, chained: 0, mined: 0, polls: 0, prevChecks: 0, linked: 0, linkedByNode: 0, workOnly: 0 };
   const addrOf = spk => { const a = kaspa.addressFromScriptPublicKey(spk, network); return a ? a.toString() : null; };
 
@@ -799,6 +890,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
   return {
     stats,
     url: url,
+    evidence: () => evidence.slice(),
     async getVirtualChainFromBlockV2({ startHash }) {
       const i = held.lastIndexOf(startHash);
       if (i < 0) held = [startHash]; else held.length = i + 1;
@@ -812,6 +904,7 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         const gone = new Set(removed), k = held.findIndex(h => gone.has(h));
         if (k <= 0 || held.slice(k).some(h => !gone.has(h))) throw lie('the lane feed removed blocks that are not the newest it sent');
         held.length = k;
+        evidence = evidence.filter(x => !gone.has(x.hash));
       }
       if (fromDaa !== null && (j.blocks || []).some(b => !(Number(b.daaScore) > fromDaa))) throw lie('the lane feed answered from before the start it was given');
       const blocks = [];
@@ -823,6 +916,8 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
         if (ctx) for (let k = 1; k < ctx.txs.length; k++) if (!(ctx.txs[k].mergeIndex > ctx.txs[k - 1].mergeIndex)) throw lie('the lane feed sent positions out of order');
         blocks.push({ chainBlockHeader: { hash: b.hash, daaScore: String(b.daaScore) }, acceptedTransactions: txs, laneCtx: ctx });
         held.push(b.hash);
+        // the block's own headers and lane proof, if the feed sent them: kept, unchecked, until the feed is to be blamed (feedConflict)
+        if (b.end && typeof b.end === 'object') { evidence.push({ hash: b.hash, daa: String(b.daaScore), blue: String(b.blueScore), end: unplain(b.end) }); if (evidence.length > 8) evidence.shift(); stats.evidence = (stats.evidence || 0) + 1; }
       }
       if (held.length > 4000) held.splice(0, held.length - 4000);
       return { removedChainBlockHashes: removed, chainBlockAcceptedTransactions: blocks };
@@ -908,6 +1003,8 @@ export function createLaneSource({ kaspa, node, feeds, subnetworkId, network, fe
     getBlock: a => node.getBlock(a),
     getSeqCommitLaneProof: a => node.getSeqCommitLaneProof(a),
     ban(url) { const c = list.find(x => x.url === url); if (c) c.banned = true; },
+    // the blocks the feed in use sent with headers and a lane proof of their own (feedConflict); [] while the node is read
+    evidence() { const c = list.find(x => x.url === stats.using); return c ? c.rpc.evidence() : []; },
     async getVirtualChainFromBlockV2(args) {
       for (const c of list) {
         if (c.banned || Date.now() < c.downUntil) continue;

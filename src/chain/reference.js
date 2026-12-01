@@ -16,9 +16,10 @@
 // and nothing is stored from it.
 //
 // Generous, because difficulty moves honestly: Kaspa's difficulty adjustment follows the hash rate within minutes, and a build (or a version on
-// Arweave) may be opened weeks later. So the floor is the header's target times FLOOR_DRIFT (16) in the header's first FLOOR_DOUBLING_MS (30 days) by
-// the page's own clock, and twice that (32) in the next 30 days; on top of that EASY_FACTOR (4) applies as everywhere. So a branch must be mined at no
-// less than 1/64 of the build's difficulty in its first month and 1/128 in its second. The floor stops decaying there: a header older than
+// Arweave) may be opened weeks later. So the floor is the header's target times a margin that grows with its age by the page's own clock (FLOOR_STEPS,
+// fifteenth review: x4 under a day, x8 under a week, x16 under 30 days; before, x16 from the start), and x32 in the next 30 days; on top of that
+// EASY_FACTOR (4) applies as everywhere. So a branch must be mined at no less than 1/16 of the build's difficulty on its first day, 1/32 in its first
+// week, 1/64 in its first month and 1/128 in its second. The floor stops decaying there: a header older than
 // FLOOR_MAX_AGE_MS (60 days) is refused ("this version is too old to verify difficulty"), and that version reads no lanes until a newer build ships a
 // newer header. (Before 30 Nov 2026 the floor doubled every month without end: 1/4096 after six months.) An honest chain is refused only if its
 // difficulty fell more than 64 times within a month of the build, or 128 times within two.
@@ -37,21 +38,33 @@
 import { verifyHeader, EASY_FACTOR } from './headers.js';
 import { ANCHOR_KEY, ANCHOR_REACH_MS } from './lightclient.js';
 
-export const FLOOR_DRIFT = 16n;
+export const FLOOR_DRIFT = 16n;                 // the floor's margin for a basis one to four weeks old (FLOOR_STEPS)
+/**
+ * THE MARGIN SHRINKS FOR A RECENT BASIS (fifteenth review, 1 Dec 2026). The floor's margin is there for honest falls in difficulty since the basis was
+ * taken, so it should be no larger than the time since then allows. It was x16 whatever the basis's age, so a person who visits daily (a basis
+ * hours old) let two nodes of one attacker show headers 64 times easier than the chain, as a build a month old did. Now the margin grows with the
+ * basis's age by this page's clock: x4 under a day, x8 under a week, x16 under 30 days, x32 up to 60 (then refused, TOO_OLD). A daily visitor's
+ * page accepts headers at most 16 times easier than the chain (x4, and EASY_FACTOR on top), so a branch costs it four times what it did. The
+ * price: an honest fall of more than 16-fold within a day of the basis (unverified by the light client, which moves the basis at once) halts lanes
+ * until the basis loosens or a reset, citing the easy tips as evidence, forgets it; and two colluding nodes now lock a daily visitor's page out by
+ * raising the basis 16-fold (four days, headers up to 16 W) instead of 64-fold.
+ */
+export const FLOOR_STEPS = Object.freeze([[24 * 3600 * 1000, 4n], [7 * 24 * 3600 * 1000, 8n], [30 * 24 * 3600 * 1000, 16n]]);
 export const FLOOR_DOUBLING_MS = 30 * 24 * 3600 * 1000;
 export const FLOOR_MAX_AGE_MS = 2 * FLOOR_DOUBLING_MS;
 export const HARDEN_MS = 24 * 3600 * 1000;      // the basis may grow at most twice as hard per this much of its age, however often it is updated (nextBasis)
 export const TOO_OLD = 'this version is too old to verify difficulty: its reference header, and the newest chain tip this page has verified, are more than 60 days old, so open a newer version of the browser';
 
 /**
- * The easiest target the page takes as the reference: the shipped header's `target`, made generous for its age (`headerMs` to `nowMs`): x16 in its
- * first 30 days, x32 up to 60 days. Older: throws TOO_OLD (the floor does not keep decaying). A clock before the header counts as no age.
+ * The easiest target the page takes as the reference: the basis's `target` (the shipped header's, or the newest this page verified), made generous for
+ * its age (`headerMs` to `nowMs`, FLOOR_STEPS): x4 under a day, x8 under a week, x16 under 30 days, x32 up to 60 days. Older: throws TOO_OLD (the floor
+ * does not keep decaying). A clock before the header counts as no age.
  */
+export const floorDrift = age => { for (const [ms, d] of FLOOR_STEPS) if (age < ms) return d; return FLOOR_DRIFT * 2n; };
 export function floorTarget(target, headerMs, nowMs) {
   const age = Math.max(0, Number(nowMs) - Number(headerMs));
   if (age > FLOOR_MAX_AGE_MS) throw new Error(TOO_OLD);
-  const doublings = BigInt(Math.floor(age / FLOOR_DOUBLING_MS));
-  return BigInt(target) * FLOOR_DRIFT * (1n << (doublings > 1n ? 1n : doublings));
+  return BigInt(target) * floorDrift(age);
 }
 
 /**

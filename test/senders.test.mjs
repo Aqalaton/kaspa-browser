@@ -374,6 +374,23 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   ok(/reader rules version 99/.test(bad.refused || '') && none.version === rrMod.READER_RULES && !none.pinned && two.pinned && two.version === 2,
     'THE FIX: a record asking for reader rules this browser does not have is refused with a message; none pinned gets the current version, marked unpinned');
   const names = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/names.json'), 'utf8')).names;
+  // ---- WHAT STATE RULES ARE HANDED (fifteenth review, protocol.js stateView): under reader rules 4 an order whose sender is not lane-intrinsic
+  // (c = 0) reaches the app's state rules with sender null and no proof level; the sender as proven, and how, come apart as `seen`, for showing only
+  {
+    const P = await import('../src/browser/protocol.js');
+    const r4 = rof({ readerRules: 4 }), r3 = rof({ readerRules: 3 });
+    const ev = [{ t: 5, a: 'kaspatest:alice', o: { t: 'x' }, p: 'mined', c: 0 }, { t: 6, a: 'kaspatest:bob', o: { t: 'x' }, p: 'chained', c: 1 }];
+    const view = (e, r) => (P.stateView && r && r.rules ? P.stateView(e, r.rules) : e);
+    const v4 = view(ev, r4);
+    ok(r4.version === 4 && !r4.refused && v4[0].a === null && !('p' in v4[0]) && v4[0].c === 0 && v4[0].seen.a === 'kaspatest:alice' && v4[0].seen.p === 'mined' && v4[1].a === 'kaspatest:bob' && v4[1].c === 1 && !('p' in v4[1]),
+      'THE FIX (reader rules 4): an order whose sender is not lane-intrinsic reaches state rules with sender null and no proof level p; a lane-intrinsic one keeps its sender (the proven sender and p come apart as `seen`, for display)');
+    // one lane, two sources naming different senders for the c = 0 order (a re-signed copy mined by someone, A5)
+    const other = ev.map((e, i) => (i === 0 ? { ...e, a: 'kaspatest:mallory', p: 'linked' } : e));
+    const state = x => JSON.stringify(x.map(({ seen: _shown, ...rest }) => rest));
+    ok(state(view(ev, r4)) === state(view(other, r4)) && JSON.stringify(view(ev, r3)) !== JSON.stringify(view(other, r3)),
+      '...so two sources that name different senders for an order paid from outside the lane hand state rules the same events under 4, and different ones under 3');
+    ok(rof(names.canvas).version === 3 && rrMod.READER_RULES === 4, 'the canvas stays on reader rules 3 (its cooldown reads the sender of every paint, c = 0 or not); 4 is the current version');
+  }
   // ---- BOUNDED COIN SET (fourteenth review): reader rules 3 keep as lane coins only plain Schnorr keys of 0.1 KAS or more, the first four a
   // transaction, and only the current stretch's; 2 kept every plain output, Schnorr or ECDSA, of any value, for the whole replay
   const ecdsaSpk = '000021' + '02' + '11'.repeat(32) + 'ab';

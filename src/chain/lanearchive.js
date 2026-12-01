@@ -3,7 +3,8 @@
 // than both can be replayed only from somewhere that kept the whole history. An archive is such a place: the lane's blocks, exactly as a feed sends them,
 // posted to Arweave as a chain of signed items, each ending on a lane proof at its last block with that block's header and its selected parent's.
 //
-// The format is KaspaVerse's (its writer runs beside that game's feed); this is a port of its READER only. Nothing here is trusted because of who signed
+// The format (below) was first KaspaVerse's; this file holds a reader and, since the fifteenth review, a minimal writer of it (writeArchiveItem,
+// tools/archive-write.mjs: no upload), so the format stands on its own here. Nothing here is trusted because of who signed
 // it: the signature (by a Kaspa key the application's record names) only picks out which items to read among anything anyone posts with these tags. Each
 // item is checked here (its end: headers with real proof of work near the chain's difficulty, a lane proof, and the lane tip its blocks rebuild to; its
 // link to the item before: no gap, no other start), and every block it gives is then checked by createLaneFeedRpc (lanefeed.js) exactly as a feed's is:
@@ -124,9 +125,11 @@ export async function openArchiveItem(bytes, { id, kaspa, game, sub, trusted, ka
   if (expect) { const why = linkProblem(expect, c); if (why) throw err(why, 0, true); }
   let d = Number(c.after.daa);
   for (const b of c.blocks) { if (!(Number(b.daaScore) > d)) throw err('archive blocks out of order', 0, true); d = Number(b.daaScore); }
-  const blocks = itemBlocks(c);
-  const lane = checkArchiveEnd(kaspa, { laneKey: laneKeyOf(kaspa, c.sub), startLane: c.startLane, blocks, end: fromPlain(c.end), targetOk, finalityDepth });
+  const blocks = itemBlocks(c), end = fromPlain(c.end);
+  const lane = checkArchiveEnd(kaspa, { laneKey: laneKeyOf(kaspa, c.sub), startLane: c.startLane, blocks, end, targetOk, finalityDepth });
   if (!sameLaneState(lane, c.lane)) throw err('an archive item that names another lane tip than its blocks give', 0, true);
+  // the item's end goes with its last block, as a feed's own evidence (lanefeed.js feedConflict): read as a feed, an archive is weighed like one
+  blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], end: c.end };   // (as stored: JSON with the tags below, which lanefeed.js reads)
   return { id, n: c.n, prev: c.prev, after: c.after, startLane: c.startLane, blocks, last, lane, by: o.by };
 }
 
@@ -215,6 +218,39 @@ export function createArchiveReader({ kaspa, gateway, game, sub, trusted, kaspaV
     return { ok: status === 200, status, text: async () => text };
   }
   return { stats, answer, fetchImpl, url: 'arweave:' + gateway };
+}
+
+/** The archive's JSON tags for big numbers and bytes, the other way (fromPlain undone): bigint -> { $n }, Uint8Array -> { $b: hex }. */
+export function toPlain(v) {
+  if (typeof v === 'bigint') return { $n: v.toString() };
+  if (v instanceof Uint8Array) return { $b: hexOf(v) };
+  if (Array.isArray(v)) return v.map(toPlain);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, toPlain(x)]));
+  return v;
+}
+const gzip = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+
+/**
+ * A LANE ARCHIVE WRITER, minimal (fifteenth review, 1 Dec 2026): one item of the format above, from what a writer gathered from a node it runs: the
+ * lane's `blocks` after `after` ({ hash, daa }), exactly as a feed sends them (with `mined` proofs and `prev0`/`prev1` where it has them; headers a
+ * mining proof or parent path names go in `mh`), the lane state the item starts from (`startLane`, the previous item's `lane`, or null) and ends on
+ * (`lane`: { tip, blue }), and the `end` at the last block: { hash, header, parentHash, parentHeader, proof } (getBlock twice and
+ * getSeqCommitLaneProof). It signs archiveMessage with a Kaspa key (`privateKey`, hex; `by`: its address) and gzips. Uploading the bytes with
+ * `tags` (to Arweave, by any uploader) is left to the caller. Anyone may run it: a reader trusts no writer, only the keys a record lists, and
+ * checks every item it reads as it checks a feed (openArchiveItem). Returns { bytes, tags, content }.
+ */
+export async function writeArchiveItem({ kaspa, privateKey, by, game, sub, n, prev = null, after, startLane = null, blocks, mh = {}, end, lane, app = ARCHIVE_APP }) {
+  if (!Array.isArray(blocks) || !blocks.length) throw new Error('an archive item needs at least one lane block');
+  const last = blocks[blocks.length - 1], laneSub = String(sub).toLowerCase();
+  const content = JSON.stringify({ v: 1, game, sub: laneSub, n, prev, after: { hash: after.hash, daa: String(after.daa) }, startLane, blocks, mh, end: toPlain(end), lane });
+  const message = archiveMessage({ game, sub: laneSub, n, prev, afterHash: after.hash, lastHash: last.hash, lastDaa: String(last.daaScore), tip: lane && lane.tip, contentHash: hexOf(sha256(enc.encode(content))) });
+  const sig = kaspa.signMessage({ message, privateKey });
+  const bytes = await gzip(enc.encode(JSON.stringify({ t: 'arlane', content, by, sig })));
+  const days = []; for (let d = Math.floor(Number(after.daa) / ARCHIVE_DAY_DAA); d <= Math.floor(Number(last.daaScore) / ARCHIVE_DAY_DAA); d++) days.push(d);
+  const tags = [['App-Name', app], ['Kind', ARCHIVE_KIND], ['Game', game], ['Lane', laneSub], ['Seq', String(n)], ...(prev ? [['Prev', prev]] : []), ['After-Hash', after.hash],
+    ['After-Daa', String(after.daa)], ['First-Hash', blocks[0].hash], ['Last-Hash', last.hash], ['Last-Daa', String(last.daaScore)], ['Tip', (lane && lane.tip) || ''], ['By', by],
+    ...days.map(d => ['Day', String(d)])].map(([name, value]) => ({ name, value }));
+  return { bytes, tags, content };
 }
 
 /** A Kaspa message-signature check by address (a plain Schnorr address: its key is in its script), for openArchiveItem. */

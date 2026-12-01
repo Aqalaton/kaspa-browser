@@ -113,5 +113,21 @@ const refusal = async (bytes, opts = {}) => { try { await openArchiveItem(bytes,
     "an archive item's mining proofs get their headers and parent paths from the item's header store; previous transactions pass through as from a feed");
 }
 
+// ---- the minimal writer (fifteenth review, lanearchive.js writeArchiveItem; tools/archive-write.mjs): its items are signed and tagged as the reader
+// expects. Without a real lane proof at the end (no public fixture holds one) they are refused at the end check and nowhere before it, as the
+// test's own items above are.
+{
+  const { writeArchiveItem } = await import('../src/chain/lanearchive.js');
+  const blocks = [block(1), block(2)], after = { hash: hex(1), daa: '999' }, lane = { tip: hex(9), blue: '920' };
+  const w = writeArchiveItem ? await writeArchiveItem({ kaspa: k, privateKey: archiver.hex, by: archiver.addr, game: GAME, sub: SUB, n: 0, after, blocks, end: { hash: hex(0xdead) }, lane }) : null;
+  const e = w ? await refusal(w.bytes) : null;
+  const tag = n => (w ? (w.tags.find(t => t.name === n) || {}).value : null);
+  ok(!!w && e && e.lie && /does not end on a proof/.test(e.message) && tag('Last-Hash') === blocks[1].hash && tag('Last-Daa') === '1020' && tag('By') === archiver.addr && tag('Kind') === 'lane-archive' && tag('Day') === '0',
+    'THE WRITER: an item it writes passes the reader\'s format, key and signature checks and is held only to its end (here no lane proof), with the tags the reader searches by');
+  const tampered = w ? Uint8Array.from(zlib.gzipSync(JSON.stringify({ ...JSON.parse(zlib.gunzipSync(w.bytes)), by: stranger.addr }))) : null;
+  const e2 = tampered ? await refusal(tampered) : null;
+  ok(!!e2 && e2.lie && /does not name/.test(e2.message), '...and the reader trusts no writer: the same item claimed by a key the record does not list is refused');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane archive checks passed');
 process.exit(fails ? 1 : 0);
