@@ -85,7 +85,11 @@ What this protects, and what it does not:
 
    **A throw is a fork.** If an app's rules throw while applying a batch of orders, its state may now differ from other browsers'. `client.js`
    then stops applying orders and tells the browser (`diverged`), which halts the app like a failed check: nothing more is signed for it.
-   (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on.)
+   (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on.) An app may instead hand the library
+   its rules (`connectBrowser({ rules, onState })`): the library then applies orders one at a time, and a record saying `"onThrow": "skip"` gets
+   an order its rules throw on dropped exactly, as if never sent (a RangeError, an engine limit, still halts). The library also tells the browser
+   how long each batch took (`applied`), and the browser halts an app that has not finished a batch within max(10 s, 50 ms an order) and
+   closes its frame (`src/browser/host.js` createWatchdog).
 
    **Signing dialogs cannot be clicked through.** Sign, Allow and Seal are held until 600 ms after the dialog appears and after the pointer
    last came onto it (or the window regained focus), and until the pointer has moved on it (or Tab was pressed): a click or a double-click
@@ -172,8 +176,10 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | app | `ready` | (the browser answers with `reset`) |
 | app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on) |
 | app | `diverged` | `what`, `why` (the app's rules threw applying orders: the browser halts it) |
+| app | `applied` | `n`, `ms` (how long the last reset, batch or tick took: the watchdog) |
+| app | `skipped` | `count`, `last` (orders skipped under `onThrow: "skip"`) |
 | app | `login` | |
-| browser | `reset` | `events: [{t, a, o, p, c?}]` (tick, sender, order, proof level, lane-intrinsic sender), `startTick`, `tick` |
+| browser | `reset` | `events: [{t, a, o, p, c?}]` (tick, sender, order, proof level, lane-intrinsic sender), `startTick`, `tick`, `onThrow` |
 | browser | `events` | `from`, `events`, `tick` (new orders, appended) |
 | browser | `tick` | `tick` |
 | browser | `me` | `address` |
@@ -321,8 +327,13 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   pruning point if that is older: one node cannot relabel a made-up recent stretch as merely old.
 - **Reader rules are versioned** (`src/lane/readerrules.js`): which transactions are orders, their limits and the lane-intrinsic rule `c`. A record
   pins the version it expects (`"readerRules": 3`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch; 3: as 2,
-  with a bounded coin set; 4, the current one: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`,
-  the sender as proven and how in `seen`, for display only) or refuses to open the app. The canvas pins 3: its cooldown reads every paint's sender. Two browsers agree on an app's orders only under the same version. A transaction every reader refuses as an order costs no
+  with a bounded coin set; 4: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`, the sender as
+  proven and how in `seen`, for display only; 5, the current one: as 4, and a coin older than the finality depth leaves the set) or refuses to
+  open the app. A record that pins none is read under 1 if made before 1 Dec 2026, and refused if newer. The published canvas pins 3; its
+  rebuilt rules (canvas rules 2, not yet published) read a painter only when `c` is 1.
+- **Every stretch accounted for.** A proof at a stretch's last block says nothing of a stretch left out before it. The quiet spell before each
+  stretch is read from a node while it keeps the blocks (its chain blocks listed, the lane proved at blocks no more than the finality depth
+  apart); one no node can read holds signing as unproven history does. Two browsers agree on an app's orders only under the same version. A transaction every reader refuses as an order costs no
   signature check: refusals come first. An archive item's end header is checked only for its own work against the reference. A proof
   at a later block covers older history only when no quiet spell longer than the finality window comes between: then it is one stretch, proven.
 - **The two nodes come from one resolver.** Kaspa's public resolver (one service, whose hosts are under kaspa.blue, kaspa.green, kaspa.red and
