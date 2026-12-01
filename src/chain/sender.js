@@ -270,8 +270,21 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     });
   }
 
+  /**
+   * RE-ENTRY (src/browser/host.js reentryNeed): a lane transaction with an empty payload, paying nobody, whose change becomes the coin the next
+   * order spends. Every reader refuses it as an order, so no app sees it, but its change joins the readers' set of lane coins. In line behind
+   * earlier sends. Not with an outside signer, which signs only orders (it would ask the person for a transaction they never asked for).
+   */
+  function reenter() {
+    if (sign) return Promise.reject(new Error('an outside signer signs only orders'));
+    if (!lane) return Promise.reject(new Error('a re-entry is a lane transaction'));
+    return enqueue(async () => { if (!cur) await refreshUtxos(); if (!cur) throw new Error('no funds at ' + address); return await sendOnce([], new Uint8Array(0)); });
+  }
+
   /** Make a coin of ours out of an entry listed by the node (for `extra` above). */
   const entryOf = e => plain(e, e.amount, { transactionId: e.outpoint.transactionId, index: e.outpoint.index });
 
-  return { address, sendOrder, sendPayload, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, get balance() { return cur ? cur.amount : 0n; } };
+  return { address, sendOrder, sendPayload, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, reenter, get balance() { return cur ? cur.amount : 0n; },
+    /** the coin the next transaction spends first: { key: 'txid:index', amount }, or null (RE-ENTRY) */
+    get coin() { return cur ? { key: String(cur.outpoint.transactionId).toLowerCase() + ':' + Number(cur.outpoint.index), amount: cur.amount } : null; } };
 }

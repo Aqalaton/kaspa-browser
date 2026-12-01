@@ -10,7 +10,7 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED } from './host.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -111,31 +111,35 @@ function findWitness(network, again = false, pins = null) {
   witnessAsked = true; witness = null; S.witness = undefined; bar();
   connectWitness(kaspa, network, rpc.url, pins).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
 }
-// node addresses pinned by the app's record or the person (host.js pinnedNodes), used instead of the public resolver; null: the resolver
-const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })()); return l.length ? l : null; };
+// node addresses pinned by the app's record or the person (host.js pinnedNodes), used instead of the public resolver; null: the resolver.
+// SHIPPED: the records that came in this page's own name list (names.json): only their nodes count at once (host.js RECORD NODES)
+const SHIPPED = new WeakSet();
+const pinsOf = rec => { const l = pinnedNodes(rec, (() => { try { return window.localStorage; } catch { return null; } })(), Date.now(), { shipped: SHIPPED.has(rec) }); return l.length ? l : null; };
 // PINS WAIT (host.js A PIN IS WHAT AN ATTACKER WOULD SCRIPT): the bar names waiting pins' operators with a warning; once a lane check of this page has
 // proved a chain tip, each waiting pin is asked whether it has that tip on its chain (once a page load), and the answer is kept
 let pinsChecked = false;
-async function checkPins(network, h) {
+async function checkPins(rec, h) {
   const st = localStore(); if (!st) return;
-  S.pins = pinWarning(ownPins(st, network).waiting); bar();
+  const network = rec.network, waitingNow = () => waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) });
+  S.pins = pinWarning(waitingNow()); bar();
   if (pinsChecked) return; pinsChecked = true;
   // the tip must be one the light client verified by its header-chain work check (host.js A PIN IS CHECKED AGAINST THE WORK CHECK), not merely one the
   // lane check proved through the resolver's nodes; without a verified light client, pins keep waiting
   for (let i = 0; i < 30 && !pinCheckTip(lightClient) && !h.halted; i++) await new Promise(r => setTimeout(r, 2000));
   const tip = pinCheckTip(lightClient);
   if (!tip || h.halted) return;
-  for (const w of ownPins(st, network).waiting.filter(x => x.agreed === null)) {
+  for (const w of waitingNow().filter(x => x.agreed === null)) {
     let n = null; try { n = await connectNode(kaspa, network, { urls: [w.url], attempts: 1 }); notePinCheck(st, network, w.url, await pinAgrees(n, tip)); } catch { /* not reached: asked again next load */ }
     if (n) try { n.disconnect().catch(() => {}); } catch { /* gone */ }
   }
-  S.pins = pinWarning(ownPins(st, network).waiting); bar();
+  S.pins = pinWarning(waitingNow()); bar();
 }
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
 // THE SIGNING PREDICATE (host.js signingHold): the one condition every signature waits for, and why it is not met
 const notSignable = (h, fresh = false) => (h && typeof h.signHold === 'function' && h.signHold(fresh)) || NOT_COVERED;
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
+const laneSent = new Map();            // txid -> when this page sent that lane transaction (host.js reentryNeed `recent`)
 let sigMemoReady = null;              // the memo of checked signatures, opened once (sigmemo.js)
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
@@ -312,7 +316,7 @@ window.addEventListener('message', async e => {
       } });
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
       host = h;
-      checkPins(rec.network, h);                                      // pins the person added wait a day and must agree with the chain (host.js ownPins)
+      checkPins(rec, h);                                              // pins the person added wait a day and must agree with the chain (host.js ownPins, RECORD NODES)
     } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
     finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'applied') {
@@ -342,7 +346,12 @@ window.addEventListener('message', async e => {
     // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
     // FRESHNESS (lanefeed.js): an order whose kind the app's record lists as `lane.fresh` (a first-come name, a trade), or that the app asks for so,
     // waits for a check that found both nodes' tips close and nothing newer in the lane, at most FRESH_MS old
-    const fresh = m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
+    // VALUE (host.js VALUE NEEDS NODES YOU CHOSE): a transaction the app marks as carrying value is refused while no node is pinned, and waits for
+    // a fresh state like a first-come one: viewing never waits, but acting on what one sees with value at stake should not act on a stale view
+    const value = isValueOrder(rec, m.order, m.value === true);
+    const vr = valueRefusal({ value, pins: pinsOf(rec) });
+    if (vr) { reply({ ok: false, error: vr }); return; }
+    const fresh = value || m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
     // UNPROVEN HISTORY (host.js historyHold): while a stretch no node could prove feeds this app's state, nothing is signed for it unless its record
     // tolerates that, or the person, warned, says to go on for this opening of the app
     const hh = host.historyHold;
@@ -381,7 +390,19 @@ window.addEventListener('message', async e => {
       if (!live() || !host || host.halted) throw new Error('this app\'s lane failed a check, or you left it, before this order went out: nothing was signed');
       if (!host.crossChecked) throw new Error('this app\'s lane is no longer cross-checked by a second node: nothing was signed');
       if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) throw new Error(notSignable(host, fresh));
-      return (await senderFor(rec)).sendOrder(order);
+      const s = await senderFor(rec);
+      // RE-ENTRY (host.js reentryNeed): the page knows when its wallet's coin is not in the lane's set of lane coins; the transaction would then
+      // count for nobody. Before a value-bearing one the page first sends a re-entry (an empty lane transaction whose change the order spends);
+      // for any other, it says so on the bar
+      const need = reentryNeed({ rules: host.readerRules, coin: s.coin, inSet: host.coinIn, recent: laneSent });
+      if (need) {
+        if (value && need.canEnter && !outside) { const r0 = await s.reenter(); laneSent.set(String(r0.txId).toLowerCase(), Date.now()); S.phase = 'sent a re-entry transaction first: ' + esc(need.why); bar(); }
+        else if (value) throw new Error(need.why + (outside ? '; with an outside signer, send any other transaction of this app first (it counts for nobody, but its change becomes your lane coin)' : '; your wallet has too little to re-enter (0.11 KAS)'));
+        else { S.phase = '<span class="bad">' + esc(need.why) + '</span>'; bar(); }
+      }
+      const r = await s.sendOrder(order);
+      laneSent.set(String(r.txId).toLowerCase(), Date.now());
+      return r;
     });
     sendLine = go.catch(() => {});
     try { const r = await go; settle(r.fee); reply({ ok: true, txId: r.txId }); }
@@ -683,7 +704,7 @@ window.addEventListener('hashchange', route);
 (async () => {
   // the signer window this build uses, if any (signer.json { url }: a page on another site; docs/signer.md). Without one, extensions or this page.
   try { const sj = await (await fetch('signer.json', { cache: 'no-store' })).json(); if (sj && typeof sj.url === 'string' && sj.url) { new URL(sj.url); signerUrl = sj.url; } } catch { /* none */ }
-  try { names = (await (await fetch('names.json', { cache: 'no-store' })).json()).names || {}; }
+  try { names = (await (await fetch('names.json', { cache: 'no-store' })).json()).names || {}; for (const r of Object.values(names)) if (r && typeof r === 'object') SHIPPED.add(r); }
   catch (e) { S.phase = '<span class="bad">the name list could not be read</span>'; bar(); return; }
   // fails closed: without its blocklist the browser opens nothing
   try { blocklist = parseBlocklist(await (await fetch('blocklist.json', { cache: 'no-store' })).json()); }

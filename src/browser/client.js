@@ -108,7 +108,9 @@ export function connectBrowser({ onReset = () => {}, onEvents = () => {}, onTick
     /** with `rules`: the state the library keeps */
     get state() { return state; },
     // { fresh: true }: sign only on the newest state both nodes agree on (a first-come name, a trade): it may wait a few seconds longer
-    send: (order, { fresh = false } = {}) => ask('send', fresh ? { order, fresh: true } : { order }),
+    // { value: true }: the transaction carries value (a payment, a trade): signed only with a node the person pinned, and on a fresh state
+    // (host.js VALUE NEEDS NODES YOU CHOSE); a record may mark kinds so instead (`lane.value`)
+    send: (order, { fresh = false, value = false } = {}) => ask('send', { order, ...(fresh ? { fresh: true } : {}), ...(value ? { value: true } : {}) }),
     login: () => post({ type: 'login' }),
     // `store` (if the app's record lists it): what the app keeps between visits, per address; the answer comes to onStore
     store: { load: () => post({ type: 'store.load' }), save: value => post({ type: 'store.save', value }) },

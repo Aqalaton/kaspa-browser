@@ -403,9 +403,9 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const agreedLongAgo = urls => JSON.stringify(Object.fromEntries(urls.map(u => [u, { at: 0, agreed: true }])));
   const store = v => { const m = new Map([[NODES_KEY('testnet-10'), v], ['kb.nodes.seen.testnet-10', agreedLongAgo((() => { try { return JSON.parse(v); } catch { return []; } })())]]); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) }; };
   const rec = { network: 'testnet-10', nodes: ['wss://node.example.org/kaspa/testnet-10/wrpc/borsh', 'ws://node.example.org', 'https://x.org', 'wss://a b'] };
-  const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])), 2 * 86400000);
+  const l = pinnedNodes(rec, store(JSON.stringify(['wss://mine.example:443', 'ws://localhost:17210', 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh'])), 2 * 86400000, { shipped: true });
   ok(l.join() === 'wss://node.example.org/kaspa/testnet-10/wrpc/borsh,wss://mine.example:443,ws://localhost:17210',
-    "pinned nodes: the record's, then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
+    "pinned nodes: the record's (one shipped in the page), then the person's, wss:// only (plain ws:// only to the person's own machine), no repeats");
   ok(pinnedNodes({ network: 'testnet-10' }, store('not json')).length === 0 && pinnedNodes({ network: 'testnet-10' }, null).length === 0, 'none pinned, or unreadable: the resolver');
   // NOT INDEPENDENT (tenth review): the bar says where the two nodes came from; with fewer than two pinned, the resolver named at least one
   const { nodeSourceNote } = await import('../src/browser/host.js');
@@ -435,7 +435,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   m.set('kb.nodes.testnet-10', JSON.stringify([U]));
   H.pinnedNodes(rec, st, T0 + 3 * DAY); m.set('kb.nodes.testnet-10', JSON.stringify([U, V]));
   ok(H.ownPins(st, 'testnet-10', T0 + 3 * DAY).waiting.some(x => x.url === V && x.agreed === null && x.since === T0 + 3 * DAY), '...removing it forgets it: pinned again, it waits a day again');
-  ok(H.pinnedNodes({ network: 'testnet-10', nodes: ['wss://record.example'] }, st, T0).includes('wss://record.example'), 'nodes the app\'s record names count at once (they are part of the page, A1)');
+  ok(H.pinnedNodes({ network: 'testnet-10', nodes: ['wss://record.example'] }, st, T0, { shipped: true }).includes('wss://record.example'), 'nodes the page\'s own name list names in a record count at once (they are part of the page, A1)');
 }
 
 // ---- A THROW IS A FORK (eleventh review): an app whose rules throw on one batch stops applying orders and tells the browser ('diverged'), which
@@ -612,6 +612,36 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'THE FIX (conflict veto): a feed the person chose to go on without after a conflict halt is not read again this session (one skipped for an hour after a failed check neither)');
   const evText = (H.conflictEvidence || (() => ''))({ hash: 'ef'.repeat(32), daa: '10', blue: '9', target: 255n, blueWork: 4096n, nodes: ['unknown', 'on its chain'], nodeLane: { active: true, blue: '5', atBlue: '20' } });
   ok(/target 0xff/.test(evText) && /first node: unknown, the second node: on its chain/.test(evText) && /last moved at blue score 5/.test(evText), '...and the halt shows the evidence: ' + evText.slice(0, 120));
+}
+
+// ---- NINETEENTH REVIEW
+{
+  const H = await import('../src/browser/host.js');
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 1, 12), R = 'wss://record-node.example/kaspa/testnet-10/wrpc/borsh';
+  // RECORD NODES: a record's nodes count at once only while the record ships in the page; one from anywhere else waits as a person's pin does
+  const m = new Map(), st = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)) };
+  const rec = { network: 'testnet-10', nodes: [R] };
+  const shippedNow = H.pinnedNodes(rec, st, T0, { shipped: true }), otherNow = H.pinnedNodes(rec, st, T0, { shipped: false });
+  const waiting = H.waitingPins ? H.waitingPins(st, rec, T0 + 1000) : [];
+  if (H.notePinCheck) H.notePinCheck(st, 'testnet-10', R, true);
+  const otherLater = H.pinnedNodes(rec, st, T0 + DAY + 1000, { shipped: false }), otherEarly = H.pinnedNodes(rec, st, T0 + DAY - 60000, { shipped: false });
+  ok(shippedNow.join() === R && otherNow.length === 0 && waiting.length === 1 && waiting[0].from === 'record' && /record did not come with this page/.test(H.pinWarning(waiting))
+    && otherEarly.length === 0 && otherLater.join() === R,
+    'THE FIX (record nodes): a record shipped in the page has its nodes used at once; a record from anywhere else (the registry, once built) has them wait a day and agree with the verified chain, as a person\'s pins do, and the bar says so (before: every record\'s nodes at once)');
+  // VALUE NEEDS NODES YOU CHOSE: a value-bearing transaction is refused while both nodes come from the public resolver; a plain one still signs
+  const isValue = H.isValueOrder || (() => false), refuse = H.valueRefusal || (() => null);
+  const vrec = { network: 'testnet-10', lane: { value: ['pay', 'trade'] } };
+  const pay = isValue(vrec, { t: 'pay', to: 'x', n: 5 }), paint = isValue(vrec, { t: 'paint' }), asked = isValue(vrec, { t: 'paint' }, true);
+  ok(pay && !paint && asked && /pin a node you trust/.test(refuse({ value: true, pins: null }) || '') && refuse({ value: true, pins: ['wss://mine.example'] }) === null && refuse({ value: false, pins: null }) === null,
+    'THE FIX (value on resolver nodes): a transaction its record marks as value-bearing (lane.value), or the app sends so, is refused while no node is pinned (both from the public resolver), saying to pin one; with one pinned it signs; a plain transaction signs either way (before: every transaction signed on the resolver\'s nodes)');
+  // RE-ENTRY: the page sees its own coin is not in the set; a coin it sent in the last two minutes counts as in
+  const need = H.reentryNeed || (() => null), R6 = { senders: 'intrinsic' }, R3 = {};
+  const coin = { key: 'ab'.repeat(32) + ':0', amount: 50_000_000n };
+  const out = need({ rules: R6, coin, inSet: () => false, now: T0 }), in3 = need({ rules: R3, coin, inSet: () => false, now: T0 });
+  const pending = need({ rules: R6, coin, inSet: () => false, recent: new Map([['ab'.repeat(32), T0 - 30000]]), now: T0 });
+  const poor = need({ rules: R6, coin: { ...coin, amount: 10_500_000n }, inSet: () => false, now: T0 });
+  ok(!!out && out.canEnter === true && /count for nobody/.test(out.why) && in3 === null && pending === null && need({ rules: R6, coin, inSet: () => true, now: T0 }) === null && poor && poor.canEnter === false,
+    'THE FIX (re-entry): under reader rules 4 and later the page tells when its wallet\'s coin is not in the lane\'s coin set (its next transaction would count for nobody) and whether it can re-enter (a change of 0.11 KAS or more); not under 3, not for a coin in the set, not for the change of a transaction it sent minutes ago');
 }
 
 console.log(fails ? fails + ' FAILED' : 'all checks passed');

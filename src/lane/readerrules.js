@@ -37,7 +37,16 @@
 //      (10,000 coins down to 7,500, swept every 6,000 blue scores), with a larger cap. The price: a coin evicted is an honest wallet's lane
 //      coin as often as an attacker's. Whoever makes 50,000 coins within the finality depth evicts the oldest 12,500, and each wallet whose
 //      coin goes has c = 0 on its next order (as after a quiet spell). Coins of 0.1 KAS can be recycled outside the lane (spent there, which
-//      no reader sees), so the cost is mostly fees, not capital: one wave is some 12,500 to 25,000 transactions. 5 stays selectable.
+//      no reader sees), so the cost is fees, not capital (nineteenth review, checked against rusty-kaspa v2.1.0, 01b532e8): a lane transaction
+//      making four coins from one input has a compute mass of 3,374 grams (0.0034 KAS at the minimum 100 sompi a gram, which counts compute
+//      and transient mass only: mining/src/mempool/check_transaction_standard.rs) and spending the four outside the lane in one transaction
+//      4,978 (0.0050 KAS): 0.0021 KAS a coin. But its KIP-9 storage mass is about 400,000 grams (10^12 / 10^7 for each 0.1 KAS output:
+//      consensus/core/src/mass/mod.rs calc_storage_mass), four-fifths of a block's storage limit of 500,000 (consensus/core/src/config/
+//      params.rs), the only per-transaction limit nodes apply (mining/src/mempool/check_transaction_limits.rs; the SDK's own generator at that
+//      tag refused above 100,000, wallet/core/src/tx/mass.rs): at most one a block, ten a second, and last in line, as its fee rate counts the
+//      storage mass. Four inputs to four outputs of like value avoid the storage mass (6,622 + 6,214 grams: 0.0032 KAS a coin), with no such
+//      bound. Filling the set from empty, 50,000 coins, costs some 105 KAS; each later wave of 12,500 coins some 26 KAS. Since the set is the
+//      same in every reader, the page sees when its own coin has gone and re-enters (src/browser/host.js RE-ENTRY). 5 stays selectable.
 // MANDATORY PINNING (sixteenth review). A record that names no version was read under the browser's current version, so the same record read
 // differently in each browser version. From the sixteenth review one created before PIN_REQUIRED_FROM got version 1, a fixed meaning, with a
 // warning; one created on or after it was refused.

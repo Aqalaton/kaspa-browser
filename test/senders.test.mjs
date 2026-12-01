@@ -454,6 +454,19 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     const c5 = await pinned([bA, bB, bC], 5), c6 = await capped([bA, bB, bC], 6, 4).catch(e => ({ err: e }));
     ok(cOf(c5, 'oldcoin') === 1 && cOf(c5, 'newcoin') === 1 && c5.stats.coinsMax >= 8 && c6.stats && c6.stats.evicted === 5 && cOf(c6, 'oldcoin') === 0 && cOf(c6, 'newcoin') === 1,
       'THE FIX (coin cap, reader rules 6): at the first lane block of a new 6,000-blue-score window a set over its cap (4 here, 8 held) loses its oldest coins (by blue score, then outpoint) down to 3, so an order spending an evicted coin is not lane-intrinsic (c = 1 under 5, which holds ' + c5.stats.coinsMax + '); evicted under 6: ' + (c6.stats && c6.stats.evicted));
+    // RE-ENTRY (nineteenth review): the page holds the same set, so it sees its own coin evicted (hasCoin), and an empty lane transaction spending
+    // that coin (no reader takes it as an order: no app sees it) makes the change the next order spends, lane-intrinsically
+    const H19 = await import('../src/browser/host.js');
+    const upToC = await capped([bA, bB, bC], 6, 4).catch(e => ({ err: e }));
+    const has = k2 => (typeof upToC.hasCoin === 'function' ? upToC.hasCoin(k2) : true);
+    const seenOut = !has(ida + ':2') && has(idb + ':2');
+    const need = (H19.reentryNeed || (() => null))({ rules: rrMod.READER_RULE_SETS[6], coin: { key: ida + ':2', amount: '200000000' }, inSet: has });
+    const enter = (() => { const t = orderTx({ t: 'x' }, coinA, { transactionId: ida, index: 2 }); t.payload = ''; return resign(t, coinA); })(), idE = txIdOf(k, enter);
+    const after = orderTx({ t: 'register', name: 'reentered' }, coinA, { transactionId: idE, index: 0 }), direct = orderTx({ t: 'register', name: 'direct' }, coinA, { transactionId: ida, index: 3 });
+    const bD = blk('d4'.repeat(32), 6200, 6205, [{ transactionId: idE, mergeIndex: 1, tx: enter, prev0: fa }, { transactionId: txIdOf(k, after), mergeIndex: 2, tx: after, prev0: enter }, { transactionId: txIdOf(k, direct), mergeIndex: 3, tx: direct, prev0: fa }]);
+    const c6e = await capped([bA, bB, bC, bD], 6, 4).catch(e => ({ err: e }));
+    ok(seenOut && !!need && cOf(c6e, 'reentered') === 1 && cOf(c6e, 'direct') === 0 && c6e.world && c6e.world.ev.every(e => e.o.t !== 'x'),
+      'THE FIX (re-entry): under reader rules 6 the page sees its evicted coin is not in the set and says so; a re-entry (an empty lane transaction spending it, never handed to the app) makes a coin the next order spends lane-intrinsically (c = 1), while an order spending an evicted coin directly counts for nobody (c = 0)');
     const ev = (rrMod.capEvictions || (() => null));
     const ents = [['bb:0', { b: '7' }], ['aa:1', { b: '7' }], ['cc:0', { b: '5' }], ['dd:0', { b: '9' }], ['ee:0', { b: '8' }]];
     const one = ev(ents, 4, 3), two = ev([...ents].reverse(), 4, 3);

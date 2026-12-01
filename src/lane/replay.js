@@ -279,6 +279,15 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     laneAt: (back = 2) => { const h = history[history.length - 1 - back]; return h && h.laneAfter !== undefined ? { hash: h.hash, daa: String(h.daa), lane: h.laneAfter } : null; },
     // the lane right after block `hash`, if the replay still holds it (undefined if not): a feed's own evidence is checked against it (lanefeed.js feedConflict)
     laneOf: hash => { for (let i = history.length - 1; i >= 0; i--) if (history[i].hash === hash) return history[i].laneAfter; return undefined; },
+    // RE-ENTRY (nineteenth review): is the coin 'txid:index' in this reader's set of lane coins, and not yet past its age (reader rules 5)? The page
+    // asks before a transaction of its own, whose sender is lane-intrinsic only if its first input spends such a coin (host.js reentryNeed)
+    // `nowBlue` (optional): the chain's blue score now; a lane quiet for more than the finality depth starts a new stretch, whose set is empty
+    hasCoin: (key, nowBlue = null) => {
+      const v = outs.get(String(key).toLowerCase());
+      if (!v) return false;
+      if (nowBlue !== null && nowBlue !== undefined && world.lane && laneExpired(world.lane.blue, nowBlue)) return false;
+      return !rules.expire || v.b === undefined || !world.lane || !laneExpired(v.b, nowBlue ?? world.lane.blue);
+    },
     get world() { return world; },
     get stretches() { return stretches; },
     get lastDaa() { return lastDaa; },

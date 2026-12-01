@@ -88,6 +88,16 @@ What this protects, and what it does not:
    first-come name, a trade), or that the app sends with `kb.send(order, { fresh: true })`, waits for a check at most 15 s old that found both
    nodes' verified tips within about 10 s of each other and neither showing the lane further than the page has it.
 
+   **Value needs a node you chose.** An order whose kind the record lists in `lane.value` (a payment, a trade), or that the app sends with
+   `kb.send(order, { value: true })`, is fresh as above and, while no node is pinned (both named by the public resolver, whose operator could
+   show you a false state), refused with a message saying to pin one. Other orders still sign, with the bar's warning.
+
+   **Re-entry.** Under reader rules 4 and later only an order whose first input spends a coin in every reader's set of lane coins has a sender
+   for the app's state rules. The page holds the same set, so it knows when the wallet's coin is not in it (never made in the lane, expired
+   after 12 hours, or evicted by a flood under 6): before a value-bearing order it first sends a re-entry, a lane transaction with an empty
+   payload (no app sees it) whose change the order then spends; before any other order it says so on the bar. With an outside signer it does
+   not re-enter by itself (the signer signs only orders): send any other order first.
+
    **A throw is a fork.** If an app's rules throw while applying a batch of orders, its state may now differ from other browsers'. `client.js`
    then stops applying orders and tells the browser (`diverged`), which halts the app like a failed check: nothing more is signed for it.
    (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on. The canvas's rules cannot throw on
@@ -181,7 +191,7 @@ Messages are `postMessage`s carrying `kb: 1`. An app uses `src/browser/client.js
 | From | Type | Fields |
 |---|---|---|
 | app | `ready` | (the browser answers with `reset`) |
-| app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on) |
+| app | `send` | `id`, `order`, `fresh?` (sign only on the newest state both nodes agree on), `value?` (refused unless a node is pinned; fresh) |
 | app | `diverged` | `what`, `why` (the app's rules threw applying orders: the browser halts it) |
 | app | `applied` | `n`, `ms` (how long the last reset, batch or tick took: the watchdog) |
 | app | `skipped` | `count`, `last` (orders skipped under `onThrow: "skip"`) |
@@ -367,7 +377,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   a certificate, can hand out two nodes of one attacker: then only the shipped difficulty floor stands. A record may pin its own nodes
   (`"nodes": ["wss://..."]`), and so may you, in browser storage: `localStorage.setItem('kb.nodes.testnet-10', JSON.stringify(['wss://...']))`.
   A node you pin is used only a day after the page first sees it, and only if, meanwhile, it had on its chain a chain tip this page verified;
-  the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once.
+  the bar names it all day, with a warning: "pin these nodes" is what an attacker would tell you. A record's nodes count at once only
+  while the record came in the page's own name list (`public/names.json`); a record from anywhere else (the registry, once built) has its
+  nodes wait in the same way.
   With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box

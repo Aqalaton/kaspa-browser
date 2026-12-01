@@ -61,11 +61,15 @@ export async function connectWitness(kaspa, networkId, avoidUrl, urls = null) {
  */
 export const NODES_KEY = network => 'kb.nodes.' + network;
 const NODE_URL = /^(wss:\/\/[a-z0-9.-]+(:\d{1,5})?|ws:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?)(\/[^\s]*)?$/i;
-export function pinnedNodes(rec, storage = null, nowMs = Date.now()) {
+// `shipped`: the record came in the page's own name list (public/names.json), so its nodes are part of the page (A1) and count at once. A record
+// from anywhere else (the registry, once built) is not: its nodes wait like the person's own pins (RECORD NODES, below). The default is the safe one.
+export function pinnedNodes(rec, storage = null, nowMs = Date.now(), { shipped = false } = {}) {
   const own = storage ? ownPins(storage, rec.network, nowMs).ready : [];
-  const all = [...(Array.isArray(rec && rec.nodes) ? rec.nodes : []), ...own].filter(u => typeof u === 'string' && NODE_URL.test(u));
+  const fromRec = shipped ? nodeList(rec && rec.nodes) : storage ? recordPins(storage, rec, nowMs).ready : [];
+  const all = [...fromRec, ...own].filter(u => typeof u === 'string' && NODE_URL.test(u));
   return [...new Set(all)].slice(0, 8);
 }
+const nodeList = l => [...new Set((Array.isArray(l) ? l : []).filter(u => typeof u === 'string' && NODE_URL.test(u)))].slice(0, 8);
 
 /**
  * A PIN IS WHAT AN ATTACKER WOULD SCRIPT (fifteenth review, 1 Dec 2026). Pinned nodes replace the public resolver, so "paste this to pin these nodes" is
@@ -75,8 +79,9 @@ export function pinnedNodes(rec, storage = null, nowMs = Date.now()) {
  *     "pin now" gets nothing now, and the bar names the pinned nodes' operators (their hosts) all day with a warning; and
  *   - the node AGREED with the chain this page verified while it waited: it had, on its chain, the chain tip a lane check of this page proved
  *     (notePinCheck; the loader asks once a page load). A node that disagreed is never used, until the person removes it and pins it again.
- * Nodes a record names are part of the page's list (A1) and count at once. Returns { ready: [urls], waiting: [{ url, host, since, until, agreed }] }
- * and records first sightings; pins no longer listed are forgotten.
+ * Nodes a record in the page's own name list names are part of the page (A1) and count at once; a record from anywhere else goes through the same
+ * admission (RECORD NODES, below). Returns { ready: [urls], waiting: [{ url, host, since, until, agreed, from: 'you' }] } and records first
+ * sightings; pins no longer listed are forgotten.
  */
 export const PIN_DELAY_MS = 24 * 3600 * 1000;
 export const PINS_SEEN_KEY = network => 'kb.nodes.seen.' + network;
@@ -87,17 +92,42 @@ export function ownPins(storage, network, nowMs = Date.now()) {
   const was = readJson(storage, PINS_SEEN_KEY(network), {}), seen = {};
   for (const u of own) { const e = was[u]; seen[u] = e && Number.isFinite(Number(e.at)) ? { at: Number(e.at), agreed: e.agreed === true ? true : e.agreed === false ? false : null } : { at: nowMs, agreed: null }; }
   try { storage.setItem(PINS_SEEN_KEY(network), JSON.stringify(seen)); } catch { /* storage off: nothing pinned counts either */ }
-  const hostOf = u => { try { return new URL(u.replace(/^ws/, 'http')).host; } catch { return u; } };
+  return admitted(own, seen, nowMs, 'you');
+}
+const hostOf = u => { try { return new URL(u.replace(/^ws/, 'http')).host; } catch { return u; } };
+function admitted(urls, seen, nowMs, from) {
   const ready = [], waiting = [];
-  for (const u of own) { const e = seen[u]; if (e.agreed === true && nowMs - e.at >= PIN_DELAY_MS) ready.push(u); else waiting.push({ url: u, host: hostOf(u), since: e.at, until: e.at + PIN_DELAY_MS, agreed: e.agreed }); }
+  for (const u of urls) { const e = seen[u]; if (e.agreed === true && nowMs - e.at >= PIN_DELAY_MS) ready.push(u); else waiting.push({ url: u, host: hostOf(u), since: e.at, until: e.at + PIN_DELAY_MS, agreed: e.agreed, from }); }
   return { ready, waiting };
 }
+/**
+ * RECORD NODES (nineteenth review, 1 Dec 2026). A record's nodes replace the public resolver as the person's pins do. That they count at once is
+ * safe only while records ship in the page (public/names.json, covered by A1): whoever could change that list could change the page. A record
+ * from anywhere else, such as the registry of section 11 once built, is as easy to script as "pin these nodes", so its nodes go through the same
+ * admission: a day after this page first saw them, and only if each had on its chain a tip the work check verified (notePinCheck). Sightings are
+ * kept per network under RECORD_PINS_SEEN_KEY, the newest 64, and never forgotten while listed, so moving between apps does not restart the day.
+ */
+export const RECORD_PINS_SEEN_KEY = network => 'kb.nodes.rec.seen.' + network;
+export function recordPins(storage, rec, nowMs = Date.now()) {
+  const list = nodeList(rec && rec.nodes), network = rec && rec.network;
+  if (!list.length) return { ready: [], waiting: [] };
+  const seen = readJson(storage, RECORD_PINS_SEEN_KEY(network), {});
+  for (const u of list) { const e = seen[u]; seen[u] = e && Number.isFinite(Number(e.at)) ? { at: Number(e.at), agreed: e.agreed === true ? true : e.agreed === false ? false : null } : { at: nowMs, agreed: null }; }
+  const keep = Object.entries(seen).sort((x, y) => y[1].at - x[1].at).slice(0, 64);
+  try { storage.setItem(RECORD_PINS_SEEN_KEY(network), JSON.stringify(Object.fromEntries(keep))); } catch { /* storage off: nothing counts either */ }
+  return admitted(list, seen, nowMs, 'record');
+}
+/** Every pin still waiting for this app: the person's, and the record's unless it shipped in the page (for the bar and the loader's check). */
+export const waitingPins = (storage, rec, nowMs = Date.now(), { shipped = false } = {}) =>
+  [...ownPins(storage, rec.network, nowMs).waiting, ...(shipped ? [] : recordPins(storage, rec, nowMs).waiting)];
 /** Records whether a waiting pin had, on its chain, a chain tip this page's lane check proved (`agreed`); once false, it stays false. */
 export function notePinCheck(storage, network, url, agreed) {
-  const seen = readJson(storage, PINS_SEEN_KEY(network), {});
-  if (!seen[url] || seen[url].agreed === false) return;
-  seen[url].agreed = !!agreed;
-  try { storage.setItem(PINS_SEEN_KEY(network), JSON.stringify(seen)); } catch { /* storage off */ }
+  for (const key of [PINS_SEEN_KEY(network), RECORD_PINS_SEEN_KEY(network)]) {   // the person's pins, and a record's (RECORD NODES)
+    const seen = readJson(storage, key, {});
+    if (!seen[url] || seen[url].agreed === false) continue;
+    seen[url].agreed = !!agreed;
+    try { storage.setItem(key, JSON.stringify(seen)); } catch { /* storage off */ }
+  }
 }
 /** Does `node` have block `tipHash` on its chain? (for notePinCheck; false when it does not answer) */
 export async function pinAgrees(node, tipHash) {
@@ -107,7 +137,9 @@ export async function pinAgrees(node, tipHash) {
 export function pinWarning(waiting, when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') {
   if (!waiting || !waiting.length) return '';
   const one = w => w.host + (w.agreed === false ? ' (it disagreed with the chain this page verified: never used)' : ' (from ' + when(w.until) + (w.agreed === true ? ', agreed with the chain' : ', if it agrees with the chain this page verifies') + ')');
-  return 'nodes you pinned, run by whoever runs ' + waiting.map(one).join(', ') + ', are not used yet. Pinned nodes replace the public resolver: anyone telling you to pin nodes may be the attacker. Remove them (browser storage kb.nodes) if you did not choose them yourself';
+  const mine = waiting.filter(w => w.from !== 'record'), recs = waiting.filter(w => w.from === 'record');
+  return [mine.length && 'nodes you pinned, run by whoever runs ' + mine.map(one).join(', ') + ', are not used yet. Pinned nodes replace the public resolver: anyone telling you to pin nodes may be the attacker. Remove them (browser storage kb.nodes) if you did not choose them yourself',
+    recs.length && 'nodes this app\'s record names, run by whoever runs ' + recs.map(one).join(', ') + ', are not used yet: the record did not come with this page, so its nodes wait as pins do'].filter(Boolean).join('. ');
 }
 
 /**
@@ -120,6 +152,43 @@ export function nodeSourceNote(pins) {
   if (n >= 2) return "both nodes pinned (by the app's record or by you)";
   if (n === 1) return 'second node named by the public resolver: not independent of it';
   return 'both nodes named by one public resolver: not independent (pin your own nodes)';
+}
+
+/**
+ * VALUE NEEDS NODES YOU CHOSE (nineteenth review, 1 Dec 2026). With no node pinned, both nodes come from Kaspa's one public resolver and A2 is not
+ * met: whoever runs it can show a visitor it picks a false state for a few W of mining an hour (the paper's section 6.4). A transaction an app
+ * marks as value-bearing (its record's `lane.value`, a list of kinds, or send(o, { value: true })) is the one a false state turns into a loss,
+ * so it is refused there, saying to pin nodes; plain transactions still sign, with the bar's warning. One admitted pin is enough: the second node
+ * may come from the resolver, as long as the person's (or the page's) node is honest. A value-bearing transaction also waits for a fresh state.
+ */
+export const isValueOrder = (rec, order, asked = false) => asked === true
+  || !!(rec && rec.lane && Array.isArray(rec.lane.value) && order && typeof order.t === 'string' && rec.lane.value.includes(order.t));
+export function valueRefusal({ value, pins }) {
+  if (!value || (Array.isArray(pins) && pins.length >= 1)) return null;
+  return 'this app marks this transaction as carrying value, and both nodes were named by Kaspa\'s one public resolver, whose operator could show '
+    + 'you a false state: nothing of value is signed until you pin a node you trust (browser storage kb.nodes.<network>; a pin counts a day after '
+    + 'you add it, once it agrees with the chain this page verified). Other transactions still sign';
+}
+
+/**
+ * RE-ENTRY (nineteenth review, 1 Dec 2026). Under reader rules 4 and later an app's state rules see a sender only for a lane-intrinsic transaction:
+ * its first input spends a coin in every reader's set of lane coins. A wallet's coin leaves that set when its stretch ends, when it is older than
+ * the finality depth (5), or when a flood evicts it (6), and the next transaction then counts for nobody, silently. The page holds the same set,
+ * so it can tell first: reentryNeed says why the wallet's coin `coin` ({ key: 'txid:index', amount }) is not in it, or null. `inSet(key)`: the
+ * replay's hasCoin; `recent`: Map txid -> when this page sent that lane transaction (its change joins the set once mined, so a coin a page sent
+ * in the last RECENT_MS counts as in: a coin minutes old is the newest, the last a cap evicts). The remedy (loader.js) is a re-entry: a lane
+ * transaction with an empty payload, which every reader refuses as an order (so no app ever sees it) but whose change joins the set; the next
+ * transaction spends that change. It needs a change of at least COIN_MIN_SOMPI and costs one fee (about 0.0017 KAS, the paper's section 7).
+ */
+export const RECENT_MS = 120000;
+export function reentryNeed({ rules, coin, inSet, recent = null, now = Date.now(), minSompi = 10_000_000n }) {
+  if (!rules || rules.senders !== 'intrinsic' || !coin || !coin.key || typeof inSet !== 'function') return null;
+  if (inSet(coin.key)) return null;
+  const sent = recent && recent.get(String(coin.key).split(':')[0].toLowerCase());
+  if (sent !== undefined && now - sent < RECENT_MS) return null;
+  let amount = 0n; try { amount = BigInt(coin.amount); } catch { /* unknown: too small */ }
+  return { why: 'your wallet\'s coin is not in this lane\'s set of lane coins (it was never made in the lane, or it expired, or a flood evicted it), so your next transaction would count for nobody',
+    canEnter: amount >= minSompi + 1_000_000n };
 }
 
 export const WITNESS_WAIT_MS = 15000;      // how long a lane waits for the second node before judging difficulty without it
@@ -504,6 +573,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // signed. Blamed on the app, so no feed is skipped and no node is suspected.
   const diverged = why => halt('the app\'s own rules threw while applying its orders (' + String(why || '').slice(0, 160) + '): its state may now differ from other browsers\', so it is stopped. Reload to replay it', 'app');
   return { stats, resend: sendAll, waitSignable, diverged,
+    /** RE-ENTRY: is the coin 'txid:index' in this reader's set of lane coins now? and the reader rules this lane is read under */
+    coinIn: key => idx.hasCoin(key, lc.stats.tip && lc.stats.tip.atBlue ? lc.stats.tip.atBlue : null), readerRules: rr.rules,
     /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
     /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
