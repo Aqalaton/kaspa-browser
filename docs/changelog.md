@@ -3,6 +3,36 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 15 (1 Dec 2026): `c9bafce` and the commit adding this entry
+
+- **A feed's own evidence** (`lanefeed.js` feedConflict, `host.js` judgeFeed, `loader.js`): a feed may send, with a block, its header, its
+  selected parent's and the lane proof there (`end`, the shape an archive item ends on; archives now pass theirs on). Before a feed is blamed,
+  its newest four such blocks are weighed. If the evidence holds (headers at no less than the reference's work, a proof matching the lane
+  rebuilt from the feed) and the nodes' chain cannot hold the block (neither node has it on its chain, or the first node's verified tip shows
+  the lane where no chain through it could), the app halts on CONFLICTING EVIDENCE with both shown, and the feed is not skipped. Before, the
+  nodes' word decided: with two nodes of one attacker the honest feed was dropped. The canvas's feed sends no headers yet.
+- **The wall clock** (`lanefeed.js` tipClockProblem): every verified chain tip must be dated within 162 s of the device's clock (Kaspa allows
+  132 s ahead), or nothing is signed, and carry a DAA score ten a second from the shipped header's (2%, at least 3,000), or it is a lie.
+  Measured 1 Dec 2026: 10.002 a second since the shipped header, 9.998 and 9.996 over 39 and 35 hours (testnet-10, mainnet).
+- **The floor's margin by the basis's age** (`reference.js` FLOOR_STEPS): x4 under a day, x8 under a week, x16 under 30 days, x32 to 60
+  (was x16 from the start). Against a daily visitor a branch costs 3.75 W an hour (was 0.94 W); a lockout now needs a 16-fold raise (four
+  days, headers up to 16 W), and an unverified honest fall over 16-fold within a day of the basis halts lanes.
+- **Pins wait** (`host.js` ownPins, notePinCheck, pinWarning; `loader.js`): a node the person pins is used only a day after the page first
+  sees it, and only if it had on its chain a tip this page's lane check proved; the bar names waiting pins' hosts with a warning that
+  "pin these nodes" is what an attacker would say. A record's nodes count at once.
+- **Reader rules 4** (`readerrules.js`, `protocol.js` stateView), the current version: an order whose sender is not lane-intrinsic reaches
+  state rules with `a: null` and no `p`; the proven sender and how come apart as `seen`, for display. The canvas stays on 3 (its cooldown
+  reads every paint's sender, so S3 covers it only under A5).
+- **An archive writer** (`lanearchive.js` writeArchiveItem, `tools/archive-write.mjs`): the format no longer depends on KaspaVerse's writer;
+  it signs, gzips and tags an item, and uploads nothing.
+- **Nested frames measured** (`tools/nested-frames.mjs`): a blank, about:blank, srcdoc or javascript: frame nested in the box reaches no
+  WebRTC and runs no code in Chromium 159, WebKit and Firefox 161 (a blank frame gets an opaque origin of its own); the unsandboxed control
+  leaked through each (STUN reached in Chromium and Firefox). No fix was needed.
+- `tools/old-code-check.mjs`: the six claims of `c9bafce` (37 in all, all reproduced).
+- The paper: the claim under A1, A2 and A8; S2 as a prefix with a staleness bound; the race probability derived; prices by the basis's age;
+  W as a miner's opportunity cost; the panel's dimming a cue, not a boundary; ENS and Namecoin commit-reveal cited; the canvas's S3
+  assumption stated next to A7; one signature-check figure (7 to 10 ms on an i5-8250U); the archive writer described here.
+
 ## Round 14 (1 Dec 2026): `7e4bd19` and the commit adding this entry
 
 - **Reader rules 3, a bounded coin set** (`src/lane/readerrules.js` coinOutputs, `replay.js`): an output joins the set of lane coins only if

@@ -47,6 +47,12 @@ export const FIXES = [
   { commit: '7e4bd19', what: 'without evidence of a lockout, a reset of chain checks is only scheduled, a day later', test: 'test/lane.test.mjs', check: /THE FIX: with no evidence of a lockout/ },
   { commit: '7e4bd19', what: 'an anchor older than nodes keep is evidence, and that reset forgets the anchor only', test: 'test/lane.test.mjs', check: /THE FIX: an anchor older than nodes keep is evidence/ },
   { commit: '7e4bd19', what: 'easy tips both nodes know are evidence, and that reset forgets the basis only', test: 'test/lane.test.mjs', check: /THE FIX: tips both nodes know far easier than the floor/ },
+  { commit: 'c9bafce', what: 'a feed whose own headers and lane proof hold, at a block the nodes cannot hold, halts on conflicting evidence instead of being dropped', test: 'test/lane.test.mjs', check: /THE FIX \(a feed.s own evidence\)/ },
+  { commit: 'c9bafce', what: 'a chain tip dated far from the clock of the device is not vouched for', test: 'test/lane.test.mjs', check: /THE FIX \(wall clock\): a chain tip dated ten minutes/ },
+  { commit: 'c9bafce', what: 'a chain tip whose DAA score does not fit the time since the shipped header is a lie', test: 'test/lane.test.mjs', check: /THE FIX \(wall clock\): a tip whose DAA score/ },
+  { commit: 'c9bafce', what: 'the margin of the floor is x4 for a basis under a day old, x8 under a week', test: 'test/lane.test.mjs', check: /THE FIX \(margin by age\)/ },
+  { commit: 'c9bafce', what: 'a node the person pins is not used for a day, nor unless it agreed with the verified chain', test: 'test/browser.test.mjs', check: /THE FIX: a node the person pins now/ },
+  { commit: 'c9bafce', what: 'under reader rules 4 state rules get no sender for an order that is not lane-intrinsic, and no proof level', test: 'test/senders.test.mjs', check: /THE FIX \(reader rules 4\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
