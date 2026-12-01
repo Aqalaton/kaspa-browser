@@ -3,6 +3,36 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 16 (1 Dec 2026): `fcbc5ee` and the commit adding this entry
+
+- **Every stretch accounted for** (`lanefeed.js` checkStretches, `replay.js` stretches `from`/`prev`/`first`, `host.js` historyHold): a
+  proof at a stretch's last block covers that stretch only, and a new stretch's first tip restarts from the chain's commitment, so nothing
+  showed a stretch left out between two served ones (stretches at hours 0, 14 and 28; the feed omits 14). Now the quiet spell before each
+  stretch is accounted for: within the finality depth of the start, read from a node's full data by the replay, or read by the lane check
+  from a node (its chain blocks listed, the lane proved at blocks no more than the finality depth apart; about one proof per 12 hours of quiet
+  and some 65 bytes a chain block listed, once per quiet spell). A stretch left out shows in the next proof: the app halts and the feed is
+  blamed. A quiet spell no node can read any more is unproven and holds signing as an unproven stretch does.
+- **One transaction no longer has to kill an app silently** (`client.js` rules mode and `onThrow`, `host.js` createWatchdog, `loader.js`):
+  the library applies orders one at a time when the app hands it its rules; a record may say `onThrow: "skip"` (an order a rule throws on is
+  dropped exactly, as if never sent; a RangeError still halts), the default stays halt. The library reports how long each batch took; the
+  browser halts an app that has not finished a batch within max(10 s, 50 ms an order) and closes its frame. A loop every device runs on one
+  order still stops the app everywhere: a watchdog is a stop, not a step budget.
+- **Reader rules 5** (`readerrules.js`, `replay.js`), the current version: a coin older than the finality depth (blue score, between the lane
+  blocks that made and spend it) leaves the set. Every version already removed a coin a lane transaction spends; a coin spent outside the
+  lane stayed until its stretch ended, which a kept-alive lane never does. 3 and 4 stay selectable.
+- **Mandatory pinning** (`readerRulesOf`): a record with no `readerRules` made before 1 Dec 2026 is read under version 1, a meaning no later
+  browser changes, with a warning on the bar; a newer or undated one is refused. Before, it got whatever version the browser had.
+- **Canvas rules 2** (`src/apps/canvas/core.js`): the cooldown counts only lane-intrinsic painters (c = 1); a paint from an outside coin
+  always counts and starts none. S3 now holds for the canvas without A5. Rebuilt locally (`dist-apps/canvas.html`, sha256 8fcf8b58...);
+  not published: the live record still names the old build, on reader rules 3.
+- **Away without a reset** (`host.js` chainHoldsSigning, awayNote): a device whose every anchor is older than nodes keep, by its own clock,
+  signs under the two-node reference, as a first visit does, and the bar says why. Before, it signed nothing until the person pressed Reset.
+- **Pins checked by the work check** (`host.js` pinCheckTip, `loader.js`): a waiting pin must hold the light client's verified tip, not a tip
+  the lane check proved through the resolver's nodes; without a verified light client, pins keep waiting.
+- **A conflict is not a lasting veto** (`host.js` usableFeeds, conflictEvidence; `loader.js`): the conflict halt shows its evidence and offers
+  to go on without that feed for the tab.
+- `tools/old-code-check.mjs`: the nine claims of `fcbc5ee` (46 in all, all reproduced).
+
 ## Round 15 (1 Dec 2026): `c9bafce` and the commit adding this entry
 
 - **A feed's own evidence** (`lanefeed.js` feedConflict, `host.js` judgeFeed, `loader.js`): a feed may send, with a block, its header, its

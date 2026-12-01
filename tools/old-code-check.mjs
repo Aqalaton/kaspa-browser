@@ -53,6 +53,15 @@ export const FIXES = [
   { commit: 'c9bafce', what: 'the margin of the floor is x4 for a basis under a day old, x8 under a week', test: 'test/lane.test.mjs', check: /THE FIX \(margin by age\)/ },
   { commit: 'c9bafce', what: 'a node the person pins is not used for a day, nor unless it agreed with the verified chain', test: 'test/browser.test.mjs', check: /THE FIX: a node the person pins now/ },
   { commit: 'c9bafce', what: 'under reader rules 4 state rules get no sender for an order that is not lane-intrinsic, and no proof level', test: 'test/senders.test.mjs', check: /THE FIX \(reader rules 4\)/ },
+  { commit: 'fcbc5ee', what: 'a stretch left out between two served ones is caught by reading the quiet spell from a node', test: 'test/lane.test.mjs', check: /THE FIX \(every stretch accounted for\)/ },
+  { commit: 'fcbc5ee', what: 'an app whose rules do not finish a batch in time is halted by a watchdog', test: 'test/browser.test.mjs', check: /THE FIX \(watchdog\)/ },
+  { commit: 'fcbc5ee', what: 'a record asking for onThrow skip gets orders its rules throw on dropped exactly', test: 'test/browser.test.mjs', check: /THE FIX \(onThrow skip\)/ },
+  { commit: 'fcbc5ee', what: 'the canvas cooldown reads only lane-intrinsic painters (canvas rules 2)', test: 'test/browser.test.mjs', check: /THE FIX \(canvas rules 2\)/ },
+  { commit: 'fcbc5ee', what: 'a waiting pin is checked against the light client\'s verified tip', test: 'test/browser.test.mjs', check: /THE FIX \(pins\)/ },
+  { commit: 'fcbc5ee', what: 'a feed may be left out for the session after a conflict halt', test: 'test/browser.test.mjs', check: /THE FIX \(conflict veto\)/ },
+  { commit: 'fcbc5ee', what: 'under reader rules 5 a coin older than the finality depth leaves the set', test: 'test/senders.test.mjs', check: /THE FIX \(coins expire, reader rules 5\)/ },
+  { commit: 'fcbc5ee', what: 'a record that pins no reader rules is read under version 1 if old, refused if new', test: 'test/senders.test.mjs', check: /THE FIX \(mandatory pinning\)/ },
+  { commit: 'fcbc5ee', what: 'a device away more than a day signs under the two-node reference without a reset', test: 'test/lightclient.test.mjs', check: /THE FIX \(away recovers\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
