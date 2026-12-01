@@ -10,8 +10,8 @@
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
-import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote } from './host.js';
-import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
+import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote, ownPins, notePinCheck, pinAgrees, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED } from './host.js';
+import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
@@ -36,14 +36,14 @@ const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 // Trusted Types, where the browser has them (index.html's policy requires them for every HTML sink): the page writes markup in two places only, both
 // built from escaped text (esc), and the app's sealed HTML into its frame. Markup that slipped past escaping and would make a frame, a script, a
 // handler or a link to script is refused rather than written: a srcdoc frame it made would be of this page's origin and could run script, because
-// the page's script policy must allow inline scripts (every app's frame inherits it). Without Trusted Types, escaping is the only guard.
+// the page's script policy must allow inline scripts (every app's frame inherits it). Without Trusted Types the same filter runs, called directly.
 // Only markup is judged (inside a tag), never text, so an escaped node message that happens to read "on=" or "javascript:" passes; markup that is
 // refused is shown as escaped text instead, so the bar never breaks.
 const TT = typeof trustedTypes !== 'undefined' ? trustedTypes : null;
 let sealedNow = null;                                                // the one app HTML the app policy lets into a frame
 const pageHtml = TT ? TT.createPolicy('kb-page', { createHTML: pageMarkup }) : null;
 const appHtml = TT ? TT.createPolicy('kb-app', { createHTML: s => { if (s !== sealedNow) throw new Error('refused: not the sealed app'); return s; } }) : null;
-const asHtml = s => (pageHtml ? pageHtml.createHTML(s) : s);
+const asHtml = pageWriter(pageHtml);                                // pageMarkup in every engine (protocol.js THE SAME FILTER IN EVERY ENGINE)
 const S = { phase: 'starting', node: null, verify: null, lane: null, me: null, nodesFrom: null };
 // RESET CHAIN CHECKS (reference.js A RESET IS WHAT AN ATTACKER WANTS): offered on the home page and whenever a lane stops, so a page locked out is not
 // undone by clearing the site's storage (and the wallet with it). It resets at once only on evidence the page can check (an anchor too old to
@@ -132,10 +132,8 @@ async function checkPins(network, h) {
   S.pins = pinWarning(ownPins(st, network).waiting); bar();
 }
 const LANE_WAIT_MS = 30000;            // how long a request to sign waits for a lane check that covers what the app shows (host.js waitSignable)
-const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
-const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
-const notSignable = (h, fresh = false) => (h.historyHold ? 'nothing is signed on history no node could prove: ' + h.historyHold : h.chainHold ? 'nothing is signed while the chain is not verified: ' + h.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes'
-  : h.stats && h.stats.laneCheck && h.stats.laneCheck.stalled ? STALLED : h.stats && h.stats.laneCheck && h.stats.laneCheck.clockHold ? 'nothing is signed while ' + h.stats.laneCheck.clockHold + '; check this device\'s clock, or reload to use other nodes' : fresh && h.freshHold ? 'this order asks for the newest state, and ' + h.freshHold + ', so nothing was signed; try again in a moment' : NOT_COVERED);   // lanefeed.js STALL_MS, FRESHNESS
+// THE SIGNING PREDICATE (host.js signingHold): the one condition every signature waits for, and why it is not met
+const notSignable = (h, fresh = false) => (h && typeof h.signHold === 'function' && h.signHold(fresh)) || NOT_COVERED;
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
 let sigMemoReady = null;              // the memo of checked signatures, opened once (sigmemo.js)

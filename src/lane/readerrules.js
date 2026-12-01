@@ -27,9 +27,13 @@
 //      most COINS_PER_TX coins per lane transaction of the last finality depth, whatever the stretch's length. The cost: an order spending a coin
 //      made more than 12 hours of blue score earlier is not lane-intrinsic (c = 0), as after a quiet spell; a wallet that waits longer than that
 //      between orders starts again from an outside coin.
-// MANDATORY PINNING (sixteenth review). A record that names no version: one created before PIN_REQUIRED_FROM (when versions began to matter, with
-// the fourteenth review's version 3) gets version 1, a fixed meaning every later browser keeps, with a warning on the bar (before, it got this
-// browser's current version, so the same record read differently in each browser version); one created on or after it is refused.
+// MANDATORY PINNING (sixteenth review). A record that names no version was read under the browser's current version, so the same record read
+// differently in each browser version. From the sixteenth review one created before PIN_REQUIRED_FROM got version 1, a fixed meaning, with a
+// warning; one created on or after it was refused.
+// NO SILENT VERSION 1 (seventeenth review, 1 Dec 2026). Version 1 has a known hole: c = 1 for a coin made in ANY earlier stretch, which a feed can
+// drop or add for free, so state rules granting by sender could be handed forged lane-intrinsic senders. Reading every unpinned old record under it
+// kept that hole open for records whose authors never chose it. Now a lane record that pins no version is refused, however old: the safest choice,
+// and it breaks nothing live (canvas.kaspa pins 3; kasia.kaspa has no lane). A record may still pin 1 or 2 on purpose; the bar then names the version.
 // The blocklist (src/browser/blocklist.js) is not a reader rule for an app that declares shared state: such an app is handed every order.
 import { decodeOrder } from '../chain/sender.js';
 
@@ -52,7 +56,7 @@ export function readerOrder(payload) {
 }
 
 export const READER_RULES = 5;                 // this browser's current version
-export const PIN_REQUIRED_FROM = '2026-12-01T00:00:00Z';   // records created from then on must pin a version (readerRulesOf)
+export const PIN_REQUIRED_FROM = '2026-12-01T00:00:00Z';   // when pinning became mandatory (for the refusal's wording: every lane record must pin, readerRulesOf)
 export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
 export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
 export const READER_RULE_SETS = Object.freeze({
@@ -84,9 +88,10 @@ export function coinOutputs(rules, outputs) {
 export function readerRulesOf(rec) {
   const want = rec && rec.readerRules;
   if (want === undefined || want === null) {
+    // NO SILENT VERSION 1 (above): refused, whenever the record was made
     const made = Date.parse(rec && rec.created), cut = Date.parse(PIN_REQUIRED_FROM);
-    if (!(made < cut)) return { refused: "this app's record names no reader-rules version, and records made since " + PIN_REQUIRED_FROM.slice(0, 10) + ' must (a version decides which orders an app is handed, so an unpinned record would read differently in each browser version)' };
-    return { version: 1, rules: READER_RULE_SETS[1], pinned: false, warn: 'its record pins no reader-rules version, so it is read under version 1, the oldest, as every browser version reads it' };
+    return { refused: "this app's record names no reader-rules version" + (made < cut ? ' (it predates ' + PIN_REQUIRED_FROM.slice(0, 10) + ', when versions became mandatory)' : '')
+      + ': a version decides which orders an app is handed and which senders count, and the oldest one lets a feed forge senders, so its lane is not read. Its author must publish a record that pins one' };
   }
   if (!Number.isInteger(want) || !READER_RULE_SETS[want]) {
     return { refused: 'this app\'s record asks for reader rules version ' + String(want).slice(0, 12) + ', which this browser does not have (it has '

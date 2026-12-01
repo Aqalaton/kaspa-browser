@@ -463,6 +463,54 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
   ok(off.lies.length === 1 && /not on its chain/.test(off.lies[0]), 'a block the second node has, but not on its chain, halts as before');
 }
 
+// ---- THE SIGNING PREDICATE (seventeenth review). The first node proves a private block at check N; the second node is first asked about it at
+// check N+1 (it is the "tip of the check before" only then). Before, check N alone vouched for the state (stats.covered), so the page could sign in
+// between. Now the condition the page signs under is one function (host.js maySign), and it needs the second node to have, as a chain block, a
+// block at which a proof showed the very lane tip the state reflects, asked in the same check (covered.confirmed).
+{
+  const { createLaneCheck } = await import('../src/chain/lanefeed.js');
+  const H = await import('../src/browser/host.js');
+  const Z = '00'.repeat(32);
+  const mh = (parent, daa) => {
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[parent]], hashMerkleRoot: Z, acceptedIdMerkleRoot: Z, utxoCommitment: Z, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: daa, blueWork: '00', blueScore: daa, pruningPoint: Z };
+      const Hd = new k.Header(f), [w] = new k.PoW(Hd).checkWork(nonce);
+      if (w) return { hash: Hd.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(daa), blueScore: String(daa) } };
+    }
+    throw new Error('could not mine a test header');
+  };
+  const P = mh(Z, 9000n), T1 = mh(P.hash, 9010n), T2 = mh(P.hash, 9020n), S = mh(P.hash, 9030n);   // S: node 1's private block; T1, T2 honest
+  const honestLane = { active: true, tip: 'aa'.repeat(32), blueScore: 4000n }, forgedLane = { active: true, tip: 'bb'.repeat(32), blueScore: 5000n };
+  const nodeOf = (known, sinkOf) => { const by = new Map(known.map(h => [h.hash, h]));
+    return { getSink: async () => ({ sink: sinkOf() }), getBlockDagInfo: async () => ({ virtualDaaScore: '9030', pruningPointHash: P.hash }), getSeqCommitLaneProof: async () => ({}),
+      getBlock: async ({ hash }) => { const h = by.get(hash); if (!h) throw new Error('cannot find header ' + hash); return { block: { header: h.header, verboseData: { selectedParentHash: P.hash, isChainBlock: true } } }; } }; };
+  const run = async witnessHasS => {
+    let sink = T1.hash, mine = { tip: honestLane.tip, blue: '4000' };
+    const node = nodeOf([P, T1, T2, S], () => sink), witness = nodeOf(witnessHasS ? [P, T1, T2, S] : [P, T1, T2], () => T2.hash);
+    const lies = [], lc = createLaneCheck({ kaspa: k, rpc: node, witness, laneKey, current: () => null, latest: () => mine, floor: null, onLie: w => lies.push(w),
+      verifyProof: (_k, { blockHash }) => (blockHash === S.hash ? forgedLane : honestLane) });
+    const appAt = () => ({ halted: lies.length > 0, checked: lc.stats.proofs > 0, crossChecked: lc.stats.witness.checked > 0, chainHold: null, historyHold: null, laneCheck: lc.stats, shownTip: mine.tip });
+    // the old condition (host.js before this fix: signable = no halt, a covering check of the state shown, under single-node mode's crossChecked)
+    const may = H.maySign || (a => !a.halted && a.crossChecked && !!a.laneCheck.covered && a.laneCheck.covered.tip === a.shownTip);
+    await lc.check(); sink = T2.hash; await lc.check();                // honest checks: the second node confirms the first node's chain
+    const before = may(appAt());
+    sink = S.hash; mine = { tip: forgedLane.tip, blue: '5000' };      // check N: the first node's tip is its private block; the feed sends its lane entry
+    await lc.check();
+    return { before, atN: may(appAt()), lies, why: H.signingHold ? H.signingHold(appAt()) : '' };
+  };
+  const attack = await run(false);
+  ok(attack.before === true && attack.atN === false && !attack.lies.length && /second node has not yet confirmed/.test(attack.why || ''),
+    'THE FIX (signing predicate): a private block the first node proves at check N, before the second node is asked about it at N+1, is not signed on (before: the clean check N alone let the page sign until N+1)');
+  const control = await run(true);
+  ok(control.atN === true, 'control: the same block, one the second node has as a chain block, is signed on at check N');
+  // the predicate's other conditions, one at a time
+  const base = { halted: false, checked: true, crossChecked: true, chainHold: null, historyHold: null, shownTip: 't', laneCheck: { covered: { tip: 't', confirmed: 'h' }, fresh: { at: 1000 } }, now: 2000 };
+  const holds = [{ halted: true }, { checked: false }, { crossChecked: false }, { historyHold: 'old stretch' }, { chainHold: 'not verified' }, { laneCheck: { ...base.laneCheck, stalled: true } },
+    { laneCheck: { ...base.laneCheck, clockHold: 'late' } }, { shownTip: 'u' }, { laneCheck: { ...base.laneCheck, covered: { tip: 't', confirmed: null } } }, { fresh: true, now: 99999 }];
+  ok(H.maySign && H.maySign(base) && H.maySign({ ...base, fresh: true }) && holds.every(h => !H.maySign({ ...base, ...h })),
+    'maySign: every condition holds signing on its own (a halt, no check yet, no second node, unproven history, the work check, a stalled chain, the clock, another state, an unconfirmed block, a stale fresh check)');
+}
+
 // ---- WHO SAYS A BLOCK IS PRUNED (thirteenth review). A stretch's last block that no node can prove is "never on the chain" (the app halts) if it is
 // settled and still kept by every node, and "too old to prove" (its orders marked unproven) otherwise. Before, only the first node's own pruning point
 // said what is kept, so a lying first node naming a recent block as its pruning point relabelled a made-up recent stretch as merely unproven.

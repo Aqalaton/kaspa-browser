@@ -118,6 +118,14 @@ export const visible = t => String(t).replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u2028\u
 export const UNSAFE_HTML = /<\s*\/?\s*(iframe|frame|script|object|embed|base|meta|link|form|style|svg|math|template)\b|<[^>]*(\son[a-z]+\s*=|javascript:|srcdoc)/i;
 const escText = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const pageMarkup = s => (UNSAFE_HTML.test(String(s)) ? escText(s) : String(s));
+/**
+ * THE SAME FILTER IN EVERY ENGINE (seventeenth review, 1 Dec 2026). The page writes markup through Trusted Types where the engine enforces them
+ * (Chromium 83 and later, Safari 26 and later, Firefox 148 and later: tested in Chromium 159, WebKit 27.2 and Firefox 161 on 1 December 2026). Where
+ * it does not (Firefox before 148, ESR 140 included; Safari before 26), the page wrote its strings as they were, so escaping alone guarded it, and
+ * with 'unsafe-inline' in the page's policy one escaping slip could make a srcdoc frame of the page's origin that runs script beside the key. Now
+ * the writer is pageMarkup in every engine: through the policy where there is one, called directly where there is none.
+ */
+export const pageWriter = policy => (policy ? s => policy.createHTML(s) : s => pageMarkup(s));
 
 /**
  * Why nothing may be signed for an app yet, while its data rests on ONE node's word (README "single-node mode"), or null when it is cross-checked:

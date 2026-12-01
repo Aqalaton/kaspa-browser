@@ -266,6 +266,47 @@ export function createWatchdog({ onStuck = () => {}, timers = { set: (f, ms) => 
     stop() { for (const p of pending) timers.clear(p.timer); pending.length = 0; },
   };
 }
+/**
+ * THE SIGNING PREDICATE (seventeenth review, 1 Dec 2026). The one condition under which the page signs anything for a lane app, written once: every
+ * signature (a dialog the person approves, a "don't ask again" grant, the signer window) waits until signingHold(app) is null. Before, the condition
+ * was spread over the loader and the host, and it let the page sign on a first node's word for up to one check (lanefeed.js THE SECOND NODE
+ * CONFIRMS THE BLOCK BEHIND THE STATE). `app`, a snapshot (hostLane's signState):
+ *   halted        the lane failed a check, or the app's rules threw or stuck
+ *   checked       a lane proof has agreed with the page at least once
+ *   crossChecked  a second node is there and has confirmed the first node's chain at least once
+ *   chainHold     why the light client (the paper's work check) holds signing, or null (chainHoldsSigning)
+ *   historyHold   why unproven history holds signing, or null (historyHold: the record tolerates it, or the person confirmed)
+ *   laneCheck     the lane check's stats: `covered` ({ tip, confirmed }), `stalled`, `clockHold`, `fresh` ({ at })
+ *   shownTip      the lane tip of the state the app was last sent
+ *   fresh, now    the order asks for a fresh state (FRESHNESS), and this page's clock
+ * Returns why nothing may be signed, or null. maySign(app) is signingHold(app) === null.
+ */
+export const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
+export const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
+export function signingHold(a) {
+  if (!a || a.halted) return 'this app\'s lane failed a check: nothing is signed for it until it is read again';
+  if (!a.checked) return 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has';
+  if (!a.crossChecked) return 'no second node has confirmed the first node\'s chain yet: nothing is signed on one node\'s word';
+  if (a.historyHold) return 'nothing is signed on history no node could prove: ' + a.historyHold;
+  if (a.chainHold) return 'nothing is signed while the chain is not verified: ' + a.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes';
+  const lc = a.laneCheck || {};
+  if (lc.stalled) return STALLED;
+  if (lc.clockHold) return 'nothing is signed while ' + lc.clockHold + '; check this device\'s clock, or reload to use other nodes';
+  const c = lc.covered;
+  if (!c || c.tip !== (a.shownTip === undefined ? null : a.shownTip)) return NOT_COVERED;
+  if (!c.confirmed) return 'the second node has not yet confirmed, as a block of its chain, the block whose lane proof shows the state this app is showing, so nothing was signed; try again in a few seconds';
+  const stale = a.fresh ? freshProblem(lc.fresh, a.now) : null;
+  if (stale) return 'this order asks for the newest state, and ' + stale + ', so nothing was signed; try again in a moment';
+  return null;
+}
+/** FRESHNESS (lanefeed.js): why the lane check's `fresh` ({ at }) does not count now, or null. */
+export function freshProblem(f, now = Date.now()) {
+  if (!f) return 'the latest check did not find both nodes within ' + Number(FRESH_DAA) / 10 + ' s of each other with nothing newer in the lane';
+  const age = Number(now === undefined ? Date.now() : now) - f.at;
+  return age > FRESH_MS ? 'the latest fresh check is ' + Math.round(age / 1000) + ' s old' : null;
+}
+export const maySign = a => signingHold(a) === null;
+
 /** What a record asks the library to do when a rule throws (client.js ON_THROW): 'skip' only if it says so, else 'halt'. */
 export const onThrowOf = rec => (rec && rec.onThrow === 'skip' ? 'skip' : 'halt');
 
@@ -441,14 +482,13 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // ... and while an unproven stretch feeds the app's state, unless its record tolerates that or the person said to go on (historyHold, above)
   let historyConfirmed = false;
   const histHold = () => historyHold(rec, stats.history, historyConfirmed);
-  const signable = () => !stats.lie && !chainHoldsSigning(lightClient) && !histHold() && !!lc.stats.covered && lc.stats.covered.tip === (shown ? shown.tip : null);
+  // ... and while the second node has not confirmed, in the latest check, the block whose proof shows the state shown (THE SIGNING PREDICATE, above)
   // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
-  const freshHold = () => {
-    const f = lc.stats.fresh;
-    if (!f) return 'the latest check did not find both nodes within ' + Number(FRESH_DAA) / 10 + ' s of each other with nothing newer in the lane';
-    return Date.now() - f.at > FRESH_MS ? 'the latest fresh check is ' + Math.round((Date.now() - f.at) / 1000) + ' s old' : null;
-  };
-  const ready = fresh => signable() && (!fresh || !freshHold());
+  const signState = (fresh = false) => ({ halted: !!stats.lie, checked: lc.stats.proofs > 0, crossChecked: !!wit() && lc.stats.witness.checked > 0,
+    chainHold: chainHoldsSigning(lightClient), historyHold: histHold(), laneCheck: lc.stats, shownTip: shown ? shown.tip : null, fresh, now: Date.now() });
+  const signable = () => maySign(signState(false));
+  const freshHold = () => freshProblem(lc.stats.fresh);
+  const ready = fresh => maySign(signState(fresh));
   async function waitSignable(ms = 30000, { fresh = false } = {}) {
     const end = Date.now() + ms;
     if (chainHoldsSigning(lightClient) && typeof lightClient.retry === 'function') lightClient.retry();   // try now (through either node), not at the back-off's next step
@@ -465,7 +505,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const diverged = why => halt('the app\'s own rules threw while applying its orders (' + String(why || '').slice(0, 160) + '): its state may now differ from other browsers\', so it is stopped. Reload to replay it', 'app');
   return { stats, resend: sendAll, waitSignable, diverged,
     /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
-    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

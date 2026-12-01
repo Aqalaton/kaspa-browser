@@ -260,6 +260,28 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const bad = ['<iframe srcdoc="<script>parent.x=1</script>"></iframe>', '<img src=x onerror=alert(1)>', '<a href="javascript:alert(1)">x</a>', '<SCRIPT>x</SCRIPT>',
     '<svg onload=alert(1)>', '<span data-x="srcdoc">y</span>', '< iframe src=x>'];
   ok(bad.every(b => !/</.test(pageMarkup(b))), 'markup that could make a frame, a script, a handler or a script link is written as escaped text (' + bad.length + ' cases)');
+  // THE SAME FILTER IN EVERY ENGINE (seventeenth review): without Trusted Types (Firefox before 148, Safari before 26) the page wrote its strings
+  // as they were (loader.js: `pageHtml ? pageHtml.createHTML(s) : s`), so a srcdoc frame that slipped past escaping would run script of the page's
+  // origin (its policy allows inline scripts). Now the writer is pageMarkup there too.
+  const P17 = await import('../src/browser/protocol.js');
+  const noTT = P17.pageWriter ? P17.pageWriter(null) : s => s;
+  const viaTT = P17.pageWriter ? P17.pageWriter({ createHTML: s => 'TT:' + pageMarkup(s) }) : null;
+  ok(bad.every(b => !/</.test(noTT(b))) && noTT(own) === own && !!viaTT && viaTT(own) === 'TT:' + own,
+    'THE FIX (markup without Trusted Types): in an engine without them the page writes through the same filter, so injected markup is escaped (before: written as it was); with them, through the policy');
+  // ONE THROWING ORDER (Table 1): the canvas's rules cannot throw on any order a reader hands them (whatever JSON, sender or c), which is why its
+  // record stays on onThrow "halt" (the default) rather than "skip"
+  {
+    const C = await import('../src/apps/canvas/core.js');
+    let seed = 7; const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const val = d => { const r = rnd(9); return r === 0 ? null : r === 1 ? rnd(2) === 1 : r === 2 ? rnd(200) - 100 : r === 3 ? (rnd(1000) - 500) / 7 : r === 4 ? 'x'.repeat(rnd(5))
+      : r === 5 && d < 3 ? [val(d + 1), val(d + 1)] : r === 6 && d < 3 ? { t: rnd(2) ? 'paint' : 'x', x: val(d + 1), y: val(d + 1), c: val(d + 1), __proto__x: 1 } : r === 7 ? 1e308 : -0; };
+    let threw = 0; const st = C.createCanvas();
+    for (let i = 0; i < 20000; i++) {
+      const o = rnd(3) ? { t: 'paint', x: rnd(80) - 8, y: rnd(80) - 8, c: rnd(20) - 2 } : val(0), a = rnd(4) ? 'kaspatest:q' + rnd(5) : val(1), e = { c: rnd(3) - 0.5 > 0 ? 1 : val(2) };
+      try { C.paint(st, a, o, e); C.refusal(st, a, o, e); if (i % 7 === 0) C.tickCanvas(st); } catch { threw++; }
+    }
+    ok(threw === 0, 'the canvas rules threw on none of 20,000 random orders, senders and c values (so onThrow "skip" would change nothing for it)');
+  }
   const { sandboxOf, sandboxAddress } = await import('../src/browser/login.js');
   const ID = 'V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w', loc = (u => { const x = new URL(u); return { protocol: x.protocol, hostname: x.hostname, host: x.host, pathname: x.pathname, search: x.search, hash: x.hash }; });
   ok(sandboxOf(ID) === 'k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa', 'an id\'s sandbox subdomain is named as the gateways name it (the one turbo-gateway.com redirects to)');

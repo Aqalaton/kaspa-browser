@@ -76,7 +76,12 @@ What this protects, and what it does not:
    **Signing waits for a check that covers what the app shows.** Activity the chain does not show halts the app only after three checks in a
    row (a block can be seconds from reaching a node), so an app could run on added orders for about 30 s. Nothing is signed for it then: a
    request to sign waits (up to 30 s, starting a check at once) until the latest check proved the very lane entry the app's state reflects,
-   or proved the lane quiet, with no suspicion pending. On a lane that moves faster than a check takes, signing may wait.
+   or proved the lane quiet, with no suspicion pending, and the second node has, as a block of its chain, a block at which a proof showed
+   that entry, asked in that same check (before, the second node was asked only at the next check, so a first node's private block could be
+   signed on for up to ten seconds). The whole condition is one function, `maySign` (`src/browser/host.js` signingHold): no halt, a check
+   that agreed, a second node that confirmed the chain, no unproven history unless allowed, the light client where it is required, a moving
+   chain, the clock, the covering check, that confirmation, and freshness where asked. On a lane that moves faster than a check takes,
+   signing may wait.
 
    **Fresh orders.** A clean check says what the app shows is on the chain, not that it is the newest: the second node may be up to about a
    minute ahead, and a feed holding orders back is halted only after about 30 s. An order whose kind the record lists in `lane.fresh` (a
@@ -85,7 +90,9 @@ What this protects, and what it does not:
 
    **A throw is a fork.** If an app's rules throw while applying a batch of orders, its state may now differ from other browsers'. `client.js`
    then stops applying orders and tells the browser (`diverged`), which halts the app like a failed check: nothing more is signed for it.
-   (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on.) An app may instead hand the library
+   (Apps built before 1 Dec 2026, the canvas on Arweave among them, use the older client and still go on. The canvas's rules cannot throw on
+   any order a reader hands them, rules 1 or 2, by a 20,000-order fuzz test, so its record stays on the default, halt: `onThrow: "skip"`
+   would change nothing for it, and the published build would ignore it anyway.) An app may instead hand the library
    its rules (`connectBrowser({ rules, onState })`): the library then applies orders one at a time, and a record saying `"onThrow": "skip"` gets
    an order its rules throw on dropped exactly, as if never sent (a RangeError, an engine limit, still halts). The library also tells the browser
    how long each batch took (`applied`), and the browser halts an app that has not finished a batch within max(10 s, 50 ms an order) and
@@ -291,6 +298,13 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   refuses the connection, so an app can send a few hundred bytes a lookup to a DNS server its author runs (`tools/dns-leaks.mjs`, which reads the
   browser's own network log). The box turns DNS prefetching off, which stops it in Firefox 161, not in Chromium.
 
+- **Trusted Types, by engine.** The page's policy allows inline scripts (a `srcdoc` frame inherits it) and requires Trusted Types. Enforced in
+  Chromium 83 and later, Safari 26 and later and Firefox 148 and later (tested: Chromium 159, WebKit 27.2 and Firefox 161 refuse a string written
+  to `innerHTML`, 1 Dec 2026); missing in Firefox before 148 (ESR 140 included) and Safari before 26 (iOS 18 and earlier). Where they are
+  enforced, no HTML sink takes a string: the page's two policies write either escaped markup or the one sealed app. Everywhere, inline handlers
+  are forbidden (`script-src-attr 'none'`), markup inserted as HTML runs no `<script>`, and the page's own writes pass the same filter
+  (`pageMarkup`: no frame, script, handler or script link), called directly where Trusted Types are missing. There, one string written to a
+  sink outside that filter could still make a `srcdoc` frame that runs script beside the key: the defence is the code review, not the engine.
 - **The box and the key may share a process.** Desktop Chromium (from version 127) runs a sandboxed frame without `allow-same-origin` in a process
   of its own; Firefox and Safari (WebKit, every browser on iPhone and iPad) run it in the page's process, which holds the key, and Chrome on Android
   may. There the wallet stays, with a warning in the wallet panel (before any login or unlock) and in every signing dialog: a hostile app could try
@@ -329,7 +343,8 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   pins the version it expects (`"readerRules": 3`); the browser applies that version (1: `c` over the whole lane; 2: within one stretch; 3: as 2,
   with a bounded coin set; 4: as 3, and an order whose sender is not lane-intrinsic reaches the app with `a: null` and no `p`, the sender as
   proven and how in `seen`, for display only; 5, the current one: as 4, and a coin older than the finality depth leaves the set) or refuses to
-  open the app. A record that pins none is read under 1 if made before 1 Dec 2026, and refused if newer. The published canvas pins 3; its
+  open the app. A record that pins none is refused, however old (version 1 lets a feed forge lane-intrinsic senders, so no record gets it
+  without asking for it; until the seventeenth review an unpinned record made before 1 Dec 2026 was read under 1). The published canvas pins 3; its
   rebuilt rules (canvas rules 2, not yet published) read a painter only when `c` is 1.
 - **Every stretch accounted for.** A proof at a stretch's last block says nothing of a stretch left out before it. The quiet spell before each
   stretch is read from a node while it keeps the blocks (its chain blocks listed, the lane proved at blocks no more than the finality depth

@@ -400,6 +400,26 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     return { gone: true };
   }
   const fail = (why, who) => { stats.bad++; onLie(why, who); return false; };
+  // THE SECOND NODE CONFIRMS THE BLOCK BEHIND THE STATE (seventeenth review, 1 Dec 2026). A clean check vouched for the state shown (stats.covered)
+  // from the first node's proof alone; the second node was asked about the block that proof was made at only at the NEXT check (steps 1b and 3:
+  // the block of ten seconds before). So a first node proving a private block at check N left the page free to sign until check N+1 asked the
+  // second node about it. Now `covered.confirmed` names a block at which a proof showed the very lane tip the state reflects AND which the second
+  // node has, positively, as a chain block (verboseData.isChainBlock === true), asked in this check; null otherwise (no second node, it lacks every
+  // such block, or it did not answer). Signing requires it (src/browser/host.js maySign). `proofBlocks`: lane tip -> the blocks proofs showed it at,
+  // newest last (a few, for a few tips): a tip proven at an earlier check, at a block the second node has had time to receive, confirms at once.
+  const proofBlocks = new Map(), tipKey = t => (t === null || t === undefined ? '' : String(t));
+  const noteProof = (tip, hash) => {
+    const key = tipKey(tip), list = proofBlocks.get(key) || [];
+    if (list[list.length - 1] !== hash) list.push(hash);
+    proofBlocks.delete(key); proofBlocks.set(key, list.slice(-4));                   // newest tip last (Map order)
+    while (proofBlocks.size > 4) proofBlocks.delete(proofBlocks.keys().next().value);
+  };
+  async function confirmedBy(w, tip) {
+    for (const h of (proofBlocks.get(tipKey(tip)) || []).slice().reverse().slice(0, 3)) {
+      try { const b = (await w.getBlock({ hash: h, includeTransactions: false })).block; if (b && b.header && b.verboseData && b.verboseData.isChainBlock === true) return h; } catch { /* not there, or no answer */ }
+    }
+    return null;
+  }
   // THE WALL CLOCK (above): a verified tip far from this page's clock holds signing (clockHold); one whose DAA score does not fit its time is a lie
   let clockHold = null;
   const clockOf = r => { if (!clock) return null; const p = tipClockProblem({ ts: r.ts, daa: r.daa }, clock.now ? clock.now() : Date.now(), clock.ref || null); if (p && p.hold) clockHold = p.hold; return p && p.fail ? p.fail : null; };
@@ -422,7 +442,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           stats.checked++; stats.last = { hash: at.hash, ok: !why, why };
           if (why) return fail('the lane at chain block ' + at.hash.slice(0, 12) + ' does not match: ' + why, r.bad ? 'node' : 'feed');
           proved = true; atProved = { hash: at.hash, daa: r.daa };
-          if (at.lane) cover = { tip: at.lane.tip };
+          if (at.lane) { cover = { tip: at.lane.tip }; noteProof(at.lane.tip, at.hash); }
         }
       }
       // 1b. the second node must HAVE the block proven at the check before (ten seconds old: time enough to reach every node), as a chain block. A
@@ -462,10 +482,10 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           let odd = null, added = false;
           if (e.active && mine && e.blueScore === BigInt(mine.blue)) {
             if (e.tip !== mine.tip) return fail('the lane tip at the chain tip ' + sink.slice(0, 12) + ' is not the one the feed\'s orders hash to', 'feed');
-            cover = { tip: mine.tip };                                 // the page's newest entry, proven at the chain's tip
+            cover = { tip: mine.tip }; noteProof(mine.tip, sink);      // the page's newest entry, proven at the chain's tip
           } else if (e.active && (!mine || e.blueScore > BigInt(mine.blue))) odd = 'the lane moved at blue score ' + e.blueScore + ', but the feed has not sent it (behind or hiding orders)';
           else if (mine && (e.active || !laneExpired(mine.blue, r.blue))) { odd = 'the feed sent lane activity (blue score ' + mine.blue + ') that the chain tip does not show'; added = true; }
-          else cover = { tip: mine ? mine.tip : null };               // quiet: no entry, or only one older than the finality depth, as the chain shows
+          else { cover = { tip: mine ? mine.tip : null }; noteProof(cover.tip, sink); }   // quiet: no entry, or only one older than the finality depth, as the chain shows
           behind = odd ? behind + 1 : 0;
           extra = added ? extra + 1 : 0;                               // possibly added orders: nothing is signed until a check is clean again
           // (with the lane there as the node proved it: a feed's own evidence is weighed against it, src/browser/host.js judgeFeed)
@@ -541,7 +561,11 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
       //    (a feed merely behind, or a node lagging, shows the person an older state, not a forged one), and the chain is moving
       stats.clockHold = clockHold;
       if (lastTipDaa !== null) stats.tipDaa = String(lastTipDaa);
-      if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled && !clockHold) stats.covered = cover;
+      if (proved && cover && !extra && !offAt && !offChain && !oddTip.node && !oddTip.witness && !stats.stalled && !clockHold) {
+        // 7b. THE SECOND NODE CONFIRMS THE BLOCK BEHIND THE STATE (above), now, not at the next check
+        const wc = wit();
+        stats.covered = { ...cover, confirmed: wc ? await confirmedBy(wc, cover.tip) : null };
+      }
       // 8. FRESHNESS (above): both tips verified now, close together, and neither shows the lane further than the page has it
       const lagNow = wDaa !== null && sinkDaa !== null ? wDaa - sinkDaa : null;
       if (stats.covered && lagNow !== null && (lagNow < 0n ? -lagNow : lagNow) <= FRESH_DAA && !behind && !hiddenW) stats.fresh = { at: now, lag: String(lagNow) };

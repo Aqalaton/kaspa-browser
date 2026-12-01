@@ -373,9 +373,12 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const bad = rof({ readerRules: 99 }), two = rof({ readerRules: 2 });
   const noneOld = rof({ created: '2026-11-28T23:46:42.270Z' }), noneNew = rof({ created: '2026-12-02T10:00:00Z' }), noneUndated = rof({});
   ok(/reader rules version 99/.test(bad.refused || '') && two.pinned && two.version === 2, 'a record asking for reader rules this browser does not have is refused with a message; one pinning 2 gets 2');
-  ok(noneOld.version === 1 && !noneOld.pinned && /version 1/.test(noneOld.warn || '') && /must/.test(noneNew.refused || '') && !!noneUndated.refused,
-    'THE FIX (mandatory pinning): a record made before 1 Dec 2026 that pins no reader rules is read under version 1 (a fixed meaning, with a warning), not the current version of this browser; a newer or undated one is refused');
+  // NO SILENT VERSION 1 (seventeenth review): version 1 lets a feed forge lane-intrinsic senders, so an unpinned record, however old, is refused
+  // (the sixteenth review read an old one under version 1, with a warning); the live canvas record pins 3 and still opens
   const names = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/names.json'), 'utf8')).names;
+  const canvasRr = rof(names.canvas);
+  ok(!!noneOld.refused && noneOld.version === undefined && /forge senders/.test(noneOld.refused) && !!noneNew.refused && !!noneUndated.refused && canvasRr.version === 3 && canvasRr.pinned && !canvasRr.refused,
+    'THE FIX (no silent version 1): a record made before 1 Dec 2026 that pins no reader rules is refused (before: read under version 1, whose c rule lets a feed forge senders), as are newer and undated ones; the live canvas record (pins 3) opens');
   // ---- WHAT STATE RULES ARE HANDED (fifteenth review, protocol.js stateView): under reader rules 4 an order whose sender is not lane-intrinsic
   // (c = 0) reaches the app's state rules with sender null and no proof level; the sender as proven, and how, come apart as `seen`, for showing only
   {
