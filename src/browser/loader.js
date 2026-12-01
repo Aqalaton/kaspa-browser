@@ -27,10 +27,13 @@ import { openSigMemo } from './sigmemo.js';
 import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } from './extsigner.js';
-import { refuseFramed } from './frameguard.js';
+import { refuseFramed, refuseOpened } from './frameguard.js';
 
 // NOT IN ANOTHER PAGE'S FRAME (frameguard.js, twentieth review): framed, the page shows only a link that opens it directly, and nothing else runs
 if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kaspa Browser runs only in a tab of its own');
+// NOT OPENED BY ANOTHER PAGE (frameguard.js, twenty-third review): a window another page opened can be sent to a lookalike by its opener at any
+// moment, after the person logged in; there the page nulls the opener and runs nothing, saying to open it from a typed or bookmarked address
+if (typeof window !== 'undefined' && refuseOpened(window, document)) throw new Error('opened by another page: the Kaspa Browser runs only in a window nothing else opened');
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -427,7 +430,7 @@ window.addEventListener('message', async e => {
     // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
     // FRESHNESS (lanefeed.js): an order whose kind the app's record lists as `lane.fresh` (a first-come name, a trade), or that the app asks for so,
     // waits for a check that found both nodes' tips close and nothing newer in the lane, at most FRESH_MS old
-    // VALUE (host.js VALUE NEEDS NODES YOU CHOSE, THE NODES IN USE): a transaction the app marks as carrying value is refused unless both nodes in
+    // VALUE (host.js VALUE NEEDS NODES YOU CHOSE, THE NODES IN USE, VALUE BY DEFAULT): a transaction carrying value (marked so, or unmarked in a record that does not opt out) is refused unless both nodes in
     // use are admitted pins (pins admitted after this tab connected need a reload), and waits for
     // a fresh state like a first-come one: viewing never waits, but acting on what one sees with value at stake should not act on a stale view
     const value = isValueOrder(rec, m.order, m.value === true);

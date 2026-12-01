@@ -24,7 +24,8 @@
     "feeds": [
      "https://impose-widescreen-debug-date.trycloudflare.com"
     ],
-    "unprovenHistory": "tolerate"
+    "unprovenHistory": "tolerate",
+    "plain": true
    }
   },
   "kasia": {

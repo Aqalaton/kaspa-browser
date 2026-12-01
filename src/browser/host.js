@@ -316,9 +316,19 @@ export function nodeSourceNote(pins) {
  * marks as value-bearing (its record's `lane.value`, a list of kinds, or send(o, { value: true })) is the one a false state turns into a loss,
  * so it is refused there, saying to pin nodes; plain transactions still sign, with the bar's warning. Since the twentieth review it takes two
  * admitted pins (TWO PINS, below). A value-bearing transaction also waits for a fresh state.
+ * VALUE BY DEFAULT (twenty-third review, 1 Dec 2026): until then a transaction nobody marked counted as plain, so an app that moves value but
+ * forgot (or chose not) to say so signed on the resolver's nodes: the default failed open. Now every lane transaction counts as value-bearing
+ * unless the record opts out: `lane.plain: true` (nothing this app's orders do carries value) or `lane.value` as a list of the kinds that do
+ * (an empty list: none). send(o, { value: true }) still marks one transaction of any app. The canvas record opts out (it grants nothing of
+ * value); a record with no lane signs no lane transaction at all.
  */
-export const isValueOrder = (rec, order, asked = false) => asked === true
-  || !!(rec && rec.lane && Array.isArray(rec.lane.value) && order && typeof order.t === 'string' && rec.lane.value.includes(order.t));
+export const isValueOrder = (rec, order, asked = false) => {
+  if (asked === true) return true;
+  const lane = rec && rec.lane;
+  if (lane && Array.isArray(lane.value)) return !!(order && typeof order.t === 'string' && lane.value.includes(order.t));
+  if (lane && lane.plain === true) return false;
+  return true;                                                         // unmarked: value-bearing (fails closed)
+};
 // TWO PINS (twentieth review, 1 Dec 2026): with one admitted pin the second node still came from the resolver (connectWitness), so the person's one
 // node was checked against a node the resolver's operator may run: A2 rested on that one pin alone, and a pin is what an attacker scripts. Now a
 // value-bearing transaction needs two admitted pins (both nodes chosen, none from the resolver). The message points to the pin panel, never to
@@ -331,20 +341,22 @@ export const isValueOrder = (rec, order, asked = false) => asked === true
 // so. FAIL CLOSED (twenty-second review): without `nodes` as a list (a caller that does not say which nodes it uses) value is refused, never
 // judged by the count alone.
 export const VALUE_PINS = 2;
+// what the refusal calls the transaction: since the twenty-third review an unmarked one counts too (isValueOrder VALUE BY DEFAULT)
+const VALUE_WHY = 'this transaction counts as carrying value (the app marks it so, or its record does not say that its transactions carry none)';
 export function valueRefusal({ value, pins, nodes }) {
   const n = Array.isArray(pins) ? pins.length : 0;
   if (!value) return null;
-  if (n >= VALUE_PINS && !Array.isArray(nodes)) return 'this app marks this transaction as carrying value, and two nodes you pinned are admitted, but this page could not tell which nodes this tab uses, so nothing of value is signed. Reload this page. Other transactions still sign';
+  if (n >= VALUE_PINS && !Array.isArray(nodes)) return VALUE_WHY + ', and two nodes you pinned are admitted, but this page could not tell which nodes this tab uses, so nothing of value is signed. Reload this page. Transactions its record says carry no value still sign';
   if (n >= VALUE_PINS) {
     const [first, second] = nodes, pinned = u => !!u && pins.some(p => sameNode(p, u));
     if (pinned(first) && pinned(second) && !sameNode(first, second)) return null;
-    return 'this app marks this transaction as carrying value, and two nodes you pinned are admitted, but this tab connected before they were: it uses '
+    return VALUE_WHY + ', and two nodes you pinned are admitted, but this tab connected before they were: it uses '
       + [first, second].map(u => (u ? hostOf(u) + (pinned(u) ? ' (pinned)' : ' (not pinned: named by Kaspa\'s public resolver)') : 'no second node')).join(' and ')
-      + (first && second && sameNode(first, second) ? ', which are one node' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Other transactions still sign';
+      + (first && second && sameNode(first, second) ? ', which are one node' : '') + '. Nothing of value is signed until you reload this page, which connects to your pinned nodes. Transactions its record says carry no value still sign';
   }
-  return 'this app marks this transaction as carrying value, and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by Kaspa\'s one public resolver)' : 'both nodes were named by Kaspa\'s one public resolver')
-    + ', whose operator could show you a false state: nothing of value is signed until two nodes you trust are pinned and admitted (the Nodes button on the bar; '
-    + 'a pin counts a day after you add it, once it agrees with the chain this page verified). Never paste anything into the browser\'s console to do it. Other transactions still sign';
+  return VALUE_WHY + ', and ' + (n ? 'only one of the two nodes is one you pinned (the other was named by Kaspa\'s one public resolver)' : 'both nodes were named by Kaspa\'s one public resolver')
+    + ', whose operator could show you a false state: nothing of value is signed until two nodes you trust are pinned and admitted, run by different operators (this page can only check that they are different addresses; the Nodes button on the bar; '
+    + 'a pin counts a day after you add it, once it agrees with the chain this page verified). Never paste anything into the browser\'s console to do it. Transactions its record says carry no value still sign';
 }
 
 /**

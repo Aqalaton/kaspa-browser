@@ -28,3 +28,37 @@ export function refuseFramed(win, doc) {
   doc.body.replaceChildren(p);
   return true;
 }
+
+// NOT OPENED BY ANOTHER PAGE (twenty-third review, 1 Dec 2026). A page that opens this one with window.open() keeps a handle to its window for as
+// long as both live, and may set that window's location at any moment: the person opens the genuine page, checks its address, logs in, and later
+// the opener sends the same window to a lookalike that asks for the recovery phrase "again". Once the window has navigated, nothing of this page
+// is left in it to warn, and a page cannot take the handle back: setting window.opener = null here only hides the opener from this page, the
+// opener's handle keeps working. So the defence is at load: in a window something opened (window.opener is not null), the page nulls the opener,
+// builds no wallet, no login and no app, and says to open it directly, from an address typed or bookmarked. Links in other sites do not do this:
+// a link with target="_blank" opens without an opener in every current engine (rel="noopener" is implied), and so does the link this refusal
+// shows. The signer window (signer/main.js) is opened by this page on purpose and must keep its opener (it answers only that window, at an
+// origin on its list), so this guard is the browser page's (loader.js), never the signer's.
+
+/** Was `win` opened by another page (window.opener set)? (true also when the check itself throws: refusing is the safe answer) */
+export function opened(win) {
+  try { return win.opener !== null && win.opener !== undefined; } catch { return true; }
+}
+
+/**
+ * In a window another page opened, nulls the opener, replaces the page with the warning and a link that opens it again with no opener (a new
+ * tab, noopener), and returns true; otherwise does nothing and returns false. DOM calls only, as refuseFramed.
+ */
+export function refuseOpened(win, doc) {
+  if (!opened(win)) return false;
+  try { win.opener = null; } catch { /* a getter-only opener: the refusal below is the defence anyway */ }
+  const p = doc.createElement('p');
+  p.textContent = 'This window was opened by another page, which can send it to a lookalike page at any moment, for example after you log in, so the Kaspa Browser does not run here. Open this page directly, from a link you typed or bookmarked. Never type your recovery phrase into a window another page opened. ';
+  const a = doc.createElement('a');
+  a.textContent = 'Open it in a new tab, away from the page that opened this one';
+  a.href = String(win.location && win.location.href || '');
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  p.append(a);
+  doc.body.replaceChildren(p);
+  return true;
+}

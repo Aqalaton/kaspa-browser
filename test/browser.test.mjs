@@ -833,5 +833,46 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     'THE FIX (view hold, page): a held view dims the app frame (inert, behind a banner saying what it shows may be false); the bar says NOT CURRENT');
 }
 
+// ---- TWENTY-THIRD REVIEW (1 Dec 2026). Falls back to what the old code did, so it FAILS there.
+{
+  const fs = await import('node:fs');
+  // NOT OPENED BY ANOTHER PAGE: a page that window.open()s the genuine copy keeps a handle and can send that window to a lookalike after the
+  // person logs in. The old code had no opener guard: it ran the wallet in such a window (falls back to "not refused").
+  let G = null; try { G = await import('../src/browser/frameguard.js'); } catch { /* none */ }
+  const refuseOpened = G && G.refuseOpened, isOpened = G && G.opened;
+  const fakeDoc = () => { const body = { kids: null, replaceChildren(...k) { this.kids = k; } }; return { body, createElement: tag => ({ tag, kids: [], textContent: '', append(...k) { this.kids.push(...k); } }) }; };
+  const attacker = { location: {} };
+  const openedWin = { opener: attacker, location: { href: 'https://example.github.io/kaspa-browser/canvas.kaspa' } }; openedWin.top = openedWin; openedWin.self = openedWin;
+  const ownWin = { opener: null, location: { href: 'x' } }; ownWin.top = ownWin; ownWin.self = ownWin;
+  const d1 = fakeDoc(), d2 = fakeDoc();
+  const refused = refuseOpened ? refuseOpened(openedWin, d1) : false, notRefused = refuseOpened ? refuseOpened(ownWin, d2) : true;
+  const para = d1.body.kids && d1.body.kids[0], link = para && para.kids.find(k => k.tag === 'a');
+  const throwing = isOpened ? isOpened({ get opener() { throw new Error('denied'); } }) : false;
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  const guardAt = loaderSrc.indexOf('refuseOpened(window, document)'), firstUse = Math.min(...['sandboxAddress(location)', 'document.getElementById', 'TT.createPolicy', 'showLogin('].map(x => { const i = loaderSrc.indexOf(x); return i < 0 ? Infinity : i; }));
+  ok(refused && !notRefused && d2.body.kids === null && openedWin.opener === null && !!para && /typed or bookmarked/.test(para.textContent) && /recovery phrase/.test(para.textContent)
+    && !!link && link.href === openedWin.location.href && link.target === '_blank' && /noopener/.test(link.rel) && throwing && guardAt > 0 && guardAt < firstUse,
+    'THE FIX (opener guard): in a window another page opened (window.opener set) the page nulls the opener and builds no wallet, login or app, saying to open it from a typed or bookmarked address (and refuses when the check throws), before the loader does anything else; a window nothing opened runs (before: it ran, and the opener could later send it to a lookalike asking for the phrase)');
+  const signerSrc = fs.readFileSync(new URL('../signer/main.js', import.meta.url), 'utf8');
+  ok(!/refuseOpened|frameguard/.test(signerSrc) && /if \(!window\.opener \|\| !ALLOW\.includes\(from\)\)/.test(signerSrc),
+    '...the signer window, which this page opens on purpose, has no opener guard: it requires its opener, at an origin on its list');
+
+  // VALUE BY DEFAULT: an unmarked transaction counts as value-bearing unless the record opts out (lane.plain, or lane.value listing the kinds)
+  const H = await import('../src/browser/host.js');
+  const token = { network: 'testnet-10', lane: { subnetworkId: 'aa' } };
+  const optOut = { lane: { subnetworkId: 'aa', plain: true } }, none = { lane: { subnetworkId: 'aa', value: [] } }, listed = { lane: { subnetworkId: 'aa', value: ['pay'] } };
+  const transfer = { t: 'transfer', to: 'x', n: 5 };
+  ok(H.isValueOrder(token, transfer) === true && H.isValueOrder(optOut, transfer) === false && H.isValueOrder(none, transfer) === false
+    && H.isValueOrder(listed, { t: 'pay' }) === true && H.isValueOrder(listed, transfer) === false && H.isValueOrder(optOut, transfer, true) === true && H.isValueOrder({}, transfer) === true
+    && !!H.valueRefusal({ value: H.isValueOrder(token, transfer), pins: null }),
+    'THE FIX (value by default): a transaction its record does not mark counts as value-bearing, so the worked attack\'s token app (no lane.value) has its transfers refused on the resolver\'s nodes; lane.plain: true or lane.value: [] opts out, a listed kind is value and others not, and send(o, { value: true }) marks one anyway (before: unmarked meant plain, failing open)');
+  const names = JSON.parse(fs.readFileSync(new URL('../public/names.json', import.meta.url), 'utf8')).names;
+  ok(names.canvas.lane.plain === true && H.isValueOrder(names.canvas, { t: 'paint' }) === false && !names.kasia.lane,
+    '...the canvas record opts out explicitly (it grants nothing of value), so it still paints without pins; Kasia has no lane');
+  const msg = H.valueRefusal({ value: true, pins: null }) || '';
+  ok(/run by different operators/.test(msg) && /different addresses/.test(msg) && /record does not say/.test(msg),
+    '...and the refusal asks for two nodes run by different operators, saying the page can only check they are different addresses: "' + msg.slice(0, 90) + '..."');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

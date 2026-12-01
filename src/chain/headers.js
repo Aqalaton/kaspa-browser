@@ -5,9 +5,10 @@
 //   - its proof of work meets the target its `bits` name (Kaspa's kHeavyHash, through the SDK's PoW);
 //   - it names the previous chain block the page played as a parent (the blocks link up);
 //   - its target is not far easier than the others seen (a fake branch mined at an easy target of its own stands out).
-// A node that invents blocks is caught within seconds. What this does NOT check yet: that the node's LIST of game orders in a real block is the list the block
-// commits to. With KIP-21 that commitment is a sequencing hash over lanes, and checking one world's orders against it needs lane proofs the nodes do not
-// serve yet; the witnesses (src/chain/witness.js) still cover that. Cost: one header (about 7 KB) every SAMPLE_MS.
+// A node that invents blocks is caught within seconds. What a header alone does NOT check: that the LIST of an app's orders a node or feed hands over
+// is the list the block commits to. That commitment is KIP-21's sequencing hash over lanes (the header's seqCommit), and the lane check checks the
+// list against it with a lane proof at a later header verified here (src/chain/lanefeed.js createLaneCheck), plus the second node's view of the
+// chain (src/browser/host.js). Cost: one header (about 7 KB) every SAMPLE_MS.
 export const SAMPLE_MS = 5000;
 export const EASY_FACTOR = 4n;                 // a target more than this many times easier than the median seen is refused
 

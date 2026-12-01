@@ -1,13 +1,14 @@
-// Signature checks: the page verifies, itself, that each game order was signed by the player the node says sent it.
+// Signature checks: the page verifies, itself, that each app order was signed by the key the node says sent it.
 //
 // The page learns who sent an order from its node (the coin the transaction's first input spends, and that coin's script). Kaspa itself refuses a
 // transaction whose signatures do not match, so on the real chain nobody can send an order as somebody else; but a dishonest NODE could tell the page
-// that an order was sent by somebody who never sent it. So for every game order the page checks the Schnorr signature of the first input against the
-// public key in the script of the coin it spends, over Kaspa's own signature hash. A node can then no longer put words in a player's mouth: it would need
-// that player's private key. (It can still hide orders or invent ones signed by its own keys: the witness, src/chain/witness.js, catches those.)
+// that an order was sent by somebody who never sent it. So for every app order the page checks the Schnorr signature of the first input against the
+// public key in the script of the coin it spends, over Kaspa's own signature hash. A node can then no longer put words in a sender's mouth: it would need
+// that sender's private key. (It can still hide orders or invent ones signed by its own keys: the lane proof and the second node catch those,
+// src/chain/lanefeed.js createLaneCheck.)
 //
-// Nothing about the world depends on this check: an honest node's transactions always pass it. A failure means the node lied, and the page treats it
-// like any other disagreement (src/online.js distrust: start again through another node).
+// Nothing about an app's state depends on this check: an honest node's transactions always pass it. A failure means the node or feed lied, and the page treats it
+// like any other failed lane check (src/chain/lanefeed.js: the lane halts, and nothing is signed for it).
 //
 // The signature hash is Kaspa's (rusty-kaspa consensus/core/src/hashing/sighash.rs, calc_schnorr_signature_hash), for every hash type: BLAKE2b-256 keyed with
 // "TransactionSigningHash" over the version, the hashes of all outpoints, sequences (and, before version 1, signature-operation counts), the input's own
