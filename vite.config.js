@@ -3,5 +3,7 @@
 // free upload tier, tools/publish-site.mjs).
 export default {
   base: './',
-  build: { target: 'es2020', rollupOptions: { output: { manualChunks: id => (id.includes('node_modules/@noble/') ? 'crypto' : id.includes('/src/chain/') ? 'chain' : undefined) } } },
+  // (twentieth review: the page outgrew one chunk) the lane replay and host in a chunk of their own too
+  build: { target: 'es2020', rollupOptions: { output: { manualChunks: id => (id.includes('node_modules/@noble/') ? 'crypto' : id.includes('/src/chain/') ? 'chain'
+    : /\/src\/(lane\/|browser\/host\.js)/.test(id) ? 'lane' : undefined) } } },
 };
