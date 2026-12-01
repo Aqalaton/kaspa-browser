@@ -34,7 +34,8 @@
 // meeting them at least once a day (fewer visits: longer). A basis that lags an honest rise in difficulty only
 // makes the floor more generous for a while. What remains: a FIRST visit, or one after 60 days away, with an old build trusts the shipped header
 // (and is refused past 60 days); and storage the person clears starts over from it.
-import { verifyHeader } from './headers.js';
+import { verifyHeader, EASY_FACTOR } from './headers.js';
+import { ANCHOR_KEY, ANCHOR_REACH_MS } from './lightclient.js';
 
 export const FLOOR_DRIFT = 16n;
 export const FLOOR_DOUBLING_MS = 30 * 24 * 3600 * 1000;
@@ -132,7 +133,7 @@ export function nextBasis(prev, tip, nowMs, { verified = false } = {}) {
  * undone only by clearing the site's storage, which deletes a saved wallet too; resetChainChecks removes only these keys (the browser's "reset chain
  * checks" control), and the next check starts from this version's shipped header, as a first visit does. Returns the keys removed.
  */
-export const isChainCheckKey = k => typeof k === 'string' && (k.startsWith('kb.basis.') || (k.startsWith('kb.lc.') && k !== 'kb.lc.follow') || k === 'kb.badfeeds');
+export const isChainCheckKey = k => typeof k === 'string' && (k.startsWith('kb.basis.') || (k.startsWith('kb.lc.') && k !== 'kb.lc.follow') || k === 'kb.badfeeds' || k.startsWith('kb.lockout.'));
 export function resetChainChecks(storage) {
   const gone = [];
   try {
@@ -179,4 +180,79 @@ export async function loadReference(kaspa, network, { fetchImpl = (...a) => fetc
   let ref;
   try { ref = await (await fetchImpl(url, { cache: 'no-store' })).json(); } catch { throw new Error('this build\'s reference header could not be read'); }
   return checkReference(kaspa, ref, network, nowMs, storage ? loadBasis(storage, network) : null);
+}
+
+/**
+ * A RESET IS WHAT AN ATTACKER WANTS (fourteenth review, 1 Dec 2026). Resetting chain checks makes a page judge the chain by weaker checks: without its
+ * basis, by its build's floor; without its saved anchor, without the work check unless the build's header is under a day old. Two nodes of one
+ * attacker can stop a page for free (silence, a lie, a halt) and the page itself offered the reset button on every halt, so "reset to get going
+ * again" was an attack path costing nothing but persuasion. Now a reset needs EVIDENCE the page can check and an attacker cannot make cheaply, and
+ * clears only what that evidence implicates; without evidence it is only scheduled, and takes effect after RESET_COOLDOWN_MS:
+ *   'away'   the anchor this device saved is older than ANCHOR_REACH_MS by the page's own clock, so honest nodes may no longer keep the blocks to
+ *            verify from (the device was away; nodes cannot make an anchor old). Clears the anchor only: the basis stays.
+ *   'basis'  within the last LOCKOUT_FRESH_MS, chain tips BOTH nodes know were more than EASY_FACTOR times easier than the floor (host.js onLockout:
+ *            a raised basis, or an honest fall of more than 64-fold). Two nodes of one attacker can show this cheaply (a header at an easy target),
+ *            so it clears the basis only, never the anchor: the work check stays required where it was.
+ * A reset done is recorded (RESET_KEY, not a chain-check key) and shown by the bar. After any reset the page is where a first visit is: it signs
+ * only after a clean check under the floor of its build's header and, while that header is under a day old (nodes keep its blocks), only after
+ * the work check verified from it (lightclient.js required; host.js chainHoldsSigning): the stricter of the two that can run.
+ */
+export const RESET_COOLDOWN_MS = 24 * 3600 * 1000;
+export const LOCKOUT_FRESH_MS = 3600 * 1000;
+export const RESET_KEY = 'kb.reset';
+export const lockoutKey = network => 'kb.lockout.' + network;
+/** Notes that tips both nodes know were too easy for the floor (host.js onLockout): `tip`, `floor` targets (bigints). */
+export function noteLockout(storage, network, { tip, floor }, nowMs = Date.now()) {
+  try { storage.setItem(lockoutKey(network), JSON.stringify({ at: Number(nowMs), tip: String(tip), floor: String(floor) })); return true; } catch { return false; }
+}
+const hoursAgo = (ms, nowMs) => Math.round((Number(nowMs) - Number(ms)) / 360000) / 10;
+/**
+ * The evidence that this page is locked out for a reason an attacker cannot cheaply make (above): [{ kind: 'away' | 'basis', text, clears: [keys] }].
+ * Empty when there is none: then a reset is only scheduled (scheduleReset).
+ */
+export function lockoutEvidence(storage, network, nowMs = Date.now()) {
+  const ev = [];
+  try {
+    const a = JSON.parse(storage.getItem(ANCHOR_KEY(network)) || 'null'), ts = a && a.header ? Number(a.header.timestamp) : NaN;
+    if (Number.isFinite(ts) && Number(nowMs) - ts >= ANCHOR_REACH_MS) {
+      ev.push({ kind: 'away', clears: [ANCHOR_KEY(network)],
+        text: 'this device last verified the chain from a block of ' + new Date(ts).toISOString().slice(0, 16).replace('T', ' ') + ' UTC, ' + hoursAgo(ts, nowMs) + ' hours ago by this device\'s clock; nodes keep about thirty hours of blocks, so the work check may have nothing left to start from' });
+    }
+  } catch { /* unreadable: no evidence */ }
+  try {
+    const l = JSON.parse(storage.getItem(lockoutKey(network)) || 'null');
+    if (l && Number(nowMs) - Number(l.at) <= LOCKOUT_FRESH_MS && Number(nowMs) >= Number(l.at) && BigInt(l.tip) > BigInt(l.floor) * EASY_FACTOR) {
+      const times = BigInt(l.tip) / BigInt(l.floor);
+      ev.push({ kind: 'basis', clears: [basisKey(network), lockoutKey(network)],
+        text: 'at ' + new Date(Number(l.at)).toISOString().slice(11, 16) + ' UTC both nodes showed chain tips ' + times + ' times easier than this page\'s floor: the difficulty basis it saved may have been raised by nodes, or the network\'s difficulty fell more than 64-fold' });
+    }
+  } catch { /* unreadable: no evidence */ }
+  return ev;
+}
+/** Resets only what `evidence` implicates (and the feeds skipped), and records it. Returns the keys removed. */
+export function resetForEvidence(storage, evidence, nowMs = Date.now()) {
+  const gone = [];
+  const keys = new Set(['kb.badfeeds']); for (const e of evidence || []) for (const k of e.clears || []) keys.add(k);
+  try { for (const k of keys) if (storage.getItem(k) !== null) { storage.removeItem(k); gone.push(k); } } catch { /* storage off */ }
+  try { storage.setItem(RESET_KEY, JSON.stringify({ done: Number(nowMs), why: (evidence || []).map(e => e.kind), removed: gone })); } catch { /* as above */ }
+  return gone;
+}
+/** Schedules a full reset for RESET_COOLDOWN_MS from now (no evidence of a lockout). Returns when it takes effect. */
+export function scheduleReset(storage, nowMs = Date.now()) {
+  const after = Number(nowMs) + RESET_COOLDOWN_MS;
+  try { storage.setItem(RESET_KEY, JSON.stringify({ after })); } catch { /* storage off: nothing to reset either */ }
+  return after;
+}
+/** { after } while a reset is scheduled, { done, why, removed } after one, or null. */
+export function resetState(storage) {
+  try { const j = JSON.parse(storage.getItem(RESET_KEY) || 'null'); return j && (Number.isFinite(j.after) || Number.isFinite(j.done)) ? j : null; } catch { return null; }
+}
+export function cancelReset(storage) { try { const j = resetState(storage); if (j && Number.isFinite(j.after)) storage.removeItem(RESET_KEY); } catch { /* storage off */ } }
+/** On each load: a scheduled reset whose cooldown has passed is done now (every chain-check key). Returns the keys removed, or null if none was due. */
+export function applyDueReset(storage, nowMs = Date.now()) {
+  const j = resetState(storage);
+  if (!j || !Number.isFinite(j.after) || Number(nowMs) < j.after) return null;
+  const gone = resetChainChecks(storage);
+  try { storage.setItem(RESET_KEY, JSON.stringify({ done: Number(nowMs), why: ['scheduled'], removed: gone })); } catch { /* storage off */ }
+  return gone;
 }

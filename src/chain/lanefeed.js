@@ -697,6 +697,14 @@ export function createLaneFeedRpc({ kaspa, url, subnetworkId, network, fetchImpl
     if (sender) {
       // a coin made by an earlier lane transaction (known here, so the feed need not name it): its spender must still have signed for it. An
       // unproven earlier transaction could have made a coin carrying anybody's script.
+      // WHY THIS CHECK STAYS (fourteenth review, 1 Dec 2026). Under A2 (one honest node) and in a proven stretch it is redundant: the tip covers this
+      // transaction's id, the id covers the payload and the outpoint, the outpoint's id covers the coin's script and amount, and consensus accepted
+      // the transaction only with a valid signature by that key over a hash that, for every hash type Kaspa allows, includes this input's
+      // outpoint, the coin's script and amount and the payload (sigcheck.js sighashOf). But A2 is not met by default: two nodes of one attacker
+      // can show a branch mined at the floor, and a branch's blocks were never validated by any honest node, so its lane tips can commit to a
+      // transaction that spends a user's lane coin with no valid signature at all. This check is then the only thing that keeps such a branch
+      // from crediting an order to that user (c = 1, which state rules grant by); with it, a false state holds only the attacker's own orders
+      // and real ones. Unproven stretches likewise. So it is not skipped for c = 1 (test/senders.test.mjs: "without a valid signature").
       stats.chained++;                                                 // (kept: a block sent again must find the coin still known)
       const tx = { ...t, inputs: t.inputs.map((x, i) => (i ? x : { ...x, verboseData: { utxoEntry: { amount: String(sender.amount), scriptPublicKey: sender.spk } } })) };
       const r = checkInput(tx, 0); stats.sigChecks++;

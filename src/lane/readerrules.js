@@ -8,6 +8,14 @@
 // The versions so far. They differ only in the c rule; the order limits and refusals are the same in both:
 //   1  c = 1 when the coin an order's first input spends was made by ANY earlier lane transaction (1d0733f, the eighth review)
 //   2  c = 1 only when that transaction is in the SAME STRETCH (4370fcf, the ninth review): a dropped old stretch no longer changes c
+//   3  as 2, with a BOUNDED COIN SET (fourteenth review): an output joins the set of lane coins only if it is a plain Schnorr key (script version 0,
+//      a 32-byte key, OpCheckSig), worth at least COIN_MIN_SOMPI (0.1 KAS), and among the first COINS_PER_TX that qualify in its transaction; and
+//      the set empties when a new stretch begins (a coin counts only in its own stretch under rule 2 anyway). Under 1 and 2 every plain output
+//      of every lane transaction, Schnorr or ECDSA, of any value, joined and stayed for the whole replay, so a lane's readers held a set that
+//      only grew: about 250 coins per transaction at most (a transaction's compute mass, about 400 grams an output), never forgotten, even
+//      after the coins were spent outside the lane. Under 3 a reader holds at most COINS_PER_TX coins for each lane transaction of the CURRENT
+//      stretch, a constant factor on what it holds for those transactions anyway (their orders). The rule is KaspaVerse's (rules 18), whose
+//      coin set this browser's rule was first adapted into.
 // A record that names no version gets the current one, and no promise across browser versions (the bar says so).
 // The blocklist (src/browser/blocklist.js) is not a reader rule for an app that declares shared state: such an app is handed every order.
 import { decodeOrder } from '../chain/sender.js';
@@ -30,11 +38,31 @@ export function readerOrder(payload) {
   return o;
 }
 
-export const READER_RULES = 2;                 // this browser's current version
+export const READER_RULES = 3;                 // this browser's current version
+export const COIN_MIN_SOMPI = 10_000_000n;     // 0.1 KAS: the least value of an output that joins the coin set under version 3
+export const COINS_PER_TX = 4;                 // the most outputs of one transaction that join it under version 3 (the first that qualify)
 export const READER_RULE_SETS = Object.freeze({
-  1: Object.freeze({ cRule: 'lane', from: '1d0733f' }),
-  2: Object.freeze({ cRule: 'stretch', from: '4370fcf' }),
+  1: Object.freeze({ cRule: 'lane', coins: 'all', from: '1d0733f' }),
+  2: Object.freeze({ cRule: 'stretch', coins: 'all', from: '4370fcf' }),
+  3: Object.freeze({ cRule: 'stretch', coins: 'bounded', from: 'review14' }),
 });
+const SCHNORR_COIN = /^0000(20[0-9a-f]{64}ac)$/;
+const P2PK_ANY = /^0000(20[0-9a-f]{64}ac|21[0-9a-f]{66}ab)$/;
+/**
+ * Which outputs of a lane transaction join the set of lane coins under `rules` (a READER_RULE_SETS entry): [index] in output order. `outputs`:
+ * [{ value, scriptPublicKey (hex "vvvv" + script) }]. Versions 1 and 2: every plain output (Schnorr or ECDSA key), any value. Version 3: plain
+ * Schnorr keys of at least COIN_MIN_SOMPI, the first COINS_PER_TX of them.
+ */
+export function coinOutputs(rules, outputs) {
+  const out = [];
+  (outputs || []).forEach((o, i) => {
+    const s = String(o.spk || '').toLowerCase();
+    if (rules.coins !== 'bounded') { if (P2PK_ANY.test(s)) out.push(i); return; }
+    let v; try { v = BigInt(o.value); } catch { return; }
+    if (out.length < COINS_PER_TX && SCHNORR_COIN.test(s) && v >= COIN_MIN_SOMPI) out.push(i);
+  });
+  return out;
+}
 
 /** The reader rules an app's record asks for: { version, rules, pinned } or { refused: why }. */
 export function readerRulesOf(rec) {

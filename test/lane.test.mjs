@@ -169,6 +169,39 @@ ok(idx.stretches.length === 1 && idx.stretches[0].last.hash === hex(1001), '...a
         'resetting chain checks removes the basis, the light client\'s anchor and the skipped feeds, and keeps the wallet, pinned nodes, settings and apps\' data');
       ok(resetChainChecks({ get length() { throw new Error('denied'); } }).length === 0, '...and never throws on a refused storage');
     }
+    // A RESET IS WHAT AN ATTACKER WANTS (fourteenth review): a reset happens at once only on evidence an attacker cannot cheaply make, clears only
+    // what that evidence implicates, and is otherwise only scheduled, a day later, cancellable
+    {
+      const R = await import('../src/chain/reference.js');
+      const DAY = 24 * 3600 * 1000, now = Date.UTC(2026, 11, 1, 12);
+      const store = entries => { const m = new Map(entries); return { m, get length() { return m.size; }, key: i => [...m.keys()][i] ?? null, getItem: x => (m.has(x) ? m.get(x) : null), setItem: (x, v) => m.set(x, String(v)), removeItem: x => m.delete(x) }; };
+      const anchorAt = ms => JSON.stringify({ hash: 'ab'.repeat(32), header: { timestamp: String(ms) } });
+      const has = (R.lockoutEvidence && R.scheduleReset && R.applyDueReset && R.resetForEvidence && R.noteLockout && R.cancelReset) || null;
+      // no evidence: a recent anchor, no lockout noted
+      const quiet = store([['kb.vault', 'w'], ['kb.basis.testnet-10', 'b'], ['kb.lc.testnet-10', anchorAt(now - 3600000)], ['kb.badfeeds', '{}']]);
+      const none = has ? R.lockoutEvidence(quiet, 'testnet-10', now) : null;
+      const after = has ? R.scheduleReset(quiet, now) : null;
+      const early = has ? R.applyDueReset(quiet, now + DAY - 60000) : 'x', due = has ? R.applyDueReset(quiet, now + DAY + 1000) : null;
+      ok(!!has && none.length === 0 && after === now + DAY && early === null && quiet.m.has('kb.basis.testnet-10') === false && due && due.includes('kb.lc.testnet-10') && quiet.m.has('kb.vault')
+        && R.resetState(quiet).done === now + DAY + 1000,
+        'THE FIX: with no evidence of a lockout, Reset chain checks only schedules a reset: nothing changes for a day, then the next visit resets (before, it reset at once, which is what two nodes of one attacker who stopped a lane for free would want)');
+      const cancel = store([['kb.basis.testnet-10', 'b']]);
+      if (has) { R.scheduleReset(cancel, now); R.cancelReset(cancel); }
+      ok(!!has && R.applyDueReset(cancel, now + 2 * DAY) === null && cancel.m.has('kb.basis.testnet-10'), '...and a scheduled reset can be cancelled');
+      // evidence 'away': the anchor this device saved is older than nodes keep (by this device's clock): clears the anchor only, keeps the basis
+      const away = store([['kb.vault', 'w'], ['kb.basis.testnet-10', 'b'], ['kb.lc.testnet-10', anchorAt(now - 2 * DAY)], ['kb.badfeeds', '{}']]);
+      const evA = has ? R.lockoutEvidence(away, 'testnet-10', now) : [];
+      const goneA = has ? R.resetForEvidence(away, evA, now) : [];
+      ok(evA.length === 1 && evA[0].kind === 'away' && /48 hours ago/.test(evA[0].text) && goneA.sort().join() === 'kb.badfeeds,kb.lc.testnet-10' && away.m.has('kb.basis.testnet-10') && away.m.has('kb.vault'),
+        'THE FIX: an anchor older than nodes keep is evidence (shown with its age); that reset forgets the anchor only, and keeps the basis');
+      // evidence 'basis': tips both nodes know were far easier than the floor: clears the basis only, keeps the anchor (the work check stays required)
+      const locked = store([['kb.basis.testnet-10', 'b'], ['kb.lc.testnet-10', anchorAt(now - 3600000)]]);
+      if (has) R.noteLockout(locked, 'testnet-10', { tip: 1000n, floor: 10n }, now - 60000);
+      const evB = has ? R.lockoutEvidence(locked, 'testnet-10', now) : [], staleB = has ? R.lockoutEvidence(locked, 'testnet-10', now + 2 * 3600000) : [1];
+      const goneB = has ? R.resetForEvidence(locked, evB, now) : [];
+      ok(evB.length === 1 && evB[0].kind === 'basis' && /100 times easier/.test(evB[0].text) && staleB.length === 0 && goneB.sort().join() === 'kb.basis.testnet-10,kb.lockout.testnet-10' && locked.m.has('kb.lc.testnet-10'),
+        'THE FIX: tips both nodes know far easier than the floor, seen within the hour, are evidence; that reset forgets the basis only, never the anchor (two nodes can show easy tips cheaply)');
+    }
     const s = mem();
     ok(saveBasis(s, 'testnet-10', { target: 12345n, at: 678 }) && loadBasis(s, 'testnet-10').target === 12345n && loadBasis(s, 'testnet-10').at === 678 && loadBasis(s, 'mainnet') === null && basisKey('mainnet') !== basisKey('testnet-10'),
       'the basis is saved per network and read back');

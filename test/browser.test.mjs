@@ -461,8 +461,12 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   const E = await import('../src/browser/engine.js');
   const leaks = E.boxLeaksDns || (() => false), warn = E.kasiaDnsWarning || (() => null);
   const chromium = { engine: 'chromium', version: 159, shared: false }, gecko = { engine: 'gecko', shared: true }, webkit = { engine: 'webkit', shared: true };
-  ok(leaks(chromium) && leaks(webkit) && !leaks(gecko) && /DNS/.test(warn(chromium) || '') && warn(gecko) === null,
-    'THE FIX: the kasia ability is off in Chromium (DNS leaks from the box) and in engines not measured, unless the person turns it on per app; on in Firefox');
+  ok(leaks(chromium) && leaks(webkit) && !leaks(gecko) && /DNS/.test(warn(chromium) || ''),
+    'the kasia warning names DNS where it leaks from the box (Chromium, and engines not measured)');
+  // KASIA OFF BY DEFAULT (fourteenth review): DNS is not the only way out; transactions carry bits. Off in every engine, Firefox included
+  const kw = E.kasiaWarning || (() => null);
+  ok([chromium, gecko, webkit, { engine: 'unknown', shared: true }].every(r => /off for every app/.test(kw(r) || '') && /transactions/.test(kw(r) || '')) && !/DNS lookups its sealed box/.test(kw(gecko) || ''),
+    'THE FIX: the kasia ability is off by default in every engine, Firefox included (transactions carry what an app reads, a few bits at a time), until the person turns it on for one app after a warning');
   // Kastle is not offered at login (extsigner.js offeredExtensions), except under the developer flag
   const X = await import('../src/browser/extsigner.js');
   const offer = X.offeredExtensions || (l => l);

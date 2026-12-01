@@ -12,13 +12,13 @@ import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, nodeSourceNote } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
-import { loadReference, nextBasis, saveBasis, resetChainChecks } from '../chain/reference.js';
+import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
-import { processWarning, signerWindowWarning, kasiaDnsWarning } from './engine.js';
+import { processWarning, signerWindowWarning, kasiaWarning } from './engine.js';
 import { readerRulesOf } from '../lane/readerrules.js';
 import { signWith } from './outside.js';
 import { armButtons } from './arm.js';
@@ -45,24 +45,53 @@ const pageHtml = TT ? TT.createPolicy('kb-page', { createHTML: pageMarkup }) : n
 const appHtml = TT ? TT.createPolicy('kb-app', { createHTML: s => { if (s !== sealedNow) throw new Error('refused: not the sealed app'); return s; } }) : null;
 const asHtml = s => (pageHtml ? pageHtml.createHTML(s) : s);
 const S = { phase: 'starting', node: null, verify: null, lane: null, me: null, nodesFrom: null };
-// RESET CHAIN CHECKS (reference.js resetChainChecks): forgets the basis, the light client's anchor and the feeds skipped, never the wallet; offered on
-// the home page and whenever a lane stops, so a page locked out by a raised basis is not undone by clearing the site's storage (and the wallet with it)
-const RESET_BTN = '<button data-act="reset-chain" title="forget the difficulty basis and chain anchor this page saved; your wallet stays">Reset chain checks</button>';
+// RESET CHAIN CHECKS (reference.js A RESET IS WHAT AN ATTACKER WANTS): offered on the home page and whenever a lane stops, so a page locked out is not
+// undone by clearing the site's storage (and the wallet with it). It resets at once only on evidence the page can check (an anchor too old to
+// verify from; tips both nodes know far easier than the floor), and then only what that evidence implicates; without evidence it is scheduled
+// for RESET_COOLDOWN_MS later and can be cancelled meanwhile. The dialog says that a reset is what an attacker would want.
+const RESET_BTN = '<button data-act="reset-chain" title="forget what this page saved to judge the chain; your wallet stays">Reset chain checks</button>';
+const RESET_WARN = 'Resetting is what two nodes of one attacker would want you to do: it makes this page judge the chain by weaker checks (the floor of its built-in header, and the work check only while that header is under a day old), and an attacker who controls the nodes can stop a lane for free to make you reach for this button. ';
+const localStore = () => { try { return window.localStorage; } catch { return null; } };
+const netNow = () => (current && names[current] && names[current].network) || 'testnet-10';
+const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+async function resetClicked() {
+  const st = localStore(); if (!st) return;
+  const ev = lockoutEvidence(st, netNow());
+  if (ev.length) {
+    const what = [ev.some(e => e.kind === 'away') ? 'the chain anchor this device saved' : null, ev.some(e => e.kind === 'basis') ? 'the difficulty basis' : null].filter(Boolean).join(' and ');
+    const yes = await askWarning({ title: 'Reset chain checks?', text: RESET_WARN + 'This page found a reason it cannot get past without one: ' + ev.map(e => e.text).join('; and ') + '.',
+      note: 'Only ' + what + ' (and the feeds it skips) are forgotten. Afterwards nothing is signed until a fresh check passes. Your wallet, pinned nodes and apps\' data stay.', ok: 'Reset' });
+    if (!yes) return;
+    console.info('reset chain checks (' + ev.map(e => e.kind).join(', ') + '): removed ' + (resetForEvidence(st, ev).join(', ') || 'nothing'));
+    location.reload(); return;
+  }
+  const yes = await askWarning({ title: 'Schedule a reset of chain checks?', text: RESET_WARN + 'This page found no sign that it is locked out: its chain anchor is recent enough to verify from, and the nodes showed no chain far easier than its floor. A lane that stopped was stopped by a failed check, which a reload with other nodes may pass.',
+    note: 'If you still want it, the reset takes effect ' + (RESET_COOLDOWN_MS / 3600000) + ' hours from now (' + when(Date.now() + RESET_COOLDOWN_MS) + '), at your first visit after that; you can cancel it until then. Your wallet, pinned nodes and apps\' data stay.', ok: 'Schedule the reset' });
+  if (!yes) return;
+  scheduleReset(st); location.reload();
+}
 document.addEventListener('click', e => {
-  const b = e.target && e.target.closest ? e.target.closest('[data-act="reset-chain"]') : null;
+  const b = e.target && e.target.closest ? e.target.closest('[data-act="reset-chain"], [data-act="reset-cancel"]') : null;
   if (!b) return;
-  if (!confirm('Reset chain checks? This page forgets the difficulty basis and the chain anchor it saved, and the feeds it skips, and starts again from this version\'s built-in header, as on a first visit. Your wallet, pinned nodes and apps\' data stay.')) return;
-  let gone = []; try { gone = resetChainChecks(window.localStorage); } catch { /* storage off */ }
-  console.info('reset chain checks: removed ' + (gone.join(', ') || 'nothing'));
-  location.reload();
+  if (b.getAttribute('data-act') === 'reset-cancel') { const st = localStore(); if (st) cancelReset(st); location.reload(); return; }
+  resetClicked();
 });
+// a scheduled reset whose cooldown has passed is done now, before anything reads the chain; the bar says what was reset, when, and why
+{ const st = localStore(); if (st) { const gone = applyDueReset(st); if (gone) console.info('scheduled reset of chain checks done: removed ' + (gone.join(', ') || 'nothing')); } }
+const resetNote = () => {
+  const st = localStore(), r = st ? resetState(st) : null;
+  if (!r) return '';
+  if (Number.isFinite(r.after)) return ' &middot; <span class="bad">a reset of chain checks is scheduled for ' + esc(when(r.after)) + '</span> <button data-act="reset-cancel">Cancel it</button>';
+  if (Date.now() - r.done < 7 * 24 * 3600000) return ' &middot; <span class="dim">chain checks were reset ' + esc(when(r.done)) + ' (' + esc((r.why || []).join(', ') || 'by hand') + ')</span>';
+  return '';
+};
 function bar() {
   const parts = [S.phase];
   if (S.verify) parts.push(S.verify);
   if (S.lane) parts.push(S.lane);
   if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>')
     + (S.nodesFrom ? ' (<span class="dim">' + esc(S.nodesFrom) + '</span>)' : ''));   // host.js nodeSourceNote: A2 is not met while the resolver names both
-  $('status').innerHTML = asHtml(parts.join(' &middot; '));
+  $('status').innerHTML = asHtml(parts.join(' &middot; ') + resetNote());
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) + (outside ? ' (' + (outside.kind === 'window' ? 'signer' : outside.label) + ')' : '') : 'Log in';
   const rec = current && names[current];
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
@@ -216,7 +245,9 @@ window.addEventListener('message', async e => {
       // signatures this page checked on earlier visits are not verified again (sigcheck.js A MEMO OF CHECKED SIGNATURES): a reload replays faster
       if (!sigMemoReady) sigMemoReady = openSigMemo().then(setSigMemo, () => {});
       await sigMemoReady;
-      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient, onStatus: s => {
+      const h = await hostLane({ kaspa, rpc, rec: recUse, post, log: t => console.info(t), show: ev => appEvents(blocklist, ev, rec), witness: () => witness, reference, onTips: keepBasis, lightClient,
+        onLockout: l => { if (store) noteLockout(store, rec.network, l); },          // evidence a reset may cite (reference.js lockoutEvidence)
+        onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (!live()) return;
         if (s.lie && s.lieBy === 'app') S.phase = '<span class="bad">stopped</span>: this app\'s own rules threw on its orders, so its state may differ from other browsers\'; it gets no more orders and nothing more is signed for it. Reload to replay it.';
@@ -324,8 +355,8 @@ window.addEventListener('message', async e => {
     if (!hasCap(rec, 'kasia') || kasiaHost || kasiaStarting === f) return;
     kasiaStarting = f;
     try {
-    // DNS FROM THE BOX (engine.js kasiaDnsWarning): where it leaks, Kasia is off unless the person turns it on for this app (this version of it)
-    if (!(await kasiaDnsAllowed(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); S.phase = '<span class="bad">Kasia is off for ' + esc(name) + NAME_END + ' in this browser: its box could send out through DNS lookups what it reads</span>'; bar(); return; }
+    // KASIA OFF BY DEFAULT (engine.js kasiaWarning): in every engine, Kasia is off unless the person turns it on for this app (this version of it)
+    if (!(await kasiaAllowed(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); S.phase = '<span class="bad">Kasia is off for ' + esc(name) + NAME_END + ': an app holding your inbox could send out what it reads</span>'; bar(); return; }
     if (!S.me) { await login(); if (!S.me || !live()) return; }
     if (!granted.has(name + ':kasia') && !(await allowApp(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); return; }
     tellMe(name, post);
@@ -479,13 +510,14 @@ function askWarning({ title, text, note = '', ok = 'Yes' }) {
     arm = armButtons(d, [$('g-ok')], { say: t => { $('g-held').textContent = t; } });
   });
 }
-// Kasia where DNS leaks from the box (engine.js): on only for an app, and that version of its code, the person turned it on for, on this device
-const KASIA_DNS_KEY = name => 'kb.kasia-dns.' + name;
-const kasiaDnsOk = (name, rec) => { if (!kasiaDnsWarning()) return true; try { return localStorage.getItem(KASIA_DNS_KEY(name)) === rec.sha256; } catch { return false; } };
-async function kasiaDnsAllowed(name, rec) {
-  if (kasiaDnsOk(name, rec)) return true;
-  const yes = await askWarning({ title: 'Turn Kasia on for ' + name + NAME_END + '?', text: kasiaDnsWarning(), note: 'Kept for this version of the app on this device; a new version asks again.', ok: 'Turn Kasia on for this app' });
-  if (yes) try { localStorage.setItem(KASIA_DNS_KEY(name), rec.sha256); } catch { /* storage off: asked again next time */ }
+// Kasia, in every engine (engine.js kasiaWarning): on only for an app, and that version of its code, the person turned it on for, on this device.
+// (The key keeps its thirteenth-review name, so a person who turned Kasia on for an app in Chromium is not asked again for the same version.)
+const KASIA_ON_KEY = name => 'kb.kasia-dns.' + name;
+const kasiaOn = (name, rec) => { try { return localStorage.getItem(KASIA_ON_KEY(name)) === rec.sha256; } catch { return false; } };
+async function kasiaAllowed(name, rec) {
+  if (kasiaOn(name, rec)) return true;
+  const yes = await askWarning({ title: 'Turn Kasia on for ' + name + NAME_END + '?', text: kasiaWarning(), note: 'Kept for this version of the app on this device; a new version asks again.', ok: 'Turn Kasia on for this app' });
+  if (yes) try { localStorage.setItem(KASIA_ON_KEY(name), rec.sha256); } catch { /* storage off: asked again next time */ }
   return yes;
 }
 /** Ask the person to allow an app an ability (once per tab). */

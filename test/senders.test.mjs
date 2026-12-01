@@ -31,7 +31,7 @@ const keyOf = () => { const priv = schnorr.utils.randomPrivateKey(), spk = '0000
 const victim = keyOf(), attacker = keyOf();
 function orderTx(o, who, prev = { transactionId: '11'.repeat(32), index: 0 }) {
   const t = { version: 1, lockTime: '0', subnetworkId: SUB, gas: '0', payload: hex(encodeOrder(o)), storageMass: '1500',
-    inputs: [{ previousOutpoint: prev, signatureScript: '', sequence: '0', computeBudget: 11 }], outputs: [{ value: '100000', scriptPublicKey: who.spk }] };
+    inputs: [{ previousOutpoint: prev, signatureScript: '', sequence: '0', computeBudget: 11 }], outputs: [{ value: '10000000', scriptPublicKey: who.spk }] };
   t.inputs[0].signatureScript = '41' + hex(schnorr.sign(sighashAll({ ...t, inputs: [{ ...t.inputs[0], verboseData: { utxoEntry: who.entry } }] }, 0), who.priv)) + '01';
   return t;
 }
@@ -223,7 +223,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
 // ---- a coin made by an earlier lane transaction: whoever spends it must still have signed for it
 {
   const t1 = orderTx({ t: 'paint', x: 2, y: 2, c: 1 }, attacker), m1 = mine([t1]);
-  t1.outputs = [{ value: '100000', scriptPublicKey: victim.spk }];                    // its coin carries the victim's script
+  t1.outputs = [{ value: '10000000', scriptPublicKey: victim.spk }];                    // its coin carries the victim's script
   const t1s = resign(t1, attacker), m1s = mine([t1s]), id1 = txIdOf(k, t1s);
   const t2 = { ...tx, inputs: [{ previousOutpoint: { transactionId: id1, index: 0 }, signatureScript: '41' + '00'.repeat(64) + '01', sequence: '0', computeBudget: 11 }], outputs: [] };
   const r = await viaFeed([{ transactionId: id1, mergeIndex: 1, tx: t1s, entry0: attacker.entry, mined: proofOf(m1s, 0) }, { transactionId: txIdOf(k, t2), mergeIndex: 2, tx: t2 }]);
@@ -291,7 +291,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const prevT = { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs: [{ value: '500000', scriptPublicKey: victim.spk }],
     inputs: [{ previousOutpoint: { transactionId: '77'.repeat(32), index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }] };
   const t1 = orderTx({ t: 'register', name: 'alpha' }, victim, { transactionId: txIdOf(k, prevT), index: 0 }), id1 = txIdOf(k, t1);   // paid from outside the lane
-  const v1 = { ...victim, entry: { amount: '100000', scriptPublicKey: victim.spk } };                // t1's change: a coin of the lane
+  const v1 = { ...victim, entry: { amount: '10000000', scriptPublicKey: victim.spk } };                // t1's change: a coin of the lane
   const t2 = orderTx({ t: 'register', name: 'beta' }, v1, { transactionId: id1, index: 0 }), id2 = txIdOf(k, t2);
   const m12 = mine([t1, t2]);
   // reader A: a feed that still holds t1's previous transaction ('prev')
@@ -326,7 +326,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   // a node that names another coin for an order spending a lane coin is caught, and the order counts for nobody
   const a2 = keyOf(), t2x = resign(t2, a2);
   let once2 = true;
-  const nodeX = { ...nodeB, getVirtualChainFromBlockV2: async () => (once2 ? (once2 = false, { chainBlockAcceptedTransactions: [{ chainBlockHeader: { ...acc.header, hash: acc.hash }, acceptedTransactions: [withCoin(t1, victim.entry), withCoin(t2x, { amount: '100000', scriptPublicKey: a2.spk })] }], removedChainBlockHashes: [] }) : empty) };
+  const nodeX = { ...nodeB, getVirtualChainFromBlockV2: async () => (once2 ? (once2 = false, { chainBlockAcceptedTransactions: [{ chainBlockHeader: { ...acc.header, hash: acc.hash }, acceptedTransactions: [withCoin(t1, victim.entry), withCoin(t2x, { amount: '10000000', scriptPublicKey: a2.spk })] }], removedChainBlockHashes: [] }) : empty) };
   const liesX = [];
   const X = createLaneReplay({ rpc: nodeX, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => liesX.push(w) });
   await X.catchUp();
@@ -374,7 +374,28 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   ok(/reader rules version 99/.test(bad.refused || '') && none.version === rrMod.READER_RULES && !none.pinned && two.pinned && two.version === 2,
     'THE FIX: a record asking for reader rules this browser does not have is refused with a message; none pinned gets the current version, marked unpinned');
   const names = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/names.json'), 'utf8')).names;
-  ok(names.canvas.readerRules === 2, 'the canvas record pins reader rules 2');
+  // ---- BOUNDED COIN SET (fourteenth review): reader rules 3 keep as lane coins only plain Schnorr keys of 0.1 KAS or more, the first four a
+  // transaction, and only the current stretch's; 2 kept every plain output, Schnorr or ECDSA, of any value, for the whole replay
+  const ecdsaSpk = '000021' + '02' + '11'.repeat(32) + 'ab';
+  const f1 = orderTx({ t: 'paint', x: 5, y: 5, c: 5 }, attacker);
+  f1.outputs = [{ value: '10000000', scriptPublicKey: ecdsaSpk }, { value: '9999999', scriptPublicKey: victim.spk }, ...[0, 1, 2, 3, 4].map(() => ({ value: '10000000', scriptPublicKey: victim.spk }))];
+  const f1s = resign(f1, attacker), fm = mine([f1s]), fid = txIdOf(k, f1s);
+  const spend = (i, amount, name) => orderTx({ t: 'register', name }, { ...victim, entry: { amount, scriptPublicKey: victim.spk } }, { transactionId: fid, index: i });
+  const sDust = spend(1, '9999999', 'dust'), sFifth = spend(6, '10000000', 'fifth'), sFirst = spend(2, '10000000', 'first');
+  const bounded = [feedBlock([{ transactionId: fid, mergeIndex: 1, tx: f1s, entry0: attacker.entry, mined: proofOf(fm, 0) }, ...[sDust, sFifth, sFirst].map((t, j) => ({ transactionId: txIdOf(k, t), mergeIndex: 2 + j, tx: t }))])];
+  const b2 = await pinned(bounded, 2), b3 = await pinned(bounded, 3).catch(e => ({ err: e }));
+  const cOf = (r, name) => { const e = r && r.world && r.world.ev.find(x => x.o.name === name); return e ? (e.c || 0) : null; };
+  ok(cOf(b2, 'dust') === 1 && cOf(b2, 'fifth') === 1 && cOf(b2, 'first') === 1 && b2.stats.coinsMax >= 7, 'reader rules 2: a coin below 0.1 KAS and the fifth output of a transaction are lane coins (c = 1); every plain output joins, ECDSA too (' + b2.stats.coinsMax + ' at most)');
+  ok(cOf(b3, 'dust') === 0 && cOf(b3, 'fifth') === 0 && cOf(b3, 'first') === 1 && b3.stats.coinsMax <= 7 && (rrMod.coinOutputs || (() => []))(rrMod.READER_RULE_SETS[3] || {}, f1s.outputs.map(o => ({ value: o.value, spk: o.scriptPublicKey }))).join() === '2,3,4,5',
+    'THE FIX (bounded coin set): reader rules 3 count only plain Schnorr coins of 0.1 KAS or more, the first four a transaction: the dust coin, the fifth output and the ECDSA output are not lane coins (c = 0), the first is');
+  // a new stretch empties the set under 3: an old stretch's unspent coin is not held while a later stretch is replayed
+  const prevT2 = { ...prevT, inputs: [{ ...prevT.inputs[0], previousOutpoint: { transactionId: '78'.repeat(32), index: 0 } }] };
+  const t3 = orderTx({ t: 'register', name: 'gamma' }, victim, { transactionId: txIdOf(k, prevT2), index: 0 });
+  const newB3 = blk('c3'.repeat(32), late, late + 5, [{ transactionId: txIdOf(k, t3), mergeIndex: 1, tx: t3, prev0: prevT2 }]);
+  const e2 = await pinned([oldB, newB3], 2), e3 = await pinned([oldB, newB3], 3).catch(e => ({ err: e }));
+  ok(e2.stats.coins === 2 && e3.stats && e3.stats.coins === 1 && e3.world.ev.length === 2,
+    'THE FIX (bounded coin set): under reader rules 3 a new stretch empties the coin set (the unspent coin of the old stretch is let go: 1 held, 2 under rules 2), with the same orders replayed');
+  ok(names.canvas.readerRules === 3, 'the canvas record pins reader rules 3 (its rules read t, a and o only, never c or p, and a is the same under 2 and 3, so its state is the same)');
 }
 
 // ---- the hashing against real blocks: every transaction's full hash and every block's merkle root, as a testnet-10 node gave them (recorded)
@@ -491,7 +512,7 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const prevT = { version: 1, lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payload: '', outputs: [{ value: '500000', scriptPublicKey: victim.spk }],
     inputs: [{ previousOutpoint: { transactionId: '77'.repeat(32), index: 0 }, signatureScript: '', sequence: '0', computeBudget: 11 }] };
   const o1 = orderTx({ t: 'paint', x: 3, y: 3, c: 3 }, victim, { transactionId: txIdOf(k, prevT), index: 0 }), id1 = txIdOf(k, o1);
-  const o2 = orderTx({ t: 'paint', x: 4, y: 4, c: 4 }, { ...victim, entry: { amount: '100000', scriptPublicKey: victim.spk } }, { transactionId: id1, index: 0 });   // o1's change
+  const o2 = orderTx({ t: 'paint', x: 4, y: 4, c: 4 }, { ...victim, entry: { amount: '10000000', scriptPublicKey: victim.spk } }, { transactionId: id1, index: 0 });   // o1's change
   const chain = await viaFeed([{ transactionId: id1, mergeIndex: 1, tx: o1, prev0: prevT }, { transactionId: txIdOf(k, o2), mergeIndex: 2, tx: o2 }]);
   ok(chain.proofs && chain.proofs.join() === 'prev,chained', 'a coin proven by the transaction that made it: "prev"; a coin an earlier lane transaction made: "chained"');
   const nd = await viaNode(tx);

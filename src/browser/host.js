@@ -141,7 +141,7 @@ export function chainHoldsSigning(lightClient) {
   const why = 'the light client cannot verify the chain right now (' + ((lightClient.status && lightClient.status().why) || 'no answer') + ')';
   // verified on this device before, from a block nodes may no longer keep (lightclient.js EVER VERIFIED): only the person can choose the weaker check
   return lightClient.outOfReach ? why + '. This device verified the chain before, from a block more than a day old that nodes may no longer keep: '
-    + 'Reset chain checks lets this page sign under the weaker two-node check instead (do it only if you trust the nodes it uses)' : why;
+    + 'Reset chain checks (which shows this as its reason) lets this page sign under the weaker two-node check instead. Resetting is also what two nodes of one attacker would want: do it only if you trust the nodes it uses' : why;
 }
 
 /**
@@ -149,7 +149,7 @@ export function chainHoldsSigning(lightClient) {
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
 export const LIGHT_WAIT_MS = 45000;      // how long a lane waits for the light client (src/chain/lightclient.js) to finish verifying before going on without it
-export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null }) {   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
+export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null, onLockout = () => {} }) {   // onLockout({ tip, floor }): tips both nodes know are more than EASY_FACTOR easier than the floor (reference.js lockoutEvidence 'basis')   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   // the reader rules the record pins (src/lane/readerrules.js): applied as that version has them, or the lane is not read at all
   const rr = readerRulesOf(rec);
@@ -170,6 +170,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     // the light client's verified difficulty, once it has one (it checked the chain under Kaspa's rules from an anchor); otherwise THE REFERENCE
     if (lightClient && lightClient.ready && lightClient.target !== null) refTarget = lightClient.target; else if (r.reference !== null) refTarget = r.reference;
     if (r.cross) try { onTips(r.reference); } catch { /* storage: not this page's concern */ }   // the stored basis moves only on a tip both nodes know
+    // LOCKED OUT BY THE FLOOR: tips both nodes know, more than EASY_FACTOR times easier than the floor, are refused, so every lane halts. Noted as
+    // evidence a reset may cite (reference.js lockoutEvidence 'basis', which clears the basis only)
+    const counted = [r.node, r.witness].filter(t => t !== null && t !== undefined);
+    if (r.cross && floor !== null && counted.length) { const easiest = counted.reduce((a, b) => (b > a ? b : a)); if (easiest > floor * EASY_FACTOR) try { onLockout({ tip: easiest, floor }); } catch { /* as above */ } }
     // A VERIFIED CHAIN MAY LOWER THE BASIS (tenth review): the light client's target comes with a work proof from the anchor, so a fall in difficulty
     // it verified is the network's, not two nodes' word; the basis may follow it down at once (reference.js nextBasis `verified`), so an honest drop
     // of more than 64-fold, followed by the light client, no longer leaves the two-node reference refusing the honest chain once it is unavailable

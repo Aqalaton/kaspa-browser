@@ -12,12 +12,12 @@
 import { checkInput } from '../chain/sigcheck.js';
 import { verifyHeader } from '../chain/headers.js';
 import { txHash, merkleRoot } from '../chain/txproof.js';
-import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem, isPlainCoin } from '../chain/lanefeed.js';
+import { isLaneTx, laneSenderOf, laneCtxOfFull, laneNext, hdrOf, laneKeyOf, laneExpired, addressOfSpk, signedLikePlain, txIdOf, fetchParentPath, parentPathProblem } from '../chain/lanefeed.js';
 
 export const DAA_PER_TICK = 6;                 // testnet-10 makes about 10 blocks a second: 6 DAA scores is about 600 ms
 export const tickOfDaa = daa => Math.floor(Number(daa) / DAA_PER_TICK);
 // the order limits and refusals every reader applies, and the versions of the reader rules (src/lane/readerrules.js)
-import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES } from './readerrules.js';
+import { ORDER_CHARS, ENGINE_KINDS, readerOrder, READER_RULE_SETS, READER_RULES, coinOutputs } from './readerrules.js';
 export { ORDER_CHARS, ENGINE_KINDS };
 export const HISTORY_KEEP = 4000;              // blocks remembered to undo a reorganisation (deeper: onDeep, below)
 
@@ -54,13 +54,14 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
 // earlier stretch made keeps p: 'chained', for display, with c: 0.)
 // `readerRules` (src/lane/readerrules.js): the version of the reader rules to apply, as the app's record pins it (default: this browser's current).
 // Version 1 counted a coin of ANY earlier lane transaction as lane-intrinsic; version 2, the same stretch only.
+// `coins`: the size of the set of lane coins this reader holds now (stats.coins, stats.coinsMax: its largest), for the paper's memory bound.
 export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {}, readerRules = READER_RULES }) {
   const rules = READER_RULE_SETS[readerRules];
   if (!rules) throw new Error('reader rules version ' + readerRules + ' is not known to this browser');
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
   let outs;                                    // 'txid:index' -> { s: script (hex), n: stretch number } of the plain coins lane transactions made and no lane transaction spent yet
-  const stats = { blocks: 0, orders: 0, reorgs: 0 };
+  const stats = { blocks: 0, orders: 0, reorgs: 0, coins: 0, coinsMax: 0 };
   const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); };
   const spkHex = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
   const keyOf = op => String(op.transactionId).toLowerCase() + ':' + Number(op.index);
@@ -81,6 +82,8 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
     // the stretch this block's lane transactions belong to (SAME STRETCH, above): a new one when the lane's tip restarts here, as below
     const sn = laneCtx && (!world.lane || laneExpired(world.lane.blue, laneCtx.blueScore) || !stretches.length) ? stretches.length : stretches.length - 1;
     const list = [], undo = { added: [], spent: [] };
+    // BOUNDED COIN SET (version 3): a new stretch empties the set (a coin counts only in its own stretch), so a reader holds coins of one stretch only
+    if (rules.coins === 'bounded' && sn === stretches.length && outs.size) { for (const [kk, v] of outs) undo.spent.push([kk, v]); outs.clear(); }
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;
       // a node's transaction: its contents must hash to the id the node gives it (the lane tip, and so every proof, covers ids only). A node that
@@ -97,7 +100,10 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       const in0 = t.inputs && t.inputs[0], coinOut = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
       const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && (rules.cRule === 'lane' || coinOut.n === sn);
       for (const x of t.inputs || []) { if (!x.previousOutpoint) continue; const kk = keyOf(x.previousOutpoint); if (outs.has(kk)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); } }
-      (t.outputs || []).forEach((x, i) => { const s = spkHex(x.scriptPublicKey); if (isPlainCoin(s)) { const kk = id + ':' + i; outs.set(kk, { s, n: sn }); undo.added.push(kk); } });
+      // which outputs join the set: every plain one (versions 1 and 2), or plain Schnorr keys of 0.1 KAS or more, four a transaction (version 3:
+      // readerrules.js coinOutputs, BOUNDED COIN SET)
+      const spks = (t.outputs || []).map(x => ({ value: x.value, spk: spkHex(x.scriptPublicKey) }));
+      for (const i of coinOutputs(rules, spks)) { const kk = id + ':' + i; outs.set(kk, { s: spks[i].spk, n: sn }); undo.added.push(kk); }
       // what every reader refuses (readerrules.js readerOrder: not an order, too long, the engine's own kinds) is skipped BEFORE its sender is
       // looked at: no signature check, no mining proof (REFUSALS FIRST)
       const o = readerOrder(t.payload);
@@ -142,6 +148,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       else stretches[stretches.length - 1].last = { hash, daa: String(daa), lane: world.lane };
     }
     for (const { o, a, p, c } of list) { world.ev.push(c ? { t: world.tick, a, o, p, c } : { t: world.tick, a, o, p }); stats.orders++; }
+    stats.coins = outs.size; if (outs.size > stats.coinsMax) stats.coinsMax = outs.size;
     history[history.length - 1].laneAfter = world.lane;
     prevHdr = hdrNow; lastHash = hash; lastDaa = daa; stats.blocks++;
   }

@@ -67,11 +67,21 @@ export function signerWindowWarning(r = processRisk(), ua = String((globalThis.n
 export function boxLeaksDns(r = processRisk()) {
   return !(r && r.engine === 'gecko');
 }
-/** The `kasia` ability hands an app the whole inbox, which DNS could carry out at once: where DNS leaks, it is off unless the person turns it on for the app. */
-export function kasiaDnsWarning(r = processRisk()) {
-  if (!boxLeaksDns(r)) return null;
-  const where = r.engine === 'webkit' ? 'Safari and other WebKit browsers (not measured)' : r.engine === 'unknown' ? 'this browser (not measured)' : 'Chromium browsers (Chrome, Edge, Brave)';
-  return 'In ' + where + ', an app can send out anything it reads through DNS lookups, which its sealed box does not stop. With Kasia it reads your whole inbox, '
-    + 'so it could send every message out at once, unseen. Kasia is therefore off for apps here. Use Firefox, where the box\'s DNS lookups were measured closed, '
-    + 'or turn Kasia on for this app only if you trust its code with every message you have.';
+/**
+ * KASIA OFF BY DEFAULT, IN EVERY ENGINE (fourteenth review, 1 Dec 2026). The `kasia` ability hands an app the whole inbox. DNS is one way out of the
+ * box (Chromium, and engines not measured), but not the only one: every transaction the app asks for is public, and can carry what it read a few
+ * bits at a time in fields that look harmless when shown (a cell's colour and place), and a "don't ask again" grant would let up to 512 bytes of
+ * transaction text go unseen (an app holding an ability is never offered that grant, but the bits in shown transactions remain). So the ability is
+ * off in every engine, Firefox included, until the person turns it on for one app (that version of its code, on this device) after this warning.
+ * Before, it was on by default in Firefox, where DNS from the box was measured closed. Never null.
+ */
+export function kasiaWarning(r = processRisk()) {
+  const dns = boxLeaksDns(r);
+  const where = r && r.engine === 'webkit' ? 'Safari and other WebKit browsers' : r && r.engine === 'gecko' ? 'Firefox' : r && r.engine === 'unknown' ? 'this browser' : 'Chromium browsers (Chrome, Edge, Brave)';
+  return 'With Kasia an app reads your whole inbox. Whatever it reads it can send out: '
+    + (dns ? 'in ' + where + (r && (r.engine === 'webkit' || r.engine === 'unknown') ? ' (not measured)' : '') + ' at once and unseen, through DNS lookups its sealed box does not stop; and ' : 'in ' + where + ' DNS from the box was measured closed, but ')
+    + 'a few bits at a time in the transactions it asks you to sign, in fields that look harmless (a colour, a place). '
+    + 'So Kasia is off for every app until you turn it on for one. Turn it on only if you trust the code of this app with every message you have.';
 }
+/** Kept for callers of the thirteenth review's name: the same warning, now given in every engine. */
+export const kasiaDnsWarning = kasiaWarning;
