@@ -3,6 +3,28 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 24 (1 Dec 2026): `f76d320`, `1837490` and the commit adding this entry
+
+A code-checked final review ("close to ready") with two blocking items.
+- **Record nodes serve reading only** (`host.js` valuePins, pinnedNodes, nodeSourceNote, valueRefusal; `loader.js`): a record's nodes,
+  shipped in the page or admitted from elsewhere, counted as pinned for value, so a shipped record naming two nodes of one operator enabled
+  value signing with no action by the person, no day's wait, no agreement check, and the bar read "both nodes pinned". Now the value gate is
+  given only the person's own admitted pins, the two nodes in use must be on different hosts (one host at two ports or paths is one node),
+  two admitted pins of the person's own replace the record's nodes for the connection, and the bar and the Nodes panel tell the record's
+  nodes ("used for reading; value needs two nodes you pinned") from the person's.
+- **The SDK built from the public PR head** (`docs/sdk-build.md`): `public/kaspa/` was an unreproduced local build of `00db3af`. It is now
+  built from `ac49c50`, the head of rusty-kaspa PR 1178, in a clean LF checkout with remapped paths (no builder path embedded); two builds in
+  different directories were byte-identical (`kaspa_bg.wasm` `903b030d...`, `kaspa.js` `7e7d3b47...`). `checkProof` (`lanefeed.js`) takes
+  ac49c50's form: `seqCommit` from the header the page verified, no `blockHash`; a call without a verified seq commit is refused.
+  `test/lane.test.mjs` verifies a real proof from a released testnet-10 node (`test/fixtures/lane-proof-tn10.json`) and three tampered ones.
+  The staged mainnet layout (SDK in 100 KB gzip pieces) opened `canvas.kaspa` live with lane proofs ok in Chromium; every host Chromium's
+  net log saw in that session was the resolver's, the feed's, arweave.net or the local server.
+- Paper: A8 rewritten (commit, toolchain, hashes); the record-nodes rule in the abstract, the box, 6.4 and 7; one halt bound, worst case
+  included (30 s, a minute, six minutes; the view hold's first minute; up to 45 s for the work check); no deployment exercises S2 or S3 yet;
+  the conclusion says A2 is out of reach in practice; the deployed key shares a site with every Arweave page in every engine; the 32 probes
+  a lower bound; the unit W renamed BW; grants cap bytes per grant, not per tab; footnote and glyph fixes.
+- Tests: three new "fails on the old code" claims (84 in all, `tools/old-code-check.mjs`).
+
 ## Round 23 (1 Dec 2026): `b8a41d3` and the commit adding this entry
 
 A review that checked the paper against the code found two blocking holes and called the paper very hard to read.

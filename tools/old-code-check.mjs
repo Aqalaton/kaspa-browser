@@ -97,6 +97,9 @@ export const FIXES = [
   { commit: 'b8a41d3', what: 'a transaction its record does not mark counts as value-bearing unless the record opts out (lane.plain, or lane.value listing kinds)', test: 'test/browser.test.mjs', check: /THE FIX \(value by default\)/ },
   { commit: 'b8a41d3', what: 'the canvas record opts out of value explicitly (it grants nothing of value)', test: 'test/browser.test.mjs', check: /canvas record opts out explicitly/ },
   { commit: 'b8a41d3', what: 'the value refusal asks for two nodes run by different operators', test: 'test/browser.test.mjs', check: /run by different operators, saying the page/ },
+  { commit: 'f76d320', what: 'the nodes of a shipped record serve reading only: value on two of them is refused and the bar does not call them pinned', test: 'test/browser.test.mjs', check: /THE FIX \(record nodes are for reading\)/ },
+  { commit: 'f76d320', what: 'the nodes of a record admitted after their day still never count for value', test: 'test/browser.test.mjs', check: /THE FIX \(admitted record nodes are for reading too\)/ },
+  { commit: 'f76d320', what: 'two pins on one host do not count as two nodes for value', test: 'test/browser.test.mjs', check: /THE FIX \(distinct hosts\)/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
