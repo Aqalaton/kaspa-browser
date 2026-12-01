@@ -28,6 +28,8 @@ What this protects, and what it does not:
 - A version cannot be changed after it is published: a dishonest or hacked website cannot quietly swap the browser you open by its id.
 - The gateway is still trusted to hand over the right bytes for an id. A checking client (for example ar.io's verifying extension) removes
   that; a plain browser tab does not check.
+- Being built (`verify/`, `docs/page-verify.md`): a release manifest signed by a release key, and a browser extension that checks every file of the
+  page against it before the page gets it, from any gateway. Unpublished, and no real release key exists yet.
 - A version's name list and blocklist are frozen in it. A later blocklist entry does not reach an older version (next: signed list updates).
 - Older versions are on Arweave's testnet, served only by ar.io's testnet gateway (which some networks refuse). Mainnet versions are served by
   any Arweave gateway.

@@ -1,0 +1,5 @@
+body { margin: 0; background: #111116; color: #ecebe6; font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 32px 16px; }
+h1 { font-size: 20px; } code { overflow-wrap: anywhere; } .bad { color: #ff6b6b; font-weight: 600; } .ok { color: #6fd49a; font-weight: 600; } .dim { color: #9b9aa6; font-size: 13px; }
+body.blocked { border-top: 6px solid #d1242f; }
+.popup { width: 340px; padding: 12px; } .popup h1 { font-size: 15px; margin: 0 0 6px; } .popup p { margin: 4px 0; font-size: 13px; }
