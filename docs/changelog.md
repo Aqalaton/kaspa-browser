@@ -3,6 +3,32 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 19 (1 Dec 2026): `8f025d4` and the commit adding this entry
+
+- **Value needs a node you chose** (`host.js` isValueOrder, valueRefusal; `loader.js`; `client.js` `send(o, { value: true })`): a
+  transaction whose kind the record lists in `lane.value`, or that the app sends as value-bearing, is refused while no node is pinned (both
+  nodes from the public resolver, whose operator can show a chosen visitor a false state for at worst 0.94 W an hour), with a message to pin
+  one. It also waits for a fresh state. Plain transactions still sign, under the bar's warning.
+- **Record nodes admitted unless shipped in the page** (`host.js` recordPins, waitingPins, RECORD_PINS_SEEN_KEY; `loader.js` SHIPPED): a
+  record's nodes count at once only when the record came in the page's own `names.json`; a record from anywhere else (the registry, once
+  built) has its nodes wait a day and agree with the chain the work check verified, as the person's pins do. The bar names them meanwhile.
+- **Re-entry** (`host.js` reentryNeed; `replay.js` hasCoin; `sender.js` reenter, coin): under reader rules 4 and later the page sees when its
+  wallet's coin is not in the lane's coin set (never made in the lane, expired, or evicted), so its next transaction would count for nobody.
+  Before a value-bearing transaction it first sends a lane transaction with an empty payload (no app sees it) whose change the transaction
+  then spends; before any other it says so on the bar. With an outside signer it asks the person to send another transaction first.
+- **Masses checked against rusty-kaspa v2.1.0** (01b532e8; `readerrules.js` comment): a lane transaction making four 0.1 KAS coins from
+  one input has a compute mass of 3,374 grams (0.0034 KAS at the minimum fee) but a KIP-9 storage mass of about 400,000, four-fifths of a
+  block's 500,000 storage limit: nodes take it (their only per-transaction limits are the block limits; the 100,000 standard limit is the
+  SDK generator's at that tag, 500,000 since), one a block, last in line. Spending the four outside the lane: 4,978 grams (0.0050 KAS).
+  Four inputs to four outputs avoid the storage mass (6,622 + 6,214 grams). Eviction now costs some 105 KAS to fill the set, 26 KAS a wave
+  (was "about 40 KAS": the out-of-lane spends were left out).
+- The paper: one "What is guaranteed" box after the abstract (by default, worst case a first visit to a build in its second month, W/64
+  headers, 0.94 W an hour, 0.15 KAS a five-minute session; with a pinned node; with the page check); false confirmations of the user's own
+  transactions under an eclipse; viewing never waits; section 6.6 as an informal security argument with what is not modelled; guarantees by
+  deployed version (Table 2); S5 split from S4; the phrase retyped per version as its own section; the covert channel's rate; related work
+  (privilege separation, ReDoS, WebAssembly determinism); no facts taken from the private KaspaVerse draft.
+- `tools/old-code-check.mjs`: the four claims of `8f025d4` (57 in all).
+
 ## Round 18 (1 Dec 2026): `ff7fad9` and the commit adding this entry
 
 - **No unseen signing where the sandbox shares the key's process** (`engine.js` unseenAllowed; `loader.js`, `signer/main.js`): in Firefox,

@@ -69,6 +69,10 @@ export const FIXES = [
   { commit: 'ff7fad9', what: 'where the watchdog cannot stop a looping app (a shared thread), the login warning says so', test: 'test/browser.test.mjs', check: /THE FIX \(watchdog risk said\)/ },
   { commit: 'ff7fad9', what: 'under reader rules 6 a coin set over its cap loses its oldest coins at a ten-minute sweep', test: 'test/senders.test.mjs', check: /THE FIX \(coin cap, reader rules 6\)/ },
   { commit: 'ff7fad9', what: 'the floor margins (x2 / x4 / x8 / x16) refuse an honest chain only past 8 / 16 / 32 / 64-fold falls, 2.7 times the worst in the data', test: 'test/lane.test.mjs', check: /THE FIX \(margins from data\)/ },
+  { commit: '8f025d4', what: 'a transaction an app marks as value-bearing is refused while both nodes come from the public resolver; a plain one still signs', test: 'test/browser.test.mjs', check: /THE FIX \(value on resolver nodes\)/ },
+  { commit: '8f025d4', what: "a record's nodes count at once only if the record shipped in the page; any other record's wait like the person's pins", test: 'test/browser.test.mjs', check: /THE FIX \(record nodes\)/ },
+  { commit: '8f025d4', what: "the page tells when its wallet's coin is not in the lane's coin set, and whether it can re-enter", test: 'test/browser.test.mjs', check: /THE FIX \(re-entry\): under reader rules 4 and later/ },
+  { commit: '8f025d4', what: 'under reader rules 6 an evicted coin is seen as gone, and a re-entry makes the next order lane-intrinsic again', test: 'test/senders.test.mjs', check: /THE FIX \(re-entry\): under reader rules 6/ },
 ];
 
 const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT, maxBuffer: 1 << 30, ...opts }); if (r.status) throw new Error('git ' + args.join(' ') + ': ' + String(r.stderr)); return r.stdout; };
