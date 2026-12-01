@@ -41,8 +41,8 @@ from their own address with a higher fee, and theirs may land first. So register
    shows nothing of the name but its price class (the salt stops anyone trying every short name against it). **It pays one year's price for
    its class to the treasury**, in the same transaction (section 2b says why). The commit's place in the lane (tick, then position) is its time.
    Who sent the commit does not matter: only the hash does.
-2. **Reveal.** `register { name, years, salt }`, sent by the owner, between `MIN_AGE` (10 minutes) and `REVEAL_WINDOW` (24 hours) after the
-   commit. It counts only if some commit hashes to the name, **the reveal's sender** and the salt, with the name's price class, and the name
+2. **Reveal.** `register { name, years, salt }`, sent by the owner, between `MIN_AGE` (10 minutes) and `REVEAL_WINDOW` (11 hours) after the
+   commit (under Kaspa's finality window of about twelve hours, so that the commit and its reveal are always in one stretch of the lane: section 2c). It counts only if some commit hashes to the name, **the reveal's sender** and the salt, with the name's price class, and the name
    is free. The commit's payment counts as the first year; a reveal for more years pays the rest.
 
 **The first valid commit wins.** When two valid reveals claim the same name, the one whose commit is earlier gets it, as long as it is revealed
@@ -69,16 +69,16 @@ who can keep a reveal out of the chain for longer than the window, which is cens
 
 With free commits (only the network fee), an attacker could commit, from many addresses, to every name in a dictionary, commit again to each
 before the last commit expires, and reveal only when somebody else reveals one of those names: its commit is older, so it wins. The earliest
-commit, not the first registration, would decide every name in the dictionary, for a network fee a day per name.
+commit, not the first registration, would decide every name in the dictionary, for a network fee every window per name.
 
 A commit that pays a year's price, and is lost when it expires, sets that cost where it should be: holding a commit for one name for a year
-costs 365 years of that name's price, while registering the name outright costs one. Rolling commits never pays better than registering,
+costs about 800 years of that name's price (one commit every 11 hours), while registering the name outright costs one. Rolling commits never pays better than registering,
 which anyone may do in the open. What remains:
 
 - An attacker may still pay to hold commits for a few names it expects someone to want soon (a name announced, or a project's own word).
-  Each day costs it a year's price per name; that is first come, at a price, not front-running.
+  Every 11 hours costs it a year's price per name; that is first come, at a price, not front-running.
 - `len` shows a name's price class. Most names are in `5+`, so it says little, but a commit for a three-letter name is visible as such.
-- A day's delay of a reveal (censorship) still lets an older commit win, as before.
+- A delay of a reveal within the window (censorship) still lets an older commit win, as before.
 - The prices of section 2 are what make this work: if `BASE` is tiny, so is the cost of rolling commits.
 
 ## 2c. Senders the browser could not prove
@@ -94,8 +94,9 @@ registry that is usually a commit. The rules are drafted so that a misattributed
   covers). A commit credited to the wrong key changes nothing.
 - **Reveal:** its sender is the owner inside the hash. The browser pays each reveal from the change of its own commit, a coin made by an
   order in the lane, so its sender is proven the strong way. A reveal counts only if its sender is **lane-intrinsic**: its event has `c: 1`
-  (the coin it spends was made by an earlier lane transaction; README, "Rules may use only what the lane itself fixes"; the rules read it with
-  `ruleSender(e)`). Not the proof level `p`: `prev` exists only while a source still keeps the transaction that made the coin, a node says `node`,
+  (the coin it spends was made by an earlier lane transaction of the same stretch; README, "Rules may use only what the lane itself fixes"; the
+  rules read it with `ruleSender(e)`). That is why `REVEAL_WINDOW` is 11 hours, not 24 (ninth review, 1 Dec 2026): a reveal after a quiet spell
+  longer than the finality window would be in a new stretch and not count. Not the proof level `p`: `prev` exists only while a source still keeps the transaction that made the coin, a node says `node`,
   and a stretch nodes no longer keep turns `unproven`, so a rule reading `p` would give two browsers different registries, and one browser a
   different registry a day later. (Until 1 Dec 2026 this draft counted `chained` or `prev`: an outside review showed it was not deterministic.)
   A weaker proof could count only if frozen at a checked snapshot that records each order's level once; none is built.

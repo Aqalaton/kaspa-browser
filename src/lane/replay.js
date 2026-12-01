@@ -46,12 +46,18 @@ export const HISTORY_KEEP = 4000;              // blocks remembered to undo a re
 // browsers replaying the same lane disagree, and one browser change its mind after a day. So the replay decides one fact from the lane alone: the
 // coin an order's first input spends was made by an EARLIER LANE TRANSACTION (its id, and so its outputs, are covered by the lane tip). Every reader
 // that replays the lane from its start knows the same lane outputs, so it decides this the same way, from a feed, an archive or a node, today or in a
-// year. Such an order gets c: 1 and p: 'chained', and its sender is that output's address (a source naming any other coin for it lied). State rules
+// year. Such an order gets p: 'chained', and its sender is that output's address (a source naming any other coin for it lied). State rules
 // may grant by sender only when c is 1 (protocol.js ruleSender); `p` is for showing people how an order was proven.
+// SAME STRETCH (ninth review, 1 Dec 2026). c: 1 needs the coin to come from an earlier lane transaction OF THE SAME STRETCH (stretches, below).
+// A stretch older than nodes keep is tied to nothing: a feed can leave it out, or add one, for free, and every coin it made is then missing (or
+// spent) in that reader's set. Counting coins across stretches, a recent, fully proven order spending such a coin got c: 1 in one browser and c: 0
+// in another. Within one stretch every lane transaction, and so every coin it made and spent, is committed to by the stretch's own tip, which the
+// lane check proves: so c is the same in every browser that proves that stretch, whatever it was served before it. (An order whose coin an
+// earlier stretch made keeps p: 'chained', for display, with c: 0.)
 export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'testnet-10', targetOk = () => null, onLie = () => {}, onMined = () => {}, onDeep = null, log = () => {} }) {
   const sub = String(lane.subnetworkId).toLowerCase(), laneKey = laneKeyOf(lane.kaspa, sub);
   let world, history, prevHdr, lastHash, lastDaa, stretches;
-  let outs;                                    // 'txid:index' -> script (hex) of the plain coins lane transactions made and no lane transaction spent yet
+  let outs;                                    // 'txid:index' -> { s: script (hex), n: stretch number } of the plain coins lane transactions made and no lane transaction spent yet
   const stats = { blocks: 0, orders: 0, reorgs: 0 };
   const reset = () => { world = { tick: tickOfDaa(startDaa), lane: lane.start || null, ev: [] }; history = []; stretches = []; prevHdr = null; lastHash = startHash; lastDaa = Number(startDaa); outs = new Map(); };
   const spkHex = s => (typeof s === 'string' ? s.toLowerCase() : (Number(s.version || 0).toString(16).padStart(4, '0') + String(s.script || '')).toLowerCase());
@@ -70,6 +76,8 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
         + (laneCtx && world.lane ? '; lane blue score ' + laneCtx.blueScore + ' after ' + world.lane.blue : '') + ')');
       return;
     }
+    // the stretch this block's lane transactions belong to (SAME STRETCH, above): a new one when the lane's tip restarts here, as below
+    const sn = laneCtx && (!world.lane || laneExpired(world.lane.blue, laneCtx.blueScore) || !stretches.length) ? stretches.length : stretches.length - 1;
     const list = [], undo = { added: [], spent: [] };
     for (const t of cb.acceptedTransactions) {
       if (!isLaneTx(t, sub)) continue;
@@ -84,9 +92,10 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       } else id = String(t.verboseData && t.verboseData.transactionId || '').toLowerCase();
       // the lane's own coins (LANE-INTRINSIC SENDERS, above): which one the first input spends; then this transaction's spends and plain outputs,
       // for every lane transaction whose id is known, whether or not it carries a valid order (so every reader keeps the same set)
-      const in0 = t.inputs && t.inputs[0], laneCoin = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
+      const in0 = t.inputs && t.inputs[0], coinOut = in0 && in0.previousOutpoint ? outs.get(keyOf(in0.previousOutpoint)) : undefined;
+      const laneCoin = coinOut ? coinOut.s : undefined, sameStretch = !!coinOut && coinOut.n === sn;
       for (const x of t.inputs || []) { if (!x.previousOutpoint) continue; const kk = keyOf(x.previousOutpoint); if (outs.has(kk)) { undo.spent.push([kk, outs.get(kk)]); outs.delete(kk); } }
-      (t.outputs || []).forEach((x, i) => { const s = spkHex(x.scriptPublicKey); if (isPlainCoin(s)) { const kk = id + ':' + i; outs.set(kk, s); undo.added.push(kk); } });
+      (t.outputs || []).forEach((x, i) => { const s = spkHex(x.scriptPublicKey); if (isPlainCoin(s)) { const kk = id + ':' + i; outs.set(kk, { s, n: sn }); undo.added.push(kk); } });
       const o = decodeOrder(t.payload || '');
       if (!o) continue;
       if ((t.payload || '').length > 2 * orderCap(o)) continue;     // an ordinary order padded with junk: ignored
@@ -105,6 +114,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
       }
       // a coin of an earlier lane transaction: the sender is that coin's address, decided by the lane. The source's signature check was made against
       // the coin it named (a feed: its own, or the previous transaction's; a node: the one it gave), so that coin must be this one, or it lied.
+      // Lane-intrinsic (c: 1) only if that transaction is in this block's stretch (SAME STRETCH, above).
       let c = 0;
       if (a && laneCoin !== undefined) {
         const named = t.fromFeed ? null : spkHex(t.inputs[0].verboseData.utxoEntry.scriptPublicKey), own = addressOfSpk(lane.kaspa, laneCoin, network);
@@ -112,7 +122,7 @@ export function createLaneReplay({ rpc, startHash, startDaa, lane, network = 'te
           onLie('the ' + (t.fromFeed ? 'feed' : 'node') + ' credited an order (' + id.slice(0, 12) + ') to a coin other than the lane output it spends');
           continue;
         }
-        p = 'chained'; c = 1;
+        p = 'chained'; c = sameStretch ? 1 : 0;
       }
       if (a && t.minedBy && !c) onMined(t.minedBy, daa, t.fromFeed ? 'feed' : 'node');
       a = a || (o.t === 'save' ? 'script' : null);

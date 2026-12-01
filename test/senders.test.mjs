@@ -331,6 +331,30 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   const X = createLaneReplay({ rpc: nodeX, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET, targetOk: anyTarget, onLie: w => liesX.push(w) });
   await X.catchUp();
   ok(X.world.ev.length === 1 && liesX.length >= 1, 'a node that credits an order spending a lane coin to another key is caught; that order counts for nobody');
+
+  // ---- SAME STRETCH (ninth review): a stretch older than nodes keep can be left out by a feed for free. Reader A is served it; reader B is not.
+  // A recent order (in the next stretch, which both prove) spends a coin the old stretch made. Before this change A gave it c: 1 and B c: 0, so a
+  // rule granting by ruleSender computed two registries; now c: 1 needs the coin to come from the SAME stretch, which one tip commits to.
+  const { LANE_FINALITY_DEPTH } = await import('../src/chain/lanefeed.js');
+  const blk = (hash, blue, daa, entries) => ({ ...feedBlock(entries), hash, blueScore: String(blue), daaScore: String(daa) });
+  const oldB = blk('c1'.repeat(32), 5000, 5005, [{ transactionId: id1, mergeIndex: 1, tx: t1, prev0: prevT }]);
+  const late = 5000 + LANE_FINALITY_DEPTH + 10;                        // after a quiet spell longer than the finality depth: a new stretch
+  const newB = blk('c2'.repeat(32), late, late + 5, [{ transactionId: id2, mergeIndex: 1, tx: t2, prev0: t1 }]);
+  const reader = async blocks => {
+    const body = JSON.stringify({ blocks });
+    const f = createLaneFeedRpc({ kaspa: k, url: 'http://feed', subnetworkId: SUB, network: NET, targetOk: anyTarget, fetchImpl: async () => ({ ok: true, text: async () => body }) });
+    let one = true;
+    const r = createLaneReplay({ rpc: { getVirtualChainFromBlockV2: async a => (one ? (one = false, f.getVirtualChainFromBlockV2(a)) : empty) }, startHash: 'ee'.repeat(32), startDaa: '1000', lane: { subnetworkId: SUB, start: null, kaspa: k }, network: NET });
+    await r.catchUp();
+    return r;
+  };
+  const RA = await reader([oldB, newB]), RB = await reader([newB]);
+  const recent = r => r.world.ev.find(e => e.o.name === 'beta');
+  ok(RA.stretches.length === 2 && RB.stretches.length === 1 && recent(RA) && recent(RB) && recent(RA).a === victim.addr && recent(RB).a === victim.addr,
+    'two readers: A is served both stretches, B only the recent one (the old one dropped, as a feed may for free); both see the recent order as the victim\'s');
+  const regA = stateOf(ruleSender, RA.world.ev), regB = stateOf(ruleSender, RB.world.ev);
+  ok(regA === regB && !recent(RA).c && !recent(RB).c && recent(RA).p === 'chained' && recent(RB).p === 'prev',
+    'THE FIX (fails on the old code: A gave c: 1, B c: 0): a coin made in an earlier stretch is not lane-intrinsic, so both compute the same registry: ' + regA + ' / ' + regB);
 }
 
 // ---- the hashing against real blocks: every transaction's full hash and every block's merkle root, as a testnet-10 node gave them (recorded)

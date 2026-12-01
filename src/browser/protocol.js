@@ -10,7 +10,7 @@ const sameEvent = (x, y) => x === y || (x.t === y.t && x.a === y.a && x.p === y.
 
 /**
  * The sender a STATE RULE may grant anything by (a name, an item, a vote): `e.a` when the lane itself proves it (`e.c === 1`: the coin the order spends
- * was made by an earlier lane transaction, src/lane/replay.js LANE-INTRINSIC SENDERS), else null. `e.p` is for showing people: it depends on what the
+ * was made by an earlier lane transaction of the same stretch, src/lane/replay.js LANE-INTRINSIC SENDERS, SAME STRETCH), else null. `e.p` is for showing people: it depends on what the
  * reader's sources still hold ('prev' only while a source keeps the transaction that made the coin, 'node' from a node) and on time ('unproven' once
  * nodes no longer keep a stretch), so two readers, or one reader a day later, would compute different states from it. A rule that wants a weaker
  * proof must freeze it first (a checked snapshot that records each order's level once; none is built), never read `p` live.
