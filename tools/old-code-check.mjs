@@ -35,7 +35,7 @@ const git = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: ROOT,
 function unpack(rev, dir, paths = []) {
   fs.mkdirSync(dir, { recursive: true });
   const tar = git(['archive', '--format=tar', rev, ...paths]);
-  const r = spawnSync('tar', ['-x', '-f', '-', '-C', dir], { input: tar, maxBuffer: 1 << 26 });
+  const r = spawnSync('tar', ['-x', '-f', '-'], { cwd: dir, input: tar, maxBuffer: 1 << 26 });   // no path argument: GNU tar reads "C:" as a host
   if (r.status) throw new Error('tar: ' + String(r.stderr));
 }
 /** Runs `test` in `dir`; returns { ok, fail, stopped, out } for the lines matching `check`. */
