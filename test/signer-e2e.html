@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' blob: 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
+<title>Signer window test</title>
+</head>
+<body>
+<!-- tools/signer-e2e.mjs: the browser's side of the signer window, with no key in it -->
+<button id="connect">Log in through the signer window</button>
+<button id="paint">Sign a paint order</button>
+<button id="steal">Sign an order that pays someone else</button>
+<button id="cancel">Sign an order (to be cancelled)</button>
+<pre id="out"></pre>
+<script type="module" src="./signer-e2e.bundle.js"></script>
+</body>
+</html>

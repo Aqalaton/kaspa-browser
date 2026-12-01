@@ -28,6 +28,8 @@ What this protects, and what it does not:
 - A version cannot be changed after it is published: a dishonest or hacked website cannot quietly swap the browser you open by its id.
 - The gateway is still trusted to hand over the right bytes for an id. A checking client (for example ar.io's verifying extension) removes
   that; a plain browser tab does not check.
+- Being built (`verify/`, `docs/page-verify.md`): a release manifest signed by a release key, and a browser extension that checks every file of the
+  page against it before the page gets it, from any gateway. Unpublished, and no real release key exists yet.
 - A version's name list and blocklist are frozen in it. A later blocklist entry does not reach an older version (next: signed list updates).
 - Older versions are on Arweave's testnet, served only by ar.io's testnet gateway (which some networks refuse). Mainnet versions are served by
   any Arweave gateway.
@@ -79,9 +81,12 @@ What this protects, and what it does not:
    (`public/reference-header.json`, written by `npm run build` from a node; its hash and proof of work are checked by the page): until the second
    node's tip is known, and always after, neither node nor both together can claim a difficulty easier than that header's, made generous
    (16 times in the header's first 30 days, 32 times up to 60: Kaspa's difficulty follows the hash rate), so a branch of their own must still
-   be mined at a real fraction of the chain's work (`src/chain/reference.js`). Once the page has verified both nodes' tips it keeps the newest
-   difficulty it has seen (browser storage, per network) and uses that instead of the shipped header when newer, loosening no faster than an
-   ageing header would, so the 60 days run from your last visit, not from the build. A first visit with a build whose header is more than 60 days
+   be mined at a real fraction of the chain's work (`src/chain/reference.js`). With a second node, a node's tip counts toward the chain's
+   difficulty only once the other node has that header too, and of the tips that count the easier is taken: one node cannot raise the
+   difficulty with a header it mined at an inflated target (which would make the real chain look too easy and halt the app). Once the page has
+   verified a tip both nodes know it keeps the newest difficulty it has seen (browser storage, per network) and uses that instead of the
+   shipped header when newer, loosening no faster than an ageing header would and hardening no faster than double a day, so the 60 days run
+   from your last visit, not from the build. A first visit with a build whose header is more than 60 days
    old reads no lanes: it says "this version is too old to verify difficulty". Headers are checked one at a time, not as a chain, so that
    fraction is all a branch costs, per header the page asks for; each node's tips must stay consistent (blue work never falls), and signing
    waits while the verified chain tip has not moved for a minute.
@@ -241,7 +246,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
 - The page itself is the root of trust: whoever serves it (GitHub Pages, an Arweave gateway) could serve another one, and the SDK pieces are
   checked against a list served with it. On GitHub Pages the page, and its saved wallet, share an origin with every other Pages site of the account.
 - Kasia messages are read from one node's data, without a lane proof or a signature check: a dishonest node could hide one or forge its sender.
-  An app granted `kasia` gets the text of EVERY message opened for you, from anyone, not only its own conversations; the prompt says so.
+  An app granted `kasia` gets your whole inbox: the text of EVERY message opened for you, from anyone, not only its own conversations; the prompt
+  says so. Scoping it to the conversations an app opened is not built: `kasia.kaspa` learns of a new conversation only from the handshake it is
+  shown, so it would need a new version of the app and a prompt for each new contact.
 - **Who sent an order paid from a coin outside the lane**: Kaspa's transaction ids do not cover signatures, so a re-signed copy (someone else's
   signature, for a coin they claim) has the same id. The feed sends the **previous transaction**, the one that made the coin: its id covers its
   outputs, and the order names that id, so the browser reads the coin's real script and amount from it and checks the signature against that coin
@@ -266,7 +273,9 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   With two or more pinned, both nodes come from them; with one, the second still comes from the resolver. Only `wss://` counts (or `ws://` to
   your own machine). Headers are not yet checked as a full light client would (difficulty and total work).
 - **No engine here is fit for value** while the key lives in the page: whoever serves the page, a renderer bug or a timing attack from a box
-  in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer.
+  in the same process can reach it. Before real money, the key must leave the page, to a wallet extension or a separate signer. Both are built
+  (`docs/signer.md`): a signer window on a site of its own (`signer/`), and Kastle or KasWare; the signer window is not published yet, and on
+  Safari it shares the page's process.
 
 ## Notes
 

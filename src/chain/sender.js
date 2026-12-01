@@ -100,7 +100,10 @@ const plain = (e, amount, outpoint) => ({
 // `world` (worldIdOf(game.created)): every order this sender sends names that world (`w`, unless it names one already), so no other world counts it.
 // `world` may be a function giving that id or null: a world still on rules 12 (before its switch tick) is sent orders without `w`, as
 // rules 12 pages send them (rules 12 takes an order as it is, `w` and all, so an order sent then is the same order to every page).
-export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, world = null }) {
+// `sign` (with `address`, and no key): a signer outside this page (src/signer/: a signer window on a site of its own, or a wallet extension). It
+// gets each transaction unsigned and gives it back signed: sign(tx, { fee }) -> Promise<tx>. Such a sender never sends again by itself (that would
+// ask the person again), and cannot spend coins of other keys (`extra`, `spend`).
+export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, world = null, address: signerAddress = null, sign = null }) {
   const tag = o => { const wid = typeof world === 'function' ? world() : world; return wid && o && typeof o === 'object' && !(o instanceof Uint8Array) && !Array.isArray(o) && o.w === undefined ? { ...o, w: wid } : o; };
   const LANE_BUDGET = 11, LANE_MARGIN = 20000n;        // (lanefeed.js LANE_BUDGET; not imported, so the sender stays free of the lane code)
   const makeTx = (inputs, outs, payload) => {
@@ -109,8 +112,8 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     tx.subnetworkId = lane;
     return tx;
   };
-  const privateKey = new kaspa.PrivateKey(privateKeyHex);
-  const address = privateKey.toKeypair().toAddress(network).toString();
+  const privateKey = sign ? null : new kaspa.PrivateKey(privateKeyHex);
+  const address = sign ? String(signerAddress) : privateKey.toKeypair().toAddress(network).toString();
   let feerate = FEERATE_MIN;   // sompi per gram of transaction mass; refreshed from the node, never above FEERATE_MAX (a node cannot set the fee)
   let cur = null;         // the entry the next transaction spends
   let queue = Promise.resolve();
@@ -155,6 +158,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     // such orders without showing them when the person allows it: src/browser/grant.js)
     if (selfOnly && (outs.length !== 1 || outs[0].address !== address)) throw new Error('refused: an order must pay nobody but this wallet');
     const tx = makeTx(inputs, outs, payload);
+    if (sign) { if (extra.length) throw new Error('an outside signer signs only this wallet\'s own coins'); return { signed: await sign(tx, { fee }), outs, fee }; }
     return { signed: kaspa.signTransaction(tx, [privateKey, ...extra.map(x => new kaspa.PrivateKey(x.privateKeyHex))], true), outs, fee };
   }
 
@@ -170,6 +174,16 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     const ms = performance.now() - t0;
     cur = plain(cur, outs[outs.length - 1].amount, { transactionId, index: outs.length - 1 });
     return { txId: transactionId, ms, fee, buildMs };
+  }
+
+  // An outside signer's order that failed is not sent again (that would ask the person again). One refused before it was submitted (the person
+  // cancelled, the signer refused it) leaves the coins as they were. One that failed at the node: the coins are read again, and if the node took it
+  // although its reply was lost (the change it left is the coin we now hold), it went through.
+  async function landedOrThrow(e, waitMs) {
+    if (!(e && e.txId)) throw e;
+    try { await refreshUtxos(); } catch { /* keep the error below */ }
+    if (e && e.txId && cur && cur.outpoint.transactionId === e.txId) return { txId: e.txId, ms: 0, fee: 0n, waitMs };
+    throw e;
   }
 
   function enqueue(fn) {
@@ -188,6 +202,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
       const payload = encodeOrder(tag(order));
       try { return { ...(await sendOnce([], payload, [], true)), waitMs }; }
       catch (e) {
+        if (sign) return await landedOrThrow(e, waitMs);
         const retried = String((e && e.message) || e).slice(0, 140);
         await new Promise(r => setTimeout(r, 1200));
         await refreshUtxos();
@@ -245,6 +260,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
    */
   function spend(build) {
     return enqueue(async () => {
+      if (sign) throw new Error('an outside signer signs only orders and payments');
       if (!cur) await refreshUtxos();
       if (!cur) throw new Error('no funds at ' + address);
       const { tx, changeIndex, changeAmount, meta } = build({ entry: cur, privateKey, address });

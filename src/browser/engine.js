@@ -43,3 +43,16 @@ export function processWarning(r = processRisk()) {
   return 'On ' + where + ', an app\'s code' + maybe + ' in the same process as your key. A hostile app could try hardware timing attacks to read it. '
     + 'For anything valuable, use a desktop Chromium browser (Chrome, Edge, Brave), which keeps apps in a process of their own. Testnet only.';
 }
+
+/**
+ * The signer window (docs/signer.md) is a pop-up of another site, opened with an opener so the two pages can talk. Where it gets a process of its own:
+ * desktop Chromium (site isolation) and desktop Firefox (Fission). WebKit puts a pop-up opened with an opener in the opener's process (WebKit's
+ * WebPageProxy::createNewPage; its site isolation is off by default as of 1 Dec 2026), measured by tools/signer-e2e.mjs; Chrome on Android isolates
+ * only some sites; Firefox for Android has no Fission. Returns the warning for the signer window's choice, or null where it is kept apart.
+ */
+export function signerWindowWarning(r = processRisk(), ua = String((globalThis.navigator && globalThis.navigator.userAgent) || '')) {
+  if (r.engine === 'chromium' && r.version >= ISOLATED_FROM) return null;
+  if (r.engine === 'gecko' && !/Android/i.test(ua)) return null;
+  const where = r.engine === 'gecko' ? 'Firefox for Android' : NAMES[r.engine] || NAMES.unknown;
+  return 'On ' + where + ' the signer window may share a process with this page and its apps: it keeps the key out of their reach by the browser\'s rules, not from timing attacks.';
+}

@@ -4,20 +4,24 @@
 //   3. run in a sandboxed frame: scripts only, an opaque origin (it cannot read this page, its storage or the key), and no network (a
 //      Content-Security-Policy this page puts in front of the app's own HTML)
 //   4. the runtime: this page reads the app's lane (feed + lane proofs), and streams the verified orders to the app (src/browser/host.js)
-//   5. the wallet: the key stays in this page; an app asks to send an order, and this page shows the person the order itself (never text the
-//      app wrote) before signing it, into the app's own lane only.
+//   5. the wallet: an app asks to send an order, and the person is shown the order itself (never text the app wrote) before it is signed, into
+//      the app's own lane only. The key is in a signer window on a site of its own, or in a wallet extension (docs/signer.md: this page builds the
+//      transaction and gets back only signatures), or, where neither is there or the person chooses it, in this page.
 import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes } from './host.js';
-import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal } from './protocol.js';
+import { KB, orderRefusal, secretInOrder, pageMarkup, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
 import { newGrant, grantCovers, grantRefusal, grantTake, grantSettle, grantText, orderBytes } from './grant.js';
-import { processWarning } from './engine.js';
+import { processWarning, signerWindowWarning } from './engine.js';
+import { signWith } from './outside.js';
+import { signerWindow } from './popsigner.js';
+import { findExtensions, extensionWallet } from './extsigner.js';
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -43,7 +47,7 @@ function bar() {
   if (S.lane) parts.push(S.lane);
   if (S.node) parts.push('node ' + S.node + (S.witness ? ', checked against ' + S.witness : S.witness === false ? ', <span class="bad">no second node found: not cross-checked, so nothing is signed</span>' : ', <span class="dim">looking for a second node: not yet cross-checked, nothing is signed until it is</span>'));
   $('status').innerHTML = asHtml(parts.join(' &middot; '));
-  $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) : 'Log in';
+  $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) + (outside ? ' (' + (outside.kind === 'window' ? 'signer' : outside.label) + ')' : '') : 'Log in';
   const rec = current && names[current];
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
 }
@@ -75,7 +79,9 @@ let confirming = false;
 let sendLine = Promise.resolve();      // the orders being sent, one after another (see 'send')               // one order waits for the person at a time: a second request while one is open is refused, never swapped in
 const ABILITY_TEXT = {                // each finishes "It asks to ..."
   me: 'know your address (every app you allow this can recognise you)',
-  kasia: 'read the text of every Kasia message opened for you, from anyone, not only conversations it started, and send messages in your name (it never sees your key)',
+  // the grant is the WHOLE inbox: the browser does not track which conversations an app started (kasia.kaspa, as published, learns of a new
+  // conversation only from the handshake it is shown, so scoping it would need a new version of the app and a prompt per new contact)
+  kasia: 'read your whole Kasia inbox: the text of every Kasia message opened for you while it is open, from anyone, not only conversations it started; and send messages in your name (it never sees your key)',
   store: 'keep up to 2 MB of data on this device between visits',
 };
 const listed = l => (l.length < 2 ? l.join('') : l.slice(0, -1).join('; ') + '; and ' + l[l.length - 1]);
@@ -172,7 +178,10 @@ window.addEventListener('message', async e => {
       // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background; the lane waits for it (host.js LIGHT_WAIT_MS).
       if (!lightClient) {
         const saved = store ? loadAnchor(store, rec.network) : null;
-        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), network: rec.network, storage: store, log: t => console.info(t),
+        // live following of every chain block costs about 60-110 MB an hour: only when the person turned it on (browser storage kb.lc.follow = 1);
+        // otherwise the light client re-verifies from its newest verified block every 10 minutes (about 12 MB an hour)
+        const followLive = (() => { try { return !!store && store.getItem('kb.lc.follow') === '1'; } catch { return false; } })();
+        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), network: rec.network, storage: store, follow: followLive, log: t => console.info(t),
           anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
         lightClient.begin();
       }
@@ -224,10 +233,13 @@ window.addEventListener('message', async e => {
     // "don't ask again" is a grant with limits (grant.js); it never covers an order that looks like it carries a secret (protocol.js
     // secretInOrder). Either way the order is shown, saying why.
     // its text counts against the grant's byte budget (grant.js GRANT_BYTES): what can leave unseen per look is small, whatever its encoding
-    const g = grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
+    // With the signer window, the signer shows the order (read from the transaction itself) and keeps "don't ask again"; this page asks nothing.
+    const viaWindow = !!(outside && outside.kind === 'window');
+    const g = viaWindow ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
     const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? grantRefusal(g, Date.now(), undefined, bytes) : null;
     let hold = null;
-    if (!covered || secret || limit) {
+    if (viaWindow) { if (!outside.isOpen()) { walletGone(); reply({ ok: false, error: 'the signer window was closed: log in again' }); return; } outside.focus(); }
+    else if (!covered || secret || limit) {
       confirming = true;
       let ok = false; try { ok = await confirmOrder(name, rec, order, secret, limit); } finally { confirming = false; }
       if (!ok) { reply({ ok: false, error: 'you cancelled it' }); return; }
@@ -272,6 +284,7 @@ window.addEventListener('message', async e => {
       // Kasia reads no lane, but what it signs still rests on the node's chain: a second node must confirm it before anything is sent (host.js)
       findWitness(rec.network, false, pinsOf(rec));
       if (!kasiaXc) { kasiaXc = createCrossCheck({ rpc, witness: () => witness }); kasiaXc.start(); }
+      if (!privateKeyHex) { post({ kb: KB, type: 'kasia.denied' }); S.phase = '<span class="bad">Kasia messages need your key in this page to open them: with the signer window or a wallet extension they cannot be read here yet</span>'; bar(); return; }
       const kh = await hostKasia({ rpc, me: S.me, privateKeyHex, post, log: t => console.info(t),
         store: { get: () => JSON.parse(localStorage.getItem(posKey)), set: v => { try { localStorage.setItem(posKey, JSON.stringify(v)); } catch { /* off */ } } },
         onStatus: s => { if (!live()) return; S.phase = s.phase === 'live' ? '<span class="ok">reading Kasia messages from the chain</span> (no indexer)' : esc(s.phase); bar(); } });
@@ -301,24 +314,71 @@ window.addEventListener('message', async e => {
 });
 
 // ---- the wallet
-let privateKeyHex = null;
+// Where the key is (docs/signer.md): `outside`, a signer window on a site of its own (popsigner.js) or a wallet extension (extsigner.js), which this
+// page asks to sign each transaction it builds; or, when neither is chosen, `privateKeyHex`, in this page (login.js).
+let privateKeyHex = null, outside = null;
+let signerUrl = null, signerWin = null;   // the signer window's address (signer.json, served with this page), and its wallet once made
 const senders = new Map();
 let loggingIn = null;                 // the one login panel open (an app asking again waits for it; it never opens a second)
+// the signer window logged out or was closed: so is this page (the next order asks to log in again, with a click that can open it)
+const walletGone = () => { if (!outside || outside.isOpen()) return; outside = null; S.me = null; senders.clear(); bar(); };
+/** The places a key can be, other than this page: the signer window (if this build has one) and the wallet extensions found. */
+function outsideChoices() {
+  const list = [];
+  const sw = signerWindowWarning();
+  if (signerUrl) list.push({ id: 'window', title: 'Signer window', text: 'Your key stays in a window of its own, on another site (' + new URL(signerUrl).host + '). Apps and this page never see it.' + (sw ? ' ' + sw : '') });
+  // KasWare first: Kastle also passes on wallet requests an app's frame posts to this page, and asks the person about them (extsigner.js)
+  for (const x of findExtensions(window).sort((a, b) => (a.kind === 'kastle') - (b.kind === 'kastle'))) list.push({ id: x.kind, title: x.label + ' extension', ext: x,
+    text: 'Your key stays in the ' + x.label + ' wallet extension, which shows each order before it signs.' + (x.kind === 'kastle' ? ' An app can make Kastle ask you too: approve in Kastle only an order you have just asked for here.' : '') });
+  return list;
+}
+/** Ask where the key should be. Resolves { w, address } (an outside wallet, connected), 'page', or null (closed). Each choice is a click, which the
+ * signer window needs (a pop-up opens only from one). */
+function chooseWallet(list) {
+  confirming = true;
+  return new Promise(resolve => {
+    const d = $('wchoose'), box = $('w-list'), msg = $('w-msg');
+    msg.textContent = '';
+    let settled = false;                                                // (a window still logging in when another choice is made is ignored)
+    const done = v => { if (settled) return; settled = true; d.onclose = null; d.close(); confirming = false; resolve(v); };
+    const btn = (title, text, onclick) => { const b = document.createElement('button'); b.className = 'big'; const t = document.createElement('b'); t.textContent = title; const sp = document.createElement('span'); sp.textContent = text; b.append(t, sp); b.onclick = onclick; return b; };
+    box.replaceChildren(...list.map(c => btn(c.title, c.text, async () => {
+      try {
+        const w = c.id === 'window' ? (signerWin = signerWin || signerWindow({ url: signerUrl, network: 'testnet-10', onGone: walletGone })) : extensionWallet(c.ext.kind, c.ext.provider, 'testnet-10');
+        msg.textContent = c.id === 'window' ? 'Log in in the signer window...' : 'Answer ' + c.ext.label + '...';
+        const address = await w.connect();                              // (the signer window opens at once, inside this click)
+        if (settled) { if (w.kind !== 'window') w.close(); return; }
+        done({ w, address });
+      } catch (e) { msg.textContent = String((e && e.message) || e); }
+    })), btn('Key in this page', SHARED_WARNING ? 'Not recommended on this browser. ' + SHARED_WARNING : 'The wallet panel of this page: your key is kept in this page.', () => done('page')));
+    $('w-close').onclick = () => done(null);
+    d.onclose = () => { confirming = false; resolve(null); };
+    d.showModal();
+  });
+}
 async function login() {
   if (S.me) return;
   if (loggingIn) return loggingIn;
   if (confirming) return;                                             // another dialog is open: no login panel on top of it
   loggingIn = (async () => {
+    const list = outsideChoices();
+    if (list.length) {
+      const c = await chooseWallet(list);
+      if (!c) return;
+      if (c !== 'page') { outside = c.w; privateKeyHex = null; S.me = c.address; senders.clear(); native = null; bar(); return; }
+    }
     const r = await showLogin('testnet-10');
     if (!r) return;                                                   // closed without logging in
-    privateKeyHex = r.privateKeyHex; S.me = r.address; bar();
+    outside = null; privateKeyHex = r.privateKeyHex; S.me = r.address; senders.clear(); native = null; bar();
   })().finally(() => { loggingIn = null; });
   return loggingIn;
 }
 async function senderFor(rec) {
   const k = rec.lane.subnetworkId;
   if (!senders.has(k)) {
-    const s = createSender({ kaspa, rpc, privateKeyHex, network: rec.network, lane: k });   // into this app's lane only
+    const s = outside                                                 // into this app's lane only
+      ? createSender({ kaspa, rpc, network: rec.network, lane: k, address: S.me, sign: signWith(kaspa, outside, { app: current, lane: k }) })
+      : createSender({ kaspa, rpc, privateKeyHex, network: rec.network, lane: k });
     await s.refreshFeerate(); await s.refreshUtxos();
     senders.set(k, s);
   }
@@ -329,10 +389,6 @@ async function nativeSender(rec) {                      // ordinary transactions
   if (!native) { native = createSender({ kaspa, rpc, privateKeyHex, network: rec.network }); await native.refreshFeerate(); await native.refreshUtxos(); }
   return native;
 }
-/** Text as the person must see it: characters that reorder or hide text (direction overrides, zero-width marks) shown as \u codes, so an order
- * cannot look like something it is not. The order signed is the one built from the app's object, not from this text. */
-const visible = t => String(t).replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u2028\u2029\u0000-\u0008\u000b-\u001f\u007f-\u009f\u115f\u1160\u3164\uffa0]/gu,
-  c => { const n = c.codePointAt(0); return n > 0xffff ? '\\u{' + n.toString(16) + '}' : '\\u' + n.toString(16).padStart(4, '0'); });
 /**
  * Tell the person why nothing is signed for an app (single-node mode: protocol.js crossCheckRefusal), offering to look for a second node again when
  * none was found. Only one dialog at a time: with another open, the app's request is refused without it.
@@ -362,7 +418,7 @@ function askAbility(name, what) {
 }
 /** In every signing dialog, on a browser where an app's box shares this page's process (engine.js): the same warning as the wallet panel's. */
 const SHARED_WARNING = processWarning();
-const sayShared = id => { $(id).textContent = SHARED_WARNING || ''; $(id).hidden = !SHARED_WARNING; };
+const sayShared = id => { const w = outside ? null : SHARED_WARNING; $(id).textContent = w || ''; $(id).hidden = !w; };   // (an outside wallet's key is not here)
 /** Show what a Kasia request will send, as the browser will seal it (never text the app wrote about it). */
 function confirmKasia(name, r) {
   return new Promise(resolve => {
@@ -394,7 +450,8 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     $('c-limit').hidden = !limit;
     $('c-limits').textContent = grantText();
     // an app that holds any ability (Kasia messages, stored data) never gets "don't ask again": what it signs is public, so each order is read
-    $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length);
+    // (nor with a wallet extension, which asks about every order itself)
+    $('c-again').closest('label').hidden = !!(rec.caps && rec.caps.length) || !!outside;
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
     // (one that could not take another order of this size is replaced, or ticking again after its byte budget ran out would change nothing)
     const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now(), undefined, orderBytes(order))) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
@@ -421,6 +478,7 @@ $('addr').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 $('homebtn').addEventListener('click', () => goTo(null));
 // The bar's Log in: logging in while an app is open is logging in for it (it may then know the address); already logged in, nothing is told.
 $('wallet').addEventListener('click', async () => {
+  if (S.me && outside && outside.focus) { outside.focus(); return; }   // logged in through the signer window: bring it forward
   const was = !!S.me;
   await login();
   if (!was && S.me && frame && current) { granted.add(current + ':me'); tellMe(current, m => frame.contentWindow.postMessage(m, '*')); }
@@ -435,6 +493,8 @@ window.addEventListener('popstate', route);
 window.addEventListener('hashchange', route);
 
 (async () => {
+  // the signer window this build uses, if any (signer.json { url }: a page on another site; docs/signer.md). Without one, extensions or this page.
+  try { const sj = await (await fetch('signer.json', { cache: 'no-store' })).json(); if (sj && typeof sj.url === 'string' && sj.url) { new URL(sj.url); signerUrl = sj.url; } } catch { /* none */ }
   try { names = (await (await fetch('names.json', { cache: 'no-store' })).json()).names || {}; }
   catch (e) { S.phase = '<span class="bad">the name list could not be read</span>'; bar(); return; }
   // fails closed: without its blocklist the browser opens nothing

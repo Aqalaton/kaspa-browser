@@ -1,0 +1,4 @@
+{
+  "about": "The browser origins this signer works for (signer/main.js). Each is a full origin (scheme, host, port). The signer is built with this list (vite.signer.config.js); KB_SIGNER_ALLOW (comma-separated) replaces it for a test build. Add the browser's own fixed address (an ArNS name, e.g. https://<name>.ar.io) when it has one: docs/signer.md.",
+  "origins": ["http://localhost:5173", "http://127.0.0.1:5196"]
+}

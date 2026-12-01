@@ -40,7 +40,7 @@ Everything runs from an **anchor**: the chain block this page verified on its la
    - It fetches the last 60 s of the selected chain (about 330 blocks). It uses one `getVirtualChainFromBlock` from a level parent of the tip, then fetches the blocks in parallel.
    - Every chain step must satisfy `stepProblem`: it names the previous block as a parent and as its selected parent; the DAA, blue score and blue work steps are consistent with its merge set; the exact bits rule holds; and the timestamp is ≤ clock + 132 s. The difficulty bound and the estimated PMT are then checked.
    - The stretch must also carry ≥ 1/8 of the anchor-era network's work rate: 50% chain share ÷ 4. The tip must be under 180 s old.
-3. **Following** (`follow`, every 10 s). New chain blocks are checked the same way. A reorganisation is followed back to the fork point if that point is among the kept blocks. The rolling 60 s must keep its work, and the saved anchor moves forward (a block a minute deep).
+3. **Following.** By default the client does **not** follow every block. Every 10 minutes it re-verifies from the newest block it verified: a work proof over those minutes plus the last 60 s of chain, about 2 MB, so **about 12 MB an hour**. Live following is opt-in (browser storage `kb.lc.follow = 1`, `follow: true`) because it costs 60-110 MB an hour. Without it, a block newer than the last verification is "unknown" to the client, so it is judged against the verified target × 4. When on (`follow`, every 10 s): New chain blocks are checked the same way. A reorganisation is followed back to the fork point if that point is among the kept blocks. The rolling 60 s must keep its work, and the saved anchor moves forward (a block a minute deep).
 4. **States.**
    - `verified`.
    - `refused`: a rule was broken. The node lies, so the lane halts with the reason.
@@ -81,7 +81,7 @@ Measured 1 Dec 2026, testnet-10, public resolver nodes, Node 22. Wire bytes are 
 | Verify from the shipped header, 0.9-1.4 h old (proof + 60 s stretch) | 435-554 | 1.7-2.1 MB | 7-17 s (proof 4-6 s, sequential at about 40 ms per hop; stretch 2-12 s, depending on how fast the node serves) |
 | Work proof alone, 1.5-1.9 h gap | 64-95 | 0.25-0.38 MB | 2.4-3.0 s |
 | Work proof alone, 7.1-7.5 h gap | 86-89 | 0.33-0.34 MB | 2.9-3.1 s |
-| Following the chain live | ≈ 5-7 chain blocks/s | 17-30 KB/s (≈ 60-110 MB/h) | about 0.1-0.6 ms CPU per header |
+| Following the chain live (opt-in; the default re-verify every 10 min is about 12 MB/h) | ≈ 5-7 chain blocks/s | 17-30 KB/s (≈ 60-110 MB/h) | about 0.1-0.6 ms CPU per header |
 | Dense catch-up (every chain block) | ≈ 17.8k per hour of chain | ≈ 70 MB per hour; ≈ 1.7 GB per day | ≈ 30 headers/s from one node for blocks older than a minute (served one at a time): 10 min per hour of chain, 4 h per day |
 
 The work proof's cost grows with the logarithm of the gap, not the gap itself.

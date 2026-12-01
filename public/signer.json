@@ -1,0 +1,4 @@
+{
+  "about": "The signer window this build of the browser uses (docs/signer.md): the address of the signer page, on ANOTHER SITE (registrable domain) than the browser. null: none yet (wallet extensions, or the key in this page).",
+  "url": null
+}

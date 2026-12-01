@@ -438,10 +438,13 @@ export function saveAnchor(storage, network, a) {
  *   'unavailable' it could not be checked (the node did not answer, no longer keeps the anchor's blocks, or its tip stands still): nothing is known.
  * onChain(hash, daa?): 'yes' (on the verified chain), 'no' (its DAA score is inside the verified range and it is not on it), 'unknown'.
  */
-export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, onRefuse = () => {}, log = () => {} }) {
+// `follow`: follow every chain block live (about 60-110 MB an hour on testnet-10: opt-in). Without it the client re-verifies every `reverifyMs` from the
+// newest block it verified (a work proof over the minutes since, plus the last 60 s of chain: about 2 MB, so about 12 MB an hour at 10 minutes).
+export const REVERIFY_MS = 600000;
+export function createLightClient({ kaspa, source, anchors, network = 'testnet-10', storage = null, nowFn = () => Date.now(), every = 10000, follow: following = false, reverifyMs = REVERIFY_MS, onRefuse = () => {}, log = () => {} }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
   const st = { state: 'starting', why: null, anchorFrom: null, proof: null, stretch: null, tip: null, target: null, followed: 0, headers: 0, ms: 0 };
-  let run = null, timer = null, busy = false;
+  let run = null, timer = null, busy = false, latest = null;          // latest: the newest verified anchor { hash, header, from } (re-verifying starts there)
   const stopAs = (state, why) => { st.state = state; st.why = why; run = null; clearInterval(timer); timer = null; if (state === 'refused') { log('light client: REFUSED the node\'s chain: ' + why); onRefuse(why); } };
   const errText = e => String((e && e.message) || e);
   async function start() {
@@ -451,7 +454,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     try { list = [...anchors].filter(Boolean).map(a => ({ ...a, n: norm(a.header, a.hash) })).sort((a, b) => b.n.ts - a.n.ts); }
     catch (e) { return stopAs('unavailable', 'an anchor could not be read: ' + errText(e)); }
     if (!list.length) return stopAs('unavailable', 'no anchor to start from');
-    for (const a of list) {
+    for (const a of (latest ? [{ ...latest, n: norm(latest.header, latest.hash) }, ...list] : list)) {
       const pw = checkPow(kaspa, a.n, L);
       if (!pw.ok) { unavailable.push(a.from + ': ' + pw.why); continue; }   // a broken anchor is ours to fix, not the node's lie
       a.n.level = pw.level;
@@ -480,9 +483,9 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
   const setTip = () => { const l = run.last; st.tip = { hash: l.hash, daa: l.daa, ts: l.ts }; st.target = l.target; };
   // the anchor for next time: a block a minute below the tip (a reorganisation that deep does not happen on an honest chain)
   function save() {
-    if (!storage || !run) return;
+    if (!run) return;
     const k = run.kept, e = [...k].reverse().find(x => x.ts <= run.last.ts - 60000) || k[0];
-    if (e && e.raw) saveAnchor(storage, network, { hash: e.hash, header: e.raw });
+    if (e && e.raw) { latest = { hash: e.hash, header: e.raw, from: 'the last verified chain' }; if (storage) saveAnchor(storage, network, latest); }
   }
   /** Follows the chain from the verified tip to the node's newest (a reorganisation within the kept blocks is followed back). */
   async function follow() {
@@ -527,7 +530,8 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     get state() { return st.state; },
     get target() { return st.state === 'verified' ? st.target : null; },
     get run() { return run; },
-    begin() { return start().then(() => { if (st.state === 'verified' && !timer) timer = setInterval(follow, every); }); },
+    get following() { return following; },
+    begin() { return start().then(() => { if (st.state === 'verified' && !timer) timer = following ? setInterval(follow, every) : setInterval(() => { if (st.state === 'verified' && !busy) { busy = true; start().finally(() => { busy = false; }); } }, reverifyMs); }); },
     stop() { clearInterval(timer); timer = null; },
   };
 }
