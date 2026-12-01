@@ -3,6 +3,27 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Round 12 (1 Dec 2026): paper only, no code change
+
+- **What is guaranteed, and when.** The abstract now says what holds with no assumptions (nothing beyond what Kaspa gives someone reading
+  their own node), under A1, and under A1 and A2; by default the page's server and the resolver are trusted, and a false state costs 0.94 W an
+  hour (17 ASIC-minutes an hour on mainnet).
+- **Old history.** S3, the claim and the abstract are limited to stretches whose last block nodes still keep; two readers on different feeds can
+  disagree about older stretches unawares; the registry's fallback start list makes its signer trusted.
+- **The flood, priced.** Kaspa's minimum relay fee is 100 sompi a gram (rusty-kaspa mempool default). A minimal lane order, `{"t":"a"}` with one
+  input, its change and compute budget 10, has a mass of 1,640 g (SDK `calculateTransactionMass`, testnet-10 and mainnet alike): 0.00164 KAS.
+  At about 10 ms a signature check, each 360,000 orders, about 590 KAS and two minutes of full blocks, add an hour to every later first load.
+  The flood joins the key in the page and A2 as a mainnet blocker. A canvas order (1,764 g) pays 196,400 sompi at the minimum rate with the
+  sender's 20,000 margin, about 0.018 KAS at the cap of ten times the minimum.
+- **Confinement.** DNS in Chromium is an open channel, and an app holding `kasia` or `store` can send what they hold at once; no engine gives
+  both closed DNS and a separate process.
+- **Precision.** An app's order pays only the person's wallet; the registry, which would need paying orders, is designed, not built. W is one
+  block's work at the chain's measured difficulty. Section 6.6 states its model (two nodes, one honest; the 30 s, 60 s and 6 min bounds; a node
+  "knows" a header when it returns it) and its step (ii) per honest node. Re-signing orders over a day old costs W/4 for the mining block plus
+  W/4 per lane block touched. A source naming another coin: a feed's own check drops it; in the replay the order is not played, the app halts,
+  a feed is blamed and skipped on reload (untested). New: a terms table, a status table (section 16), a privacy section, and ordering is not
+  fairness (section 7). Sections 13 to 16 renumbered 14 to 17.
+
 ## Round 11 (1 Dec 2026)
 
 - **A throw is a fork.** `src/browser/client.js`: the first throw while an app's rules apply orders stops its state and tells the browser
