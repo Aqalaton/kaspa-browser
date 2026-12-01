@@ -112,6 +112,17 @@
    "uploaded": 4,
    "reused": 60,
    "at": "2026-12-01"
+  },
+  {
+   "manifest": "mKAhyvCKeXWdFan4ZfOeZK8npybDH3AoX9js212gH2E",
+   "url": "https://arweave.net/mKAhyvCKeXWdFan4ZfOeZK8npybDH3AoX9js212gH2E/",
+   "network": "arweave-mainnet",
+   "version": "0.1.0",
+   "commit": "0cab058",
+   "files": 64,
+   "uploaded": 5,
+   "reused": 59,
+   "at": "2026-12-01"
   }
  ]
 }
