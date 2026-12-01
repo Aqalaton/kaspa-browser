@@ -2,10 +2,18 @@
 //
 // The page judges headers by their target (difficulty): a block whose target is far easier than the chain's (EASY_FACTOR, headers.js) is a branch
 // anybody could mine. Its idea of the chain's target is THE REFERENCE, one rule everywhere (referenceTarget below; host.js for mining blocks,
-// lanefeed.js createLaneCheck for lane proofs): the harder of the two nodes' latest verified chain tips, never easier than this build's floor. Both
-// nodes come from one public resolver list, so an attacker may supply both, and two nodes showing the same branch, mined at an easy target, would set
-// an easy reference together (one alone could before the second answered). The shipped header bounds that: its hash and proof of work are checked
+// lanefeed.js createLaneCheck for lane proofs): the EASIER of the two nodes' latest verified chain tips that BOTH nodes know (crossKnown), never
+// easier than this build's floor. Both nodes come from one public resolver list, so an attacker may supply both, and two nodes showing the same
+// branch, mined at an easy target, would set an easy reference together. The shipped header bounds that: its hash and proof of work are checked
 // here (so it is a real header, not a typo), and its target, made generous, is a FLOOR on the reference, ALWAYS: from one node alone and from both.
+//
+// CROSS-KNOWN TIPS (30 Nov 2026, from an outside review). Until then the reference was the HARDER of the two tips, each counted on its own node's
+// word. One dishonest node could then mine a single header at an inflated (harder) target on top of the real tip and show it as its tip: its proof
+// of work checks, the reference became that target, the honest chain looked more than EASY_FACTOR times easier, and the app halted; stored as the
+// basis (below), it locked the page out for up to 60 days. Now, with a second node present, a tip counts only once the OTHER node has its header
+// (an inflated target breaks consensus's difficulty rule, so an honest node never holds it), and of the tips that count the easier is taken: one
+// node can no longer raise the reference. A single node with no second one still counts alone (it could stop the app anyway by not answering),
+// and nothing is stored from it.
 //
 // Generous, because difficulty moves honestly: Kaspa's difficulty adjustment follows the hash rate within minutes, and a build (or a version on
 // Arweave) may be opened weeks later. So the floor is the header's target times FLOOR_DRIFT (16) in the header's first FLOOR_DOUBLING_MS (30 days) by
@@ -20,13 +28,17 @@
 // shipped header whenever it is newer. So the 60 days run from the person's last visit, not from the build, and an old version keeps working for
 // anyone who opens it now and then. The basis follows the chain's difficulty up at once and down slowly: a tip's target is taken as the new basis no
 // easier than the old basis grown by its age (about double per 30 days, nextBasis), so nodes that show easy tips on every visit cannot walk the floor
-// down faster than an ageing build would. It is saved only from tips of two nodes that both verified (host.js). What remains: a FIRST visit, or one
-// after 60 days away, with an old build trusts the shipped header (and is refused past 60 days); and storage the person clears starts over from it.
+// down faster than an ageing build would. It is saved only from tips both nodes know (host.js, crossKnown). It follows difficulty UP no faster than
+// double per day of its age (HARDEN_MS), so even two colluding nodes that mine headers at an inflated target cannot ratchet it up in one sitting: a
+// basis 64 times too hard, which locks the page out, takes them days of the person's visits. A basis that lags an honest rise in difficulty only
+// makes the floor more generous for a while. What remains: a FIRST visit, or one after 60 days away, with an old build trusts the shipped header
+// (and is refused past 60 days); and storage the person clears starts over from it.
 import { verifyHeader } from './headers.js';
 
 export const FLOOR_DRIFT = 16n;
 export const FLOOR_DOUBLING_MS = 30 * 24 * 3600 * 1000;
 export const FLOOR_MAX_AGE_MS = 2 * FLOOR_DOUBLING_MS;
+export const HARDEN_MS = 24 * 3600 * 1000;      // the basis may grow at most twice as hard per this much of its age (nextBasis)
 export const TOO_OLD = 'this version is too old to verify difficulty: its reference header, and the newest chain tip this page has verified, are more than 60 days old, so open a newer version of the browser';
 
 /**
@@ -41,27 +53,62 @@ export function floorTarget(target, headerMs, nowMs) {
 }
 
 /**
- * THE REFERENCE: from the nodes' latest verified tips (`node`, `witness`: targets, or null when unknown) and the shipped floor (`floor`, or null):
- * the harder of the tips known, never easier than the floor, whichever node or nodes answered. Null while no tip is known (the lane check then
- * judges by the floor alone; host.js waits for a tip).
+ * THE REFERENCE: from the nodes' latest verified tips THAT COUNT (`node`, `witness`: targets, or null; with a second node, only tips the other node
+ * knows count: crossKnown) and the shipped floor (`floor`, or null): the EASIER of the tips given, never easier than the floor. Null while no tip
+ * counts (the lane check then judges by the floor alone; host.js waits for a tip).
  */
 export function referenceTarget({ node = null, witness = null, floor = null }) {
   const tips = [node, witness].filter(t => t !== null);
   if (!tips.length) return null;
-  const hardest = tips.reduce((a, b) => (b < a ? b : a));
-  return floor !== null && floor < hardest ? floor : hardest;
+  const easiest = tips.reduce((a, b) => (b > a ? b : a));
+  return floor !== null && floor < easiest ? floor : easiest;
 }
 
 /**
- * The next basis after verified tips at target `tip` (a bigint, the reference the tips gave), from the basis in effect `prev` ({ target, at }): the
- * tip's target, but never easier than `prev.target` grown by (1 + its age / FLOOR_DOUBLING_MS), its age by this page's clock. Harder is taken at once.
- * Returns { target, at: nowMs }.
+ * Which tips count toward the reference: `node`, `witness` ({ hash, target } of each node's verified tip, or null), `nodeKnown`: the second node has
+ * the first node's tip header with that target; `witnessKnown`: the first node has the second's. `paired`: a second node is there. Paired, a tip
+ * counts only if the other node knows it; alone, the first node's tip counts (nothing to cross it with). Returns { node, witness } targets (null:
+ * does not count) and `cross`: some tip counts because both nodes know it (only then may the page's stored basis move: host.js onTips).
+ */
+export function crossKnown({ node = null, witness = null, nodeKnown = false, witnessKnown = false, paired = false }) {
+  if (!paired) return { node: node ? node.target : null, witness: null, cross: false };
+  const n = node && nodeKnown ? node.target : null, w = witness && witnessKnown ? witness.target : null;
+  return { node: n, witness: w, cross: n !== null || w !== null };
+}
+
+/**
+ * Asks the nodes for the tips that count (crossKnown): each node's tip, verified (hash and proof of work), and whether the other node has that header
+ * with the same target. A tip seconds old may not have reached the other node yet, so a tip not yet known is asked about once more after `settleMs`.
+ * `witness`: the second node, or null. Resolves to crossKnown's answer plus `reference` (referenceTarget of the tips that count, with `floor`).
+ */
+export async function tipsReference({ kaspa, rpc, witness = null, floor = null, settleMs = 1500, sleep = ms => new Promise(r => setTimeout(r, ms)) }) {
+  const tipOf = async n => { try { const h = (await n.getSink()).sink, v = verifyHeader(kaspa, (await n.getBlock({ hash: h, includeTransactions: false })).block.header, h); return v.ok ? { hash: h, target: v.target } : null; } catch { return null; } };
+  const knows = async (n, t) => { try { const v = verifyHeader(kaspa, (await n.getBlock({ hash: t.hash, includeTransactions: false })).block.header, t.hash); return v.ok && v.target === t.target; } catch { return false; } };
+  const node = await tipOf(rpc), wtip = witness ? await tipOf(witness) : null;
+  let nodeKnown = false, witnessKnown = false;
+  if (witness) {
+    for (let round = 0; round < 2; round++) {
+      if (node && !nodeKnown) nodeKnown = await knows(witness, node);
+      if (wtip && !witnessKnown) witnessKnown = await knows(rpc, wtip);
+      if ((!node || nodeKnown) && (!wtip || witnessKnown)) break;
+      if (round === 0) await sleep(settleMs);
+    }
+  }
+  const c = crossKnown({ node, witness: wtip, nodeKnown, witnessKnown, paired: !!witness });
+  return { ...c, reference: referenceTarget({ node: c.node, witness: c.witness, floor }) };
+}
+
+/**
+ * The next basis after verified tips at target `tip` (a bigint, the reference given by tips both nodes know), from the basis in effect `prev`
+ * ({ target, at }): the tip's target, but never easier than `prev.target` grown by (1 + age / FLOOR_DOUBLING_MS), and never harder than
+ * `prev.target` shrunk by (1 + age / HARDEN_MS), its age by this page's clock. Returns { target, at: nowMs }.
  */
 export function nextBasis(prev, tip, nowMs) {
   const age = BigInt(Math.max(0, Math.floor(Number(nowMs) - Number(prev.at))));
-  const cap = prev.target + (prev.target * age) / BigInt(FLOOR_DOUBLING_MS);
+  const easiest = prev.target + (prev.target * age) / BigInt(FLOOR_DOUBLING_MS);
+  const hardest = (prev.target * BigInt(HARDEN_MS)) / (BigInt(HARDEN_MS) + age);
   const t = BigInt(tip);
-  return { target: t < cap ? t : cap, at: Number(nowMs) };
+  return { target: t > easiest ? easiest : t < hardest ? hardest : t, at: Number(nowMs) };
 }
 /** The browser-storage key of a network's basis. */
 export const basisKey = network => 'kb.basis.' + network;

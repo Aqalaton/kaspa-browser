@@ -206,8 +206,9 @@ export const DAA_PER_TICK = 6, CLOCK_SLACK_TICKS = 100;
 /** Signing waits while the newest verified chain tip has not moved (its DAA score) for this long: a chain that stands still is not the live one. */
 export const STALL_MS = 60000;
 /**
- * The lane check's reference target: THE REFERENCE of src/chain/reference.js (the harder of the two nodes' latest verified chain tips, never easier
- * than the build's `floor`), and the floor alone while no tip is verified yet. Null without either.
+ * The lane check's reference target: THE REFERENCE of src/chain/reference.js (the easier of the two nodes' latest verified chain tips that count,
+ * never easier than the build's `floor`; with a second node, a tip counts only once the other node knows it), and the floor alone while no tip
+ * counts yet. Null without either.
  */
 export function checkReferenceOf({ node = null, witness = null, floor = null }) {
   const ref = referenceTarget({ node, witness, floor });
@@ -250,17 +251,24 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
   // each node's last verified tip ({ blueWork, blueScore, daa }), and how many checks in a row its next tip was inconsistent with it (tipStepProblem)
   const lastTip = { node: null, witness: null }, oddTip = { node: 0, witness: 0 };
   const stepTip = (who, r) => {
-    const cur = { blueWork: r.blueWork, blueScore: r.blue, daa: r.daa }, ref = checkReferenceOf({ ...tipTargets, floor });
+    const cur = { blueWork: r.blueWork, blueScore: r.blue, daa: r.daa }, ref = refNow();
     const why = tipStepProblem(lastTip[who], cur, ref === null ? null : ref * EASY_FACTOR);
     if (why) return ++oddTip[who] >= HIDE_CHECKS ? why : null;       // the previous tip is kept to judge the next against
     oddTip[who] = 0; lastTip[who] = cur; return null;
   };
-  // The targets (difficulty) of the two nodes' latest verified chain tips. A header whose target is more than EASY_FACTOR times easier than the
-  // reference (the harder of the two, never easier than the build's floor: src/chain/reference.js) is refused: a branch mined at an easy target of
-  // its own. Both nodes come from one public list and could both be an attacker's, so neither alone nor the two together may set a reference easier
-  // than the floor (and the floor alone judges the first headers). The same rule judges mining blocks (host.js).
+  // The targets (difficulty) of the two nodes' latest verified chain tips THAT COUNT. A header whose target is more than EASY_FACTOR times easier
+  // than the reference (the easier of the tips that count, never easier than the build's floor: src/chain/reference.js) is refused: a branch mined
+  // at an easy target of its own. With a second node, a tip counts only once the OTHER node has its header with the same target (step 3, one check
+  // later): one node showing a header it mined at an inflated target would otherwise raise the reference until the honest chain looked too easy
+  // and halted the app. Alone, the node's tip counts (`lone`). Both nodes come from one public list and could both be an attacker's, so neither
+  // alone nor the two together may set a reference easier than the floor (and the floor alone judges the first headers). The same rule judges
+  // mining blocks (host.js).
   const tipTargets = { node: null, witness: null };
-  const tooEasy = t => { const ref = checkReferenceOf({ ...tipTargets, floor }); return ref !== null && t > ref * EASY_FACTOR; };
+  let lone = null, nodeTipNow = null, prevNodeTip = null, prevWTip = null;   // { hash, target } of tips waiting to be known by the other node
+  const refNow = () => checkReferenceOf(wit() ? { ...tipTargets, floor } : { node: lone, floor });
+  const tooEasy = t => { const ref = refNow(); return ref !== null && t > ref * EASY_FACTOR; };
+  // does node `n` have block `hash` with a header that checks and has target `target`? (a tip of the other node: it then counts)
+  const knowsTip = async (n, t) => { try { const v = verifyHeader(kaspa, (await n.getBlock({ hash: t.hash, includeTransactions: false })).block.header, t.hash); return v.ok && v.target === t.target; } catch { return false; } };
   // The newest verified tip's DAA score and when (by this page's clock) it last grew: signing waits while it has stood still for STALL_MS.
   let moved = { daa: null, at: 0 };
   // The DAA score of the node's pruning point: a block newer than this is one every node still keeps.
@@ -347,7 +355,7 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           const e = r.end;
           const step = stepTip('node', r);
           if (step) return fail('the node: ' + step, 'node');
-          sinkDaa = r.daa; tipTargets.node = r.target;
+          sinkDaa = r.daa; lone = r.target; nodeTipNow = { hash: sink, target: r.target };
           // the chain's newest lane entry against the page's: the same entry must have the same tip (this also checks the newest blocks, which step 1
           // leaves alone); a newer one means the feed is behind or hiding orders; an older one, or none while the page's is still live, means the feed
           // sent activity the chain does not show. The last two can be a few seconds of lag, so only HIDE_CHECKS in a row count.
@@ -382,7 +390,9 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
             const step = stepTip('witness', r);
             if (step) return fail('the second node: ' + step, 'nodes');
             if (tipDaa === null || r.daa > tipDaa) tipDaa = r.daa;
-            tipTargets.witness = r.target;
+            // the second node's tip of the check before counts once the first node has it (a tip of this instant may not have reached it yet)
+            if (prevWTip && await knowsTip(rpc, prevWTip)) tipTargets.witness = prevWTip.target;
+            prevWTip = { hash: ws, target: r.target };
             hiddenW = r.end.active && (!mine || r.end.blueScore > BigInt(mine.blue)) ? hiddenW + 1 : 0;
             if (hiddenW >= HIDE_CHECKS) return fail('a second node shows the lane moved at blue score ' + r.end.blueScore + ', which this page was never shown', 'nodes');
             if (sinkDaa !== null) {
@@ -399,11 +409,12 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
           let wb = null; try { wb = (await w.getBlock({ hash: prevSink, includeTransactions: false })).block; } catch { /* never seen */ }
           const agrees = !!(wb && wb.verboseData);
           if (agrees) stats.witness.checked++; else stats.witness.skipped++;
+          if (agrees && prevNodeTip && prevNodeTip.hash === prevSink && await knowsTip(w, prevNodeTip)) tipTargets.node = prevNodeTip.target;
           offChain = agrees ? 0 : offChain + 1;
           if (offChain >= HIDE_CHECKS) return fail('a second node has never seen the node\'s chain tip, ' + HIDE_CHECKS + ' times in a row: the node may be showing a branch of its own', 'nodes');
         }
       }
-      if (sink) prevSink = sink;
+      if (sink) { prevSink = sink; prevNodeTip = nodeTipNow; }
       // 4. the page's clock (its ticks come from the DAA scores the feed sends, which only lane blocks' tips cover): never ahead of the newest verified
       //    tip of either node. A feed that names a quiet chain block with a made-up DAA score would move every app's time. (A clock BEHIND is only
       //    late: honest feeds do not send every quiet block, and orders held back are caught by step 2.)
