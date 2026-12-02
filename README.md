@@ -14,7 +14,10 @@ A web page that opens **server-free apps by name**, in any ordinary browser. Not
 
 **Testnet only** (Kaspa testnet-10, Arweave via ar.io's testnet). Never use a key that holds real money.
 
-Try it: **https://aqalaton.github.io/kaspa-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
+Try it: **https://kaspabrowser.github.io/kaspa-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
+You can log in there: the `kaspabrowser` GitHub organisation publishes this browser and nothing else, so its web origin is the browser's
+own. **Rule:** never publish any other GitHub Pages site from that organisation; it would share the origin, and with it the saved wallet.
+(Other `*.github.io` copies, such as the old `aqalaton.github.io/kaspa-browser`, refuse to log in.)
 
 ## This browser on Arweave
 

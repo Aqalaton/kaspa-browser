@@ -19,7 +19,11 @@ const short = a => a.slice(0, 16) + '...' + a.slice(-6);
 // origin per account), and a gateway serving Arweave data by path (<gateway>/<43-character id>/..., as arweave.net does), whose origin serves
 // everything on Arweave. Gateways that move each id to a sandbox subdomain of its own (52 base32 letters, as turbo-gateway.com and ar.io do), and
 // Arweave names, which have their own subdomain, are not shared.
-export const sharedOrigin = (host, path = '/') => /\.github\.io$/i.test(String(host))
+// DEDICATED_HOSTS: GitHub Pages origins of an organisation that publishes this browser and NOTHING else (kaspabrowser.github.io, the
+// kaspabrowser organisation, 2 Dec 2026). Their origin is shared by no one else's pages, so a wallet may be saved there. The rule that keeps it
+// so: never publish any other GitHub Pages site from that organisation (README).
+export const DEDICATED_HOSTS = ['kaspabrowser.github.io'];
+export const sharedOrigin = (host, path = '/') => (/\.github\.io$/i.test(String(host)) && !DEDICATED_HOSTS.includes(String(host).toLowerCase()))
   || (/^\/[A-Za-z0-9_-]{43}(\/|$)/.test(String(path)) && !/^[a-z2-7]{52}\./i.test(String(host)));
 const SHARED_ORIGIN = typeof location !== 'undefined' && sharedOrigin(location.hostname, location.pathname);
 /** An Arweave id's sandbox subdomain label, as ar.io gateways name it: the id's 32 bytes in lower-case base32, no padding (52 letters). */
@@ -409,7 +413,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
     // that opened or framed this tab. (A copy opened by path at a gateway has already moved to its own subdomain: loader.js.)
     if (SHARED_ORIGIN) {
       show(head('This copy cannot log in', 'It is served from ' + location.hostname + ', a web address that other pages share. Any of them could open or frame this tab and read what you type, so this copy never asks for your words or key. Apps here can be looked at, not used. To log in, open the copy on Arweave.'),
-        h('a', { class: 'main btn', href: 'https://github.com/Aqalaton/kaspa-browser#readme', target: '_blank', rel: 'noopener noreferrer' }, 'Where to open it'),
+        h('a', { class: 'main btn', href: 'https://kaspabrowser.github.io/kaspa-browser/', rel: 'noopener noreferrer' }, 'Open the copy that can log in'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => finish(null) }, 'Close')));
       return;
     }

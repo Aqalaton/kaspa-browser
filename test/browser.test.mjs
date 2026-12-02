@@ -135,7 +135,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     ok(threw, '  a blocklist with ' + what + ' is refused (the browser then opens nothing)');
   }
   const u = reportUrl({ name: 'canvas', sha256: H, arweave: 'A'.repeat(43) });
-  ok(u.startsWith('https://github.com/Aqalaton/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
+  ok(u.startsWith('https://github.com/kaspabrowser/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
 }
 
 // ---- 8. Kasia: the cipher against Kasia's own code, payloads, what is mine, what the browser will send
@@ -260,6 +260,9 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(secretInOrder({ t: 'say', k: 'A'.repeat(42) }) === null && secretInOrder({ t: 'say', k: 'A'.repeat(43) }) !== null, 'the run starts at 43 characters (42 is let through)');
   ok(sharedOrigin('aqalaton.github.io') && sharedOrigin('AQALATON.GITHUB.IO') && !sharedOrigin('abc.arweave.net') && !sharedOrigin('localhost'),
     'a copy served from github.io offers no saving; Arweave and local copies do');
+  ok(!sharedOrigin('kaspabrowser.github.io', '/kaspa-browser/') && !sharedOrigin('KaspaBrowser.github.io') && sharedOrigin('kaspabrowser.github.io.evil.example') === false
+    && sharedOrigin('aqalaton.github.io', '/kaspa-browser/') && sharedOrigin('kaspabrowser2.github.io'),
+    'the browser\'s own organisation site (kaspabrowser.github.io, which publishes nothing else) may save a wallet; every other github.io site may not');
   ok(sharedOrigin('arweave.net', '/V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w/canvas.kaspa') && !sharedOrigin('kaspabrowser.ar.io', '/canvas.kaspa')
     && !sharedOrigin('k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.turbo-gateway.com', '/V0UArQAAbSxzBkkqK_nemV3FOdrsDH3R3u7lTsjOz9w/canvas.kaspa'),
     'a gateway serving Arweave by path (one origin for everything) offers no saving; a sandbox subdomain of its own, or an Arweave name, does');
