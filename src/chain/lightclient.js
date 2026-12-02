@@ -291,9 +291,18 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     return hs.reduce((a, b) => (b.bw > a.bw || (b.bw === a.bw && b.hash > a.hash) ? b : a));
   };
   const namesAnchor = h => h.parents.some(l => l.includes(anchor.hash));
-  const fail = why => ({ ok: false, why, work, need, mu, counted, headers: fetched, connected: false, tip });
+  const fail = why => ({ ok: false, why, work, need, mu, counted, headers: fetched, connected: false, tip, walk });
+  // ASKED AHEAD, ONE LEVEL DOWN (3 Dec 2026): the walk asks for one header at a time, and a level drop (the next level-lvl parent too close to the
+  // anchor) cost one more round trip for the level below. Through a shared source (memoSource) the level below is asked for at the same time once
+  // the walk is near a drop. Only the node's answer is fetched ahead: the walk checks every header it uses (get: hash, proof of work) when it uses
+  // it, and a header asked ahead but never used is never judged (so asking ahead cannot refuse a chain the walk would have taken).
+  const ahead = (h, l) => { if (!source.shared || l < 0) return; for (const p of h.parents[l] || []) if (!cache.has(lc(p))) source.block(p).catch(() => null); };
+  const walk = { steps: 0, drops: 0, sp: 0 };
+  // ... and the node's list of chain blocks from the anchor up (nodes give about the first 2,500), asked for at once: the selected-parent walk near the
+  // anchor (below) is about 60 round trips, one header at a time, after a gap of an hour or more. Also only a shortcut, checked as above.
+  const fromAnchor = source.shared && typeof source.chainFrom === 'function' ? source.chainFrom(anchor.hash).then(r => (r.added || []).map(lc), () => []) : null;
   let cur = tip, lvl = mu, counted = 0, work = 0n, steps = 0;
-  if (cur.hash === anchor.hash) return { ok: gapMs < FRESH_MS, why: gapMs < FRESH_MS ? undefined : 'the tip is the anchor itself, and old', work: 0n, need, mu, counted: 0, headers: fetched, connected: true, tip };
+  if (cur.hash === anchor.hash) return { ok: gapMs < FRESH_MS, why: gapMs < FRESH_MS ? undefined : 'the tip is the anchor itself, and old', work: 0n, need, mu, counted: 0, headers: fetched, connected: true, tip, walk };
   // Level by level, staying WALK_MARGIN of that level's blocks above the anchor (a block that close may be beside it rather than after it), down to the
   // level where blocks come every SP_WALK_BLOCKS blocks; from there selected parents (the selected chain, which runs through the anchor when the anchor
   // was a chain block), and a small search of direct parents if it was not.
@@ -305,11 +314,12 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     if (cur.bw <= anchor.bw) return fail('the chain does not descend from the anchor (the walk passed below it)');
     const lw = levelWork(lvl, anchor.target, L);
     if (lw <= unit * SP_WALK_BLOCKS) break;                              // close enough: the selected chain from here
+    if (cur.bw < anchor.bw + lw * (WALK_MARGIN + 2n)) ahead(cur, lvl - 1);   // a drop is near: the level below, asked for at once (ASKED AHEAD)
     const next = await best(cur, lvl);
     if (next && next.level < lvl) return fail('header ' + next.hash.slice(0, 12) + ' is named a level-' + lvl + ' parent but its work is level ' + next.level);
-    if (!next || next.bw < anchor.bw + lw * WALK_MARGIN) { lvl--; continue; }
+    if (!next || next.bw < anchor.bw + lw * WALK_MARGIN) { lvl--; walk.drops++; continue; }
     if (lvl === mu) { counted++; work += levelWork(mu, next.target, L); }
-    cur = next; connected = connected || namesAnchor(cur);
+    cur = next; walk.steps++; connected = connected || namesAnchor(cur);
   }
   // the selected chain down to the anchor. A SHORT gap (under about two minutes: a reload soon after the last visit, a re-check soon after a pass) has
   // no level sparse enough to count, so the walk is at the tip still: it then follows selected parents all the way to the anchor and counts the
@@ -320,12 +330,12 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
   // each). Through a shared source (memoSource) the node's list of chain blocks since the anchor is asked for at once, and their headers in batches
   // from the tip down, ahead of the walk. Only a shortcut: the walk still checks every header it meets, and asks for any the list left out.
   let walking = true;
-  if (fromTip && source.shared && typeof source.chainFrom === 'function') (async () => {
-    try {
-      const l = (await source.chainFrom(anchor.hash)).added || [];
-      for (let i = l.length; i > 0 && walking; i -= 64) await Promise.all(l.slice(Math.max(0, i - 64), i).map(h => source.block(h).catch(() => null)));
-    } catch { /* no list: the walk asks as it goes */ }
+  if (fromTip && fromAnchor) (async () => {
+    const l = await fromAnchor;                                         // (no list: the walk asks as it goes)
+    for (let i = l.length; i > 0 && walking; i -= 64) await Promise.all(l.slice(Math.max(0, i - 64), i).map(h => source.block(h).catch(() => null)));
   })();
+  // after the level walk: the chain blocks between the anchor and where it stopped (about half its DAA blocks are chain blocks), all at once
+  else if (!connected && fromAnchor) fromAnchor.then(l => { const n = Math.min(l.length, Math.round(Number(cur.daa - anchor.daa) * 0.75) + 32); l.slice(0, n).forEach(h => { if (walking && !cache.has(h)) source.block(h).catch(() => null); }); });
   let chainWork = 0n;
   const above = [];
   try {
@@ -334,7 +344,7 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     chainWork += workOfTarget(cur.target);
     const sp = cur.verbose && lc(cur.verbose.sp);
     if (!sp || !cur.parents[0].includes(sp)) return fail('the node gave no selected parent for ' + cur.hash.slice(0, 12));
-    const p = await get(sp);
+    const p = await get(sp); walk.sp++;
     if (p.hash === anchor.hash || (fromTip ? (p.parents[0] || []).includes(anchor.hash) : namesAnchor(p))) { connected = true; if (p.hash !== anchor.hash) chainWork += workOfTarget(p.target); break; }
     if (p.bw <= anchor.bw) break;
     above.push(cur); cur = p;
@@ -351,7 +361,7 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     }
     if (!connected) return fail('the chain does not descend from the anchor (no path of parents reaches it)');
   }
-  const res = { work, need, mu, counted, headers: fetched, connected: true, tip };
+  const res = { work, need, mu, counted, headers: fetched, connected: true, tip, walk };
   if (fromTip) {
     // the short gap: every chain block in it was met; their work against what the anchor-era network puts on the selected chain (as the tip stretch)
     const needC = stretchNeed(anchor.target, gapMs, network, slack);
@@ -400,6 +410,8 @@ export async function verifyStretch({ kaspa, source, tip, nowMs = Date.now(), no
   let chain = null;
   try {
     let from = null;
+    // (3 Dec 2026) through a shared source the candidates are asked for at once, not one round trip per level; each is still checked as it is used
+    if (source.shared) [...new Set(tip.parents.slice(1).map(l => l && l[0]).filter(Boolean))].slice(0, 16).forEach(h => source.block(h).catch(() => null));
     for (let lvl = 1; lvl < tip.parents.length && !from; lvl++) {     // each level up is about twice as far back
       const ph = (tip.parents[lvl] || [])[0];
       if (!ph) continue;
@@ -585,15 +597,25 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
       try {
         source = memoSource(src);
         const tipHash = lc(await source.sink());
-        const tp = Date.now();
-        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network });
+        const tp = Date.now(), nowP = nowFn();
+        // BOTH PROOFS AT ONCE (3 Dec 2026): the tip stretch needs only the tip, so it is fetched and checked while the work proof walks back to the
+        // anchor (it took about 2 s after it, one after the other). Both must pass, as before: the stretch's result is read only once the work proof
+        // passed, and a work proof that fails is judged alone, as if the stretch had never run (what it found then is dropped with it).
+        let stretchEnd = 0;
+        const stretchP = (async () => {
+          const b = await source.block(tipHash), tip = norm(b.header, tipHash), pw = checkPow(kaspa, tip, L);
+          if (!pw.ok) throw ruleError('header ' + tipHash.slice(0, 12) + ': ' + pw.why);
+          tip.level = pw.level; tip.verbose = b.verbose;
+          try { return await verifyStretch({ kaspa, source, tip, nowMs: nowFn(), nowFn, network, anchor: a.n }); } finally { stretchEnd = Date.now(); }
+        })();
+        stretchP.catch(() => {});                                      // (read below only if the work proof passes)
+        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowP, network });
         st.headers += proof.headers; st.proofMs = Date.now() - tp;
         if (!proof.ok) { source.close(); (proof.short ? unavailable : refused).push((who ? who + ', ' : '') + a.from + ': ' + proof.why + (proof.short ? SHORT_NOTE : '')); continue; }   // too little work: not a broken rule (shortError)
-        const ts = Date.now();
-        const s = await verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n });
-        st.headers += s.headers; st.stretchMs = Date.now() - ts;
+        const s = await stretchP;
+        st.headers += s.headers; st.stretchMs = stretchEnd - tp;
         got = s.run; from = a;
-        st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK) };
+        st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK), walk: proof.walk };
         st.stretch = { blocks: s.blocks, headers: s.headers };
         st.anchorTarget = a.n.target;
         via = { src, who };
