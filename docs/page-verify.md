@@ -1,6 +1,6 @@
 # Verifying the page itself
 
-The Kasweave Browser checks everything it opens: app code by SHA-256, lane data by lane proofs, headers by work. The page that does those checks
+The Kaspa Browser checks everything it opens: app code by SHA-256, lane data by lane proofs, headers by work. The page that does those checks
 is not checked by anyone. Whoever serves it can serve another page:
 - the Arweave gateway, for a version opened by its id;
 - the ArNS name holder, for a version opened by name;

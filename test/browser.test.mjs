@@ -135,7 +135,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     ok(threw, '  a blocklist with ' + what + ' is refused (the browser then opens nothing)');
   }
   const u = reportUrl({ name: 'canvas', sha256: H, arweave: 'A'.repeat(43) });
-  ok(u.startsWith('https://github.com/Aqalaton/kasweave-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
+  ok(u.startsWith('https://github.com/Aqalaton/kaspa-browser/issues/new?') && decodeURIComponent(u).includes('canvas.kaspa') && decodeURIComponent(u).includes(H) && /cybertip/.test(decodeURIComponent(u)), 'the Report button opens an issue naming the app and its code, with the warning about illegal material');
 }
 
 // ---- 8. Kasia: the cipher against Kasia's own code, payloads, what is mine, what the browser will send
@@ -297,7 +297,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(sandboxOf(ID) === 'k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa', 'an id\'s sandbox subdomain is named as the gateways name it (the one turbo-gateway.com redirects to)');
   ok(sandboxAddress(loc('https://arweave.net/' + ID + '/canvas.kaspa?x=1#y')) === 'https://k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.arweave.net/' + ID + '/canvas.kaspa?x=1#y'
     && sandboxAddress(loc('https://k5cqbliaabwsy4ygjevcx6o6tfo4koo25qgh3uo653su5sgoz7oa.arweave.net/' + ID + '/canvas.kaspa')) === null
-    && sandboxAddress(loc('https://aqalaton.github.io/kasweave-browser/canvas.kaspa')) === null && sandboxAddress(loc('http://127.0.0.1:5197/canvas.kaspa')) === null,
+    && sandboxAddress(loc('https://aqalaton.github.io/kaspa-browser/canvas.kaspa')) === null && sandboxAddress(loc('http://127.0.0.1:5197/canvas.kaspa')) === null,
     'a copy opened by path at a gateway moves to its own subdomain, keeping the address; one already there, GitHub Pages and local copies stay');
   // A WALLET AN OLD VERSION LEFT ON A SHARED ORIGIN: found there, the person is told the key is exposed and may remove the copy before the move
   const oldSharedVault = (await import('../src/browser/login.js')).oldSharedVault || (() => ({ found: [], removed: false }));   // the old code has none: the check below then fails

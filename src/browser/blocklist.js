@@ -48,7 +48,7 @@ export function appEvents(bl, ev, rec = {}) {
 }
 
 /** Where to report an app: a new issue on the browser's repository, filled in with what is being reported (nothing about the reporter). */
-export const REPORT_REPO = 'https://github.com/Aqalaton/kasweave-browser';
+export const REPORT_REPO = 'https://github.com/Aqalaton/kaspa-browser';
 export function reportUrl({ name = '', sha256 = '', arweave = '' } = {}) {
   const body = 'App: ' + (name ? name + '.kaspa' : '(none)') + '\nCode SHA-256: ' + (sha256 || '-') + '\nArweave item: ' + (arweave || '-') +
     '\n\nWhat is wrong (where in the app, which sender address if you know it):\n\n' +

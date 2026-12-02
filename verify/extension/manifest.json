@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Kasweave Browser Page Verify",
+  "name": "Kaspa Browser Page Verify",
   "version": "0.1.0",
-  "description": "Checks every file of the Kasweave Browser's page against a release signed by its pinned key, before the page gets it. Unpublished test build.",
+  "description": "Checks every file of the Kaspa Browser's page against a release signed by its pinned key, before the page gets it. Unpublished test build.",
   "minimum_chrome_version": "116",
   "permissions": ["debugger", "declarativeNetRequest", "storage", "webNavigation", "tabs"],
   "host_permissions": [
@@ -13,7 +13,7 @@
     "http://127.0.0.1/*", "http://localhost/*", "http://*.localhost/*"
   ],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_popup": "popup.html", "default_title": "Kasweave Browser Page Verify" },
+  "action": { "default_popup": "popup.html", "default_title": "Kaspa Browser Page Verify" },
   "web_accessible_resources": [{
     "resources": ["open.html"],
     "matches": [

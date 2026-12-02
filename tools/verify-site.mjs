@@ -39,7 +39,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'verify/extension/config.json'), 'utf8'));
   const keys = process.env.KEYS ? process.env.KEYS.split(',') : cfg.keys;
   const out = await verifySite(url, { keys, threshold: cfg.threshold, minSeq: cfg.minSeq, revoked: cfg.revoked }, { log: console.log });
-  if (out.ok) console.log('VERIFIED:', out.checked, 'files of Kasweave Browser', out.release.version, '(' + out.release.commit + ', release ' + out.release.seq + ') match the release signed by', out.signers.map(k => k.slice(0, 16)).join(', '));
+  if (out.ok) console.log('VERIFIED:', out.checked, 'files of Kaspa Browser', out.release.version, '(' + out.release.commit + ', release ' + out.release.seq + ') match the release signed by', out.signers.map(k => k.slice(0, 16)).join(', '));
   else console.log('NOT VERIFIED:', out.problem);
   process.exit(out.ok ? 0 : 1);
 }

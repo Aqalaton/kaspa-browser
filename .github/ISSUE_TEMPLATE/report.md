@@ -1,6 +1,6 @@
 ---
 name: Report an app or its content
-about: Something in an app opened by the Kasweave Browser should not be shown (illegal, abusive, a scam)
+about: Something in an app opened by the Kaspa Browser should not be shown (illegal, abusive, a scam)
 title: "Report: "
 labels: report
 ---

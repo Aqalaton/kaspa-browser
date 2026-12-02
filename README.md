@@ -1,6 +1,6 @@
-# Kasweave Browser
+# Kaspa Browser
 
-Kasweave Browser — a decentralised browser for web apps on Arweave and Kaspa. Kasweave is an independent project built on
+Kaspa Browser — a decentralised browser for web apps on Arweave and Kaspa. It is an independent project built on
 Arweave and Kaspa.
 
 A web page that opens **server-free apps by name**, in any ordinary browser. Nothing to install.
@@ -9,12 +9,12 @@ A web page that opens **server-free apps by name**, in any ordinary browser. Not
 - The app's **data lives in its own Kaspa lane** (a KIP-21 subnetwork). The browser reads the lane and checks it against Kaspa lane proofs.
 - The app runs **sealed in a sandbox** with no network and no access to your key. It can only ask you to sign, and you see the order itself.
 
-**Papers:** [the design, for review](docs/kasweave-design.pdf) (9 pages, the direction this project is taking) and
-[the technical report](docs/kasweave-technical-report.pdf) (27 pages, the testnet prototype and its security analysis in detail).
+**Papers:** [the design, for review](docs/kaspa-browser-design.pdf) (9 pages, the direction this project is taking) and
+[the technical report](docs/kaspa-browser-technical-report.pdf) (27 pages, the testnet prototype and its security analysis in detail).
 
 **Testnet only** (Kaspa testnet-10, Arweave via ar.io's testnet). Never use a key that holds real money.
 
-Try it: **https://aqalaton.github.io/kasweave-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
+Try it: **https://aqalaton.github.io/kaspa-browser/canvas.kaspa**, a shared pixel canvas (one cell every 6 seconds per painter).
 
 ## This browser on Arweave
 

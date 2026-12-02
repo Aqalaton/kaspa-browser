@@ -30,7 +30,7 @@ const PATH_OK = p => typeof p === 'string' && p.length > 0 && p.length < 512 && 
 /** Check a payload's shape: the problem, or null. */
 export function payloadProblem(p) {
   if (!p || typeof p !== 'object') return 'the release is not an object';
-  if (p.format !== 1 || p.name !== 'kaspa-browser') return 'not a Kasweave Browser release (format 1)';
+  if (p.format !== 1 || p.name !== 'kaspa-browser') return 'not a Kaspa Browser release (format 1)';
   if (!Number.isSafeInteger(p.seq) || p.seq < 0) return 'the release has no sequence number';
   if (!p.files || typeof p.files !== 'object') return 'the release lists no files';
   const paths = Object.keys(p.files);

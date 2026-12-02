@@ -124,7 +124,7 @@ async function sign(m) {
   // never in a frame: a page that framed this one could lay its own picture over the Sign button
   if (window.top !== window.self) { document.body.textContent = 'The Kaspa signer does not run inside another page.'; return; }
   if (!window.opener || !ALLOW.includes(from)) {
-    const p = el('p', 'This is the Kaspa signer: open it from the Kasweave Browser (its Log in button). It works only for: ' + (ALLOW.join(', ') || 'no browser yet') + '.');
+    const p = el('p', 'This is the Kaspa signer: open it from the Kaspa Browser (its Log in button). It works only for: ' + (ALLOW.join(', ') || 'no browser yet') + '.');
     p.style.margin = '0'; say(p); return;
   }
   say(el('p', 'Loading the Kaspa SDK...', 'dim'));

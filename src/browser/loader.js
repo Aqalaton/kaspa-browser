@@ -30,10 +30,10 @@ import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } fr
 import { refuseFramed, refuseOpened } from './frameguard.js';
 
 // NOT IN ANOTHER PAGE'S FRAME (frameguard.js, twentieth review): framed, the page shows only a link that opens it directly, and nothing else runs
-if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kasweave Browser runs only in a tab of its own');
+if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kaspa Browser runs only in a tab of its own');
 // NOT OPENED BY ANOTHER PAGE (frameguard.js, twenty-third review): a window another page opened can be sent to a lookalike by its opener at any
 // moment, after the person logged in; there the page nulls the opener and runs nothing, saying to open it from a typed or bookmarked address
-if (typeof window !== 'undefined' && refuseOpened(window, document)) throw new Error('opened by another page: the Kasweave Browser runs only in a window nothing else opened');
+if (typeof window !== 'undefined' && refuseOpened(window, document)) throw new Error('opened by another page: the Kaspa Browser runs only in a window nothing else opened');
 
 // A copy opened from a gateway by path (<gateway>/<id>/..., as arweave.net serves it) shares its web origin with everything on Arweave, any page of
 // which could open or frame this tab and read what is typed into it. So before anything else it moves to its id's own sandbox subdomain at the same
@@ -273,7 +273,7 @@ async function home() {
   current = null; stopApp();
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
-  $('home').innerHTML = asHtml('<h1>Kasweave Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only. If every app stops on a difficulty check, ' + RESET_BTN + ' forgets what this page saved about the chain, not your wallet.</p>');
+  $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only. If every app stops on a difficulty check, ' + RESET_BTN + ' forgets what this page saved about the chain, not your wallet.</p>');
   $('home').hidden = false;
   S.phase = 'home'; S.verify = S.lane = null; bar();
 }
