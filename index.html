@@ -14,8 +14,9 @@
 <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; script-src-attr 'none'; require-trusted-types-for 'script'; trusted-types kb-page kb-app default">
 <title>Kaspa Browser</title>
 <style>
-  :root { --bg: #111116; --bar: #1c1c24; --ink: #ecebe6; --dim: #9b9aa6; --line: #33333e; --ok: #6fd49a; --bad: #ff6b6b; --accent: #49c5b6; }
+  :root { --bg: #111116; --bar: #1c1c24; --ink: #ecebe6; --dim: #9b9aa6; --line: #33333e; --ok: #6fd49a; --bad: #ff6b6b; --warn: #f0c36b; --accent: #49c5b6; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   body { display: flex; flex-direction: column; }
   header { background: var(--bar); border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -32,7 +33,33 @@
   button { background: #2a2a35; color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
   button.main { background: var(--accent); color: #062220; border-color: transparent; font-weight: 600; }
   a.btn { background: #2a2a35; color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 6px 12px; text-decoration: none; white-space: nowrap; }
-  #status { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+  #status { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; background: #15151b; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  /* THE STEPS PANEL (ux.js): where loading stands, in plain words; the technical line above is folded under Details */
+  #prog { font-size: 13px; }
+  .prow { display: flex; gap: 8px; align-items: center; min-height: 22px; }
+  #p-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #p-meta { color: var(--dim); font-size: 12px; white-space: nowrap; margin-right: auto; }
+  @media (max-width: 480px) { #p-meta { display: none; } #p-sum { margin-right: auto; } }
+  button.link { background: none; border: 0; border-radius: 4px; color: var(--accent); padding: 2px 4px; font-size: 12.5px; }
+  button.link:hover { text-decoration: underline; }
+  .pbar { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin: 5px 0 2px; }
+  .pbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .pbar.busy i { width: 30%; animation: kb-slide 1.3s ease-in-out infinite; }
+  @keyframes kb-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  ol.steps { list-style: none; margin: 6px 0 2px; padding: 0; display: grid; gap: 3px; font-size: 13px; }
+  ol.steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+  ol.steps .tm { font-variant-numeric: tabular-nums; font-size: 12px; }
+  .ic { display: inline-flex; width: 18px; justify-content: center; font-weight: 700; }
+  .st-done .ic, .ic.st-done { color: var(--ok); } .st-failed .ic, .ic.st-failed { color: var(--bad); } .st-warn .ic, .ic.st-warn, .st-view .ic, .ic.st-view { color: var(--warn); }
+  .st-pending { color: var(--dim); } .st-failed > span:nth-child(2) { color: var(--bad); }
+  .spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: kb-spin .8s linear infinite; }
+  @keyframes kb-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin, .pbar.busy i { animation-duration: 3s; } }
+  #p-notes .note { color: var(--warn); font-size: 12.5px; margin-top: 3px; }
+  #p-notes .note::before { content: '! '; font-weight: 700; }
+  #hold #h-text { font-size: 15px; margin: 0 0 4px; }
+  #hold details { font-size: 12px; color: var(--dim); margin-top: 8px; overflow-wrap: anywhere; }
+  #hold details summary { cursor: pointer; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
   #view { flex: 1; position: relative; min-height: 0; }
   #view iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #15151a; }
@@ -61,7 +88,7 @@
   #w-list button.big span { color: var(--dim); font-size: 12.5px; }
   #w-msg { font-size: 12.5px; color: var(--dim); min-height: 1.3em; margin: 4px 0 0; }
   /* signing dialogs open at the top, over the browser's own bar; their approving buttons stay held (arm.js) until the pointer has moved onto them */
-  #confirm, #kconfirm, #perm, #warn { margin: 10px auto auto; }
+  #confirm, #kconfirm, #perm, #warn, #hold { margin: 10px auto auto; }
   dialog button:disabled { opacity: .45; cursor: not-allowed; }
   #nodesd { max-width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
   #n-list { display: grid; gap: 6px; margin: 8px 0; }
@@ -82,6 +109,12 @@
     <button id="nodes" title="nodes you pinned instead of the public resolver">Nodes</button>
     <a id="report" class="btn" href="https://github.com/kaspabrowser/kaspa-browser/issues" target="_blank" rel="noopener noreferrer" title="report an app or its content">Report</a>
     <button id="wallet" class="main">Log in</button>
+  </div>
+  <div id="prog" hidden aria-live="polite">
+    <div class="prow"><span id="p-icon" class="ic"></span><span id="p-sum"></span><span id="p-meta"></span><button id="p-steps" class="link" aria-controls="p-list">Steps</button><button id="p-det" class="link" aria-controls="status">Details</button></div>
+    <div class="pbar" id="p-bar"><i id="p-fill"></i></div>
+    <ol id="p-list" class="steps"></ol>
+    <div id="p-notes"></div>
   </div>
   <div id="status">starting</div>
 </header>
@@ -139,10 +172,19 @@
   <div class="row"><input id="n-import" placeholder="kaspa-pins testnet-10 wss://..." aria-label="pins to import" autocomplete="off" spellcheck="false"><button id="n-imp">Import</button></div>
   <div class="row" style="justify-content:flex-end"><button id="n-close" class="main">Close</button></div>
 </dialog>
-<dialog id="xcheck">
-  <h2>Nothing is signed for <span id="x-app"></span> yet</h2>
-  <p style="margin:0 0 6px">It is not cross-checked. <span id="x-why"></span></p>
-  <div class="row"><button id="x-look" hidden>Look for a second node again</button><button id="x-close" class="main">Close</button></div>
+<dialog id="hold" aria-labelledby="h-title">
+  <h2 id="h-title"></h2>
+  <p id="h-text" role="status"></p>
+  <div class="pbar busy" id="h-bar"><i></i></div>
+  <ol id="h-steps" class="steps" hidden></ol>
+  <p id="h-why" class="dim" style="margin:6px 0 0"></p>
+  <details id="h-det" hidden><summary>Technical details</summary><p id="h-tech" style="margin:4px 0 0"></p></details>
+  <div class="row" id="h-acts"></div>
+</dialog>
+<dialog id="help" aria-labelledby="hp-title">
+  <h2 id="hp-title"></h2>
+  <p id="hp-body" style="margin:0"></p>
+  <div class="row"><a id="hp-more" class="btn" href="https://github.com/kaspabrowser/kaspa-browser#known-limits" target="_blank" rel="noopener noreferrer">More in the README</a><button id="hp-close" class="main">Close</button></div>
 </dialog>
 <script type="module" src="./src/browser/loader.js"></script>
 </body>

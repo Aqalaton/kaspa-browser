@@ -5,5 +5,7 @@ export default {
   base: './',
   // (twentieth review: the page outgrew one chunk) the lane replay and host in a chunk of their own too
   build: { target: 'es2020', rollupOptions: { output: { manualChunks: id => (id.includes('node_modules/@noble/') ? 'crypto' : id.includes('/src/chain/') ? 'chain'
-    : /\/src\/(lane\/|browser\/host\.js)/.test(id) ? 'lane' : undefined) } } },
+    : /\/src\/(lane\/|browser\/host\.js)/.test(id) ? 'lane'
+    // (2 Dec 2026: the steps panel and the waiting dialog) the wallet panel and its word list, and ux.js, in chunks of their own
+    : /\/src\/browser\/(login|seed|bip39-english|engine)\.js/.test(id) ? 'wallet' : /\/src\/browser\/ux\.js/.test(id) ? 'ux' : undefined) } } },
 };

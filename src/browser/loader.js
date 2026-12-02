@@ -28,6 +28,7 @@ import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } from './extsigner.js';
 import { refuseFramed, refuseOpened } from './frameguard.js';
+import { loadSteps, createStepClock, stepsDone, plainNotes, signGate, waitFor, timeoutAdvice, refusalAdvice, stopText, fmtSecs, HOLD_WAIT_MS } from './ux.js';
 
 // NOT IN ANOTHER PAGE'S FRAME (frameguard.js, twentieth review): framed, the page shows only a link that opens it directly, and nothing else runs
 if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kaspa Browser runs only in a tab of its own');
@@ -104,9 +105,89 @@ function bar() {
     + (S.nodesFrom ? ' (<span class="dim">' + esc(S.nodesFrom) + '</span>)' : ''));   // host.js nodeSourceNote: A2 is not met while the resolver names both
   if (S.pins) parts.push('<span class="bad">' + esc(S.pins) + '</span>');
   $('status').innerHTML = asHtml(parts.join(' &middot; ') + resetNote());
+  // THE DETAILS LINE (ux.js): with an app open, the steps panel is what the person reads, and this line is folded under Details; on the home page
+  // it shows only when it says something (an error, a scheduled reset)
+  $('status').hidden = P.app ? !detailsOpen : (S.phase === 'home' && !resetNote());
   $('wallet').textContent = S.me ? S.me.slice(0, 12) + '...' + S.me.slice(-5) + (outside ? ' (' + (outside.kind === 'window' ? 'signer' : outside.label) + ')' : '') : 'Log in';
   const rec = current && names[current];
   $('report').href = reportUrl(rec ? { name: current, sha256: rec.sha256, arweave: rec.arweave } : {});
+  renderProgress();
+}
+// ---- THE STEPS PANEL (ux.js, 2 Dec 2026): where loading stands, in plain words, read from the state above; nothing here is checked or decided
+const P = { app: null, since: 0, code: {}, phase: null, events: null, checked: false, stopped: null, appReady: false, status: null, clock: null };
+let hostFailed = null;                 // { frame, why }: the lane host of that frame could not start (ux.js signGate 'hostfail')
+let stepsOpen = null, detailsOpen = false, autoFold = null, notesKey = '';   // stepsOpen null: open while loading, folded once ready
+function resetProgress(name) {
+  Object.assign(P, { app: name, since: Date.now(), readyAt: 0, code: {}, phase: null, events: null, checked: false, stopped: null, appReady: false, status: null, clock: name ? createStepClock(Date.now()) : null });
+  hostFailed = null; stepsOpen = null; notesKey = ''; clearTimeout(autoFold); autoFold = null;
+}
+function progress() {
+  const rec = current && names[current], lane = !!(rec && rec.lane);
+  let chain = null; try { if (lane && lightClient) { const st = lightClient.status(); chain = { state: st.state, why: st.why }; } } catch { /* none yet */ }
+  let hold = null; try { if (P.phase === 'live') { const w = host ? host.signHoldWhy(false) : { code: 'unchecked' }; hold = w ? w.code : null; } } catch { /* none */ }
+  return { lane, code: P.code, first: S.node, witness: S.witness, chain, away: lane ? awayNote(lightClient) : null, phase: P.phase, events: P.events, checked: P.checked,
+    crossChecked: !!(host && host.crossChecked), hold, stopped: P.stopped, appReady: P.appReady };
+}
+const ICON = { done: '\u2713', failed: '\u2715', warn: '!', view: '\u25D0', pending: '\u00B7' };
+function drawSteps(box, steps) {
+  box.replaceChildren(...steps.map(s => {
+    const li = document.createElement('li'); li.className = 'st-' + s.state;
+    const ic = document.createElement('span'); ic.className = 'ic';
+    if (s.state === 'active') { const sp = document.createElement('i'); sp.className = 'spin'; ic.append(sp); } else ic.textContent = ICON[s.state] || '';
+    const t = document.createElement('span'); t.textContent = s.label + (s.state === 'active' ? '\u2026' : '');
+    if (s.note) { const n = document.createElement('span'); n.className = 'dim'; n.textContent = ' (' + s.note + ')'; t.append(n); }
+    const tm = document.createElement('span'); tm.className = 'dim tm'; tm.textContent = s.ms !== null && s.ms !== undefined ? fmtSecs(s.ms) : '';
+    li.append(ic, t, tm); return li;
+  }));
+}
+function renderProgress() {
+  const box = $('prog');
+  if (!box) return;
+  if (!P.app || !P.clock) { box.hidden = true; return; }
+  box.hidden = false;
+  const steps = P.clock.stamp(loadSteps(progress()), Date.now());
+  const last = steps[steps.length - 1], failed = steps.find(s => s.state === 'failed');
+  // settled: ready, stopped, or viewable with nothing still under way (a second node about to confirm is still loading)
+  const settled = !!failed || last.state === 'done' || (last.state === 'view' && !steps.some(s => s.state === 'active'));
+  const active = steps.filter(s => s.state === 'active'), lead = failed ? (steps.find(s => s.state === 'failed' && s.id !== 'ready') || failed) : settled ? last : active[active.length - 1] || last;
+  // fold the steps a moment after the app is ready (the person can open them again); keep them open on a failure
+  if (settled && !failed && stepsOpen === null && !autoFold) autoFold = setTimeout(() => { if (stepsOpen === null) { stepsOpen = false; renderProgress(); } }, 2500);
+  const open = stepsOpen === null ? true : stepsOpen;
+  const icon = $('p-icon'); icon.className = 'ic st-' + lead.state;
+  if (lead.state === 'active') { if (!icon.querySelector('.spin')) { const sp = document.createElement('i'); sp.className = 'spin'; icon.replaceChildren(sp); } } else icon.textContent = ICON[lead.state] || '';
+  const total = steps.length, done = stepsDone(steps);
+  $('p-sum').textContent = (settled && !failed ? '' : P.app + NAME_END + ': ') + lead.label + (lead.state === 'active' ? '\u2026' : lead.state === 'failed' && lead.note ? ': ' + lead.note : '');
+  if (settled && !failed && !P.readyAt) P.readyAt = Date.now();
+  $('p-meta').textContent = settled ? (!failed && P.readyAt ? 'loaded in ' + fmtSecs(P.readyAt - P.since) : '') : 'step ' + Math.min(done + 1, total) + ' of ' + total + (lead.ms !== null && lead.ms !== undefined ? ' \u00B7 ' + fmtSecs(lead.ms) : '');
+  $('p-fill').style.width = Math.round(100 * done / total) + '%';
+  $('p-bar').hidden = settled;
+  $('p-list').hidden = !open; $('p-steps').setAttribute('aria-expanded', String(open)); $('p-steps').textContent = open ? 'Hide steps' : 'Steps';
+  $('p-det').setAttribute('aria-expanded', String(detailsOpen)); $('p-det').textContent = detailsOpen ? 'Hide details' : 'Details';
+  if (open) drawSteps($('p-list'), steps);
+  renderNotes();
+}
+// the warnings that matter, one plain line each, with "What does this mean?" (rebuilt only when they change, so a click is never lost)
+function renderNotes() {
+  const rec = current && names[current], s = P.status || {}, h = s.history, st = localStore(), r = st ? resetState(st) : null;
+  const notes = !rec || !rec.lane ? [] : plainNotes({ nodesFrom: S.nodesFrom, readerRules: s.readerRules, pinsText: pinsWaitText, pinBroke,
+    away: awayNote(lightClient), unproven: !!((h && (h.gone || h.gapsUnproven)) || s.unlinked), tolerated: rec.lane.unprovenHistory === 'tolerate', resetAt: r && Number.isFinite(r.after) ? when(r.after) : null });
+  const key = JSON.stringify(notes.map(n => [n.id, n.text]));
+  if (key === notesKey) return;
+  notesKey = key;
+  $('p-notes').replaceChildren(...notes.map(n => {
+    const d = document.createElement('div'); d.className = 'note';
+    const t = document.createElement('span'); t.textContent = n.text;
+    const q = document.createElement('button'); q.className = 'link'; q.textContent = 'What does this mean?'; q.onclick = () => showHelp(n.help);
+    d.append(t, ' ', q);
+    if (n.act) { const a = document.createElement('button'); a.className = 'link'; a.textContent = n.act === 'nodes' ? 'Pin nodes' : 'Reload'; a.onclick = () => { if (n.act === 'nodes') showNodes(); else location.reload(); }; d.append(a); }
+    return d;
+  }));
+}
+function showHelp({ title, body, more }) {
+  const d = $('help');
+  $('hp-title').textContent = title; $('hp-body').textContent = body; $('hp-more').href = more;
+  $('hp-close').onclick = () => d.close();
+  if (!d.open) d.showModal();
 }
 
 let names = {}, blocklist = null, kaspa = null, rpc = null, witness = null, witnessAsked = false, frame = null, host = null, current = null, sender = null, kasiaHost = null;
@@ -184,7 +265,8 @@ let pinRound = -1, pinBusy = false, pinTipBefore = null, pinBroke = null;
 // the two nodes in use (connected once a tab): value needs both to be admitted pins (host.js THE NODES IN USE), so pins admitted later want a reload
 const nodesInUse = () => [rpc ? rpc.url : null, witness ? witness.url : null];
 const notInUse = rec => { const p = valuePinsOf(rec); if (!p || p.length < 2 || !rpc) return ''; const [a, b] = nodesInUse(); return p.some(u => sameNode(u, a)) && p.some(u => sameNode(u, b)) && !sameNode(a, b) ? '' : 'two nodes you pinned are admitted but this tab still uses the nodes it connected to: reload to use them (nothing of value is signed until then). '; };
-const showPins = rec => { const st = localStore(); if (!st) return; S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + notInUse(rec) + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
+let pinsWaitText = '';                // the waiting pins' warning alone (ux.js plainNotes)
+const showPins = rec => { const st = localStore(); if (!st) return; pinsWaitText = notInUse(rec) + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); S.pins = (pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here; reload. ' : '') + notInUse(rec) + pinWarning(waitingPins(st, rec, Date.now(), { shipped: SHIPPED.has(rec) })); };
 async function pinNode(url, network) {
   if (rpc && sameNode(rpc.url, url)) return rpc;
   if (witness && sameNode(witness.url, url)) return witness;
@@ -315,7 +397,7 @@ const storeKey = name => 'kb.store.' + name + '.' + S.me;
 const STORE_MAX = 2 * 1024 * 1024, STORE_TOTAL = 3 * 1024 * 1024;   // per app; all apps together (a browser keeps about 5 MB a site: the wallet always fits)
 
 async function home() {
-  current = null; stopApp();
+  current = null; stopApp(); resetProgress(null);
   $('addr').value = '';
   const list = Object.entries(names).map(([n, r]) => '<li><a href="' + esc(n) + NAME_END + '" data-app="' + esc(n) + '">' + esc(n) + NAME_END + '</a> <span>' + esc(r.title || '') + (r.about ? ' &middot; ' + esc(r.about) : '') + '</span></li>').join('');
   $('home').innerHTML = asHtml('<h1>Kaspa Browser</h1><p>Opens apps that live on Kaspa and Arweave, with no server. The code comes from Arweave and is checked against its record; the app runs in a sealed box with no network; its data is read from its own Kaspa lane and checked with lane proofs; and it can only ask you to sign.</p><ul>' + list + '</ul><p class="dim">Testnet only. If every app stops on a difficulty check, ' + RESET_BTN + ' forgets what this page saved about the chain, not your wallet.</p>');
@@ -325,15 +407,16 @@ async function home() {
 
 async function open(name) {
   const rec = names[name];
-  if (!rec) { S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
+  if (!rec) { resetProgress(null); S.phase = '<span class="bad">no app named ' + esc(name) + '</span>'; bar(); return; }
   // the blocklist, before anything is fetched: a blocked name, or code with a blocked hash under any name, is not opened
   const blocked = nameBlock(blocklist, name) || hashBlock(blocklist, rec.sha256);
-  if (blocked) { stopApp(); current = name; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
+  if (blocked) { stopApp(); current = name; resetProgress(name); P.code = { failed: 'blocked by this browser\'s list: ' + blocked.reason }; $('home').hidden = true; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is blocked by this browser\'s list: ' + esc(blocked.reason) + (blocked.added ? ' (' + esc(blocked.added) + ')' : '') + '</span>'; bar(); return; }
   stopApp();
   current = name; $('home').hidden = true; $('addr').value = name + NAME_END;
+  resetProgress(name);
   // the reader rules its record pins (src/lane/readerrules.js): a version this browser does not have is refused before anything runs
   const rr = rec.lane ? readerRulesOf(rec) : null;
-  if (rr && rr.refused) { S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is not opened: ' + esc(rr.refused) + '</span>'; bar(); return; }
+  if (rr && rr.refused) { P.code = { failed: 'this version of the browser cannot read this app\'s data (see Details)' }; S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is not opened: ' + esc(rr.refused) + '</span>'; bar(); return; }
   S.verify = S.lane = null; S.phase = 'fetching ' + esc(name) + ' from Arweave...'; bar();
   if (rec.lane) prepChain(rec).catch(() => {});                       // SOONER: the chain side starts while the code comes ('ready' awaits it)
   let html;
@@ -341,10 +424,11 @@ async function open(name) {
     const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + esc(src) + '...'; bar(); } });
     html = got.text;
     S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source);
-  } catch (e) { S.phase = '<span class="bad">' + esc(e.message || e) + '</span>'; bar(); return; }
+    if (current === name) P.code = { done: true, source: String(got.source || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '') };
+  } catch (e) { if (current === name) P.code = { failed: 'could not get it from Arweave: reload to try again (see Details)' }; S.phase = '<span class="bad">' + esc(e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;
   let sealedHtml;
-  try { sealedHtml = (await sealApp(html)).html; } catch (e) { S.phase = '<span class="bad">' + esc(name) + NAME_END + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
+  try { sealedHtml = (await sealApp(html)).html; } catch (e) { P.code = { failed: 'this app\'s code cannot be run here (see Details)' }; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' cannot be run: ' + esc(e.message) + '</span>'; bar(); return; }
   if (current !== name) return;
   frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');               // NOT allow-same-origin: an opaque origin, nothing of this page is reachable
@@ -368,7 +452,7 @@ window.addEventListener('message', async e => {
     tellMe(name, post);                                              // only to an app the person let know who they are
     if (host) { host.resend(); return; }
     if (hosting === f) return;                                      // being started already (a repeated 'ready')
-    if (!rec.lane) { S.phase = '<span class="ok">' + esc(name) + ' ready</span>'; bar(); return; }     // an app without a lane of its own (Kasia reads the whole chain)
+    if (!rec.lane) { P.appReady = true; S.phase = '<span class="ok">' + esc(name) + ' ready</span>'; bar(); return; }     // an app without a lane of its own (Kasia reads the whole chain)
     hosting = f;
     try {
       if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); }
@@ -388,6 +472,11 @@ window.addEventListener('message', async e => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
         if (s.lie && (s.lieBy === 'node' || s.lieBy === 'nodes')) forgetNodesInUse(rec.network);   // nor are the nodes it blamed tried first next time
         if (!live()) return;
+        // the steps panel's state (ux.js loadSteps): the phase, the orders, the first lane proof, and a plain sentence when it stopped
+        if (s.phase) P.phase = s.phase;
+        if (Number.isFinite(s.events)) P.events = s.events;
+        if (s.laneCheck && s.laneCheck.proofs > 0) P.checked = true;
+        P.status = s; if (s.lie) P.stopped = stopText(s);
         // THE WATCHDOG (host.js): an app whose rules did not finish in time is stopped, and its frame removed (a loop in a frame of its own process ends there)
         if (s.stuck && frame === f) { frame.remove(); frame = null; }
         if (s.lie && s.lieBy === 'app' && s.stuck) S.phase = '<span class="bad">stopped</span>: ' + esc(s.stuck) + '. Its frame was closed and nothing more is signed for it. Reload to replay it.';
@@ -432,7 +521,7 @@ window.addEventListener('message', async e => {
       showPins(rec); bar();                                           // pins wait a day and must agree with the chain (host.js ownPins, RECORD NODES)
     } catch (err) {
       if (lightClient && lightClient.state === 'refused') forgetNodesInUse(rec.network);
-      if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); }
+      if (live()) { hostFailed = { frame: f, why: String(err.message || err) }; P.stopped = 'Stopped: the nodes\' chain did not pass a check. Reload to try other nodes (see Details).'; S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); }
     } finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'applied') {
     // THE WATCHDOG (host.js): the box says how long its last reset, batch or tick took
@@ -450,13 +539,23 @@ window.addEventListener('message', async e => {
     tellMe(name, post);
   } else if (m.type === 'send') {
     const reply = r => post({ kb: KB, type: 'sent', id: m.id, ...r });
+    // an order the app may not send at all is the app's own mistake: told to it at once, as before (no dialog)
+    const own = rec.lane ? orderRefusal(m.order) : null;
+    if (own) { reply({ ok: false, error: own }); return; }
+    if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
+    // ALMOST READY (ux.js signGate, 2 Dec 2026): what passes by itself (the lane not checked yet, the second node still looked for or confirming)
+    // is waited out in a dialog that says what it waits for, with Cancel, and goes on to the person's approval once it holds; what waiting does not
+    // change is refused, saying what happened and what to do. The app's request stays open meanwhile. Then every check below runs, as before.
+    const pre = await holdUntil(name, () => signGate(gateOf(f, rec)), { live, again: () => { if (rpc) findWitness(rec.network, true, pinsOf(rec)); } });
+    if (!pre.ok) { reply({ ok: false, error: pre.error }); return; }
+    if (!live()) return;
     const why = !rec.lane ? 'this app has no lane to send orders into' : !host || !host.checked ? 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has'
       : pinBroke ? 'the pinned node ' + pinBroke + ' disagreed with the chain this page verified: nothing more is signed here until you reload'
       : host.halted ? 'this app\'s lane failed a check: nothing is signed for it until it is read again' : orderRefusal(m.order);
     if (why) { reply({ ok: false, error: why }); return; }
     // single-node mode signs nothing: the person is told why, and may look for a second node again
     const solo = crossCheckRefusal({ witness, crossChecked: host.crossChecked });
-    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); showXcheck(name, rec, solo); return; }
+    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     // the state the app shows must be covered by a clean lane check before the person is asked (host.js waitSignable): orders a feed added
     // would otherwise go unnoticed for up to three checks (about 30 s), long enough to sign on them
@@ -467,7 +566,7 @@ window.addEventListener('message', async e => {
     // a fresh state like a first-come one: viewing never waits, but acting on what one sees with value at stake should not act on a stale view
     const value = isValueOrder(rec, m.order, m.value === true);
     const vr = valueRefusal({ value, pins: valuePinsOf(rec), nodes: nodesInUse(), record: rec.nodes });
-    if (vr) { reply({ ok: false, error: vr }); return; }
+    if (vr) { reply({ ok: false, error: vr }); showRefusal(name, 'value', vr); return; }
     const fresh = value || m.fresh === true || (Array.isArray(rec.lane.fresh) && rec.lane.fresh.includes(m.order.t));
     // UNPROVEN HISTORY (host.js historyHold): while a stretch no node could prove feeds this app's state, nothing is signed for it unless its record
     // tolerates that, or the person, warned, says to go on for this opening of the app
@@ -479,6 +578,11 @@ window.addEventListener('message', async e => {
       if (!live() || !host) return;
       host.confirmHistory();
     }
+    // THE SIGNING PREDICATE (host.js signingHoldWhy), waited for in the same dialog (a lane check is asked for now, as waitSignable does); then
+    // waitSignable itself, as before, which returns at once when it holds
+    const fin = await holdUntil(name, () => signGate({ ...gateOf(f, rec), hold: host ? host.signHoldWhy(fresh) : undefined }), { live, poke: () => (host ? host.waitSignable(15000, { fresh }) : null) });
+    if (!fin.ok) { reply({ ok: false, error: fin.error }); return; }
+    if (!live() || !host) return;
     if (!(await host.waitSignable(LANE_WAIT_MS, { fresh }))) { reply({ ok: false, error: notSignable(host, fresh) }); return; }
     if (!S.me) { await login(); if (!S.me) { reply({ ok: false, error: 'not logged in' }); return; } }
     if (!live()) return;
@@ -572,8 +676,13 @@ window.addEventListener('message', async e => {
     const req = { kind: m.kind, to: String(m.to || ''), alias: String(m.alias || ''), theirAlias: m.theirAlias == null ? null : String(m.theirAlias), text: m.text };
     const why = kasiaRefusal(req);
     if (why) { reply({ ok: false, error: why }); return; }
+    if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
+    // ALMOST READY (above): the second node is waited for in the dialog, then checked as before
+    const pre = await holdUntil(name, () => signGate({ lane: true, host: true, checked: true, witness: witness === false ? false : witness ? true : null, crossChecked: !!(kasiaXc && kasiaXc.ok) }),
+      { live, again: () => { if (rpc) findWitness(rec.network, true, pinsOf(rec)); } });
+    if (!pre.ok) { reply({ ok: false, error: pre.error }); return; }
     const solo = crossCheckRefusal({ witness, crossChecked: !!(kasiaXc && kasiaXc.ok) });
-    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); showXcheck(name, rec, solo); return; }
+    if (solo) { reply({ ok: false, error: 'not cross-checked: ' + solo }); return; }
     if (confirming) { reply({ ok: false, error: 'another request is waiting for you' }); return; }
     confirming = true;
     let ok = false; try { ok = await confirmKasia(name, req); } finally { confirming = false; }
@@ -670,20 +779,66 @@ async function nativeSender(rec) {                      // ordinary transactions
   if (!native) { native = createSender({ kaspa, rpc, privateKeyHex, network: rec.network }); await native.refreshFeerate(); await native.refreshUtxos(); }
   return native;
 }
-/**
- * Tell the person why nothing is signed for an app (single-node mode: protocol.js crossCheckRefusal), offering to look for a second node again when
- * none was found. Only one dialog at a time: with another open, the app's request is refused without it.
- */
-function showXcheck(name, rec, why) {
+// ---- ALMOST READY, AND WHAT TO DO (ux.js, 2 Dec 2026). One dialog, #hold: while a request to sign waits for something that passes by itself,
+// it says what, counts the seconds, shows the loading steps, and has Cancel; it closes by itself when the wait is over, and the person's approval
+// is asked as before. A wait that runs out (HOLD_WAIT_MS), and a refusal waiting does not change, say what happened, why that protects the
+// person, and offer what to do (Reload, the Nodes panel, Reset chain checks). Only one dialog at a time, as before.
+const gateOf = (f, rec) => ({ lane: !!rec.lane, hostErr: hostFailed && hostFailed.frame === f ? hostFailed.why : null, host: !!host, halted: !!(host && host.halted), haltBy: host && host.stats ? host.stats.lieBy : null,
+  pinBroke, checked: !!(host && host.checked), witness: witness === false ? false : witness ? true : null, crossChecked: !!(host && host.crossChecked) });
+const ACT_LABEL = { reload: 'Reload', nodes: 'Pin your own nodes', reset: 'Reset chain checks' };
+const POKE = new Set(['chain', 'uncovered', 'unconfirmed', 'stale', 'stalled', 'clock', 'view']);   // waits a lane check asked for now may end sooner
+function holdForm({ title, text, why = '', tech = '', busy = false }) {
+  $('h-title').textContent = title; $('h-text').textContent = text; $('h-why').textContent = why; $('h-why').hidden = !why;
+  $('h-bar').hidden = !busy; $('h-steps').replaceChildren(); $('h-steps').hidden = true;
+  $('h-tech').textContent = tech; $('h-det').hidden = !tech; $('h-det').open = false;
+}
+async function holdUntil(name, gate, { live, poke = null, again = null, timeoutMs = HOLD_WAIT_MS } = {}) {
+  const g0 = gate();
+  if (g0.kind === 'ok') return { ok: true };
+  if (g0.kind === 'refuse') { showRefusal(name, g0.code, g0.error); return { ok: false, error: g0.error }; }
+  if (confirming) return { ok: false, error: 'another request is waiting for you' };
+  confirming = true;
+  const d = $('hold'); let stop = false, lastAgain = 0, poking = null;
+  holdForm({ title: name + NAME_END + ' asks you to sign', text: 'Almost ready: ' + g0.text + '\u2026', why: 'You will still see the order and approve it before anything is signed.', busy: true });
+  const cancel = document.createElement('button'); cancel.textContent = 'Cancel'; cancel.onclick = () => { stop = true; };
+  $('h-acts').replaceChildren(cancel);
+  d.onclose = () => { if (!d.open) stop = true; };   // (Escape; a close event still queued from the dialog's last use finds it open again, and is ignored)
+  d.showModal();
+  const r = await waitFor({ gate, timeoutMs, cancelled: () => stop || !live(), onWait: (g, ms) => {
+    const steps = P.clock && progress().lane ? P.clock.stamp(loadSteps(progress()), Date.now()) : null;
+    const step = g.code === 'starting' && steps ? steps.filter(s => s.state === 'active').pop() : null;   // still loading: say which step
+    $('h-text').textContent = 'Almost ready: ' + g.text + (step ? ' (' + step.label.charAt(0).toLowerCase() + step.label.slice(1) + ')' : '') + ', ' + Math.round(ms / 1000) + ' s\u2026';
+    if (steps) { $('h-steps').hidden = false; drawSteps($('h-steps'), steps); }
+    if (g.code === 'none' && again && Date.now() - lastAgain > 15000) { lastAgain = Date.now(); again(); }   // no second node: look again
+    if (poke && !poking && POKE.has(g.code)) poking = Promise.resolve().then(poke).catch(() => {}).finally(() => { poking = null; });
+  } });
+  d.onclose = null; if (d.open) d.close(); confirming = false;
+  if (r.ok) return { ok: true };
+  if (r.cancelled) return { ok: false, error: 'you cancelled it' };
+  if (r.refused) { showRefusal(name, r.refused.code, r.refused.error); return { ok: false, error: r.refused.error }; }
+  const a = timeoutAdvice(r.timedOut.code);
+  showInfo({ title: 'Nothing was signed for ' + name + NAME_END, text: a.tip + ' Nothing was signed.', why: 'Try: ' + a.try, acts: a.acts, tech: r.timedOut.error });
+  return { ok: false, error: r.timedOut.error + ' (waited ' + Math.round(timeoutMs / 1000) + ' s)' };
+}
+/** A refusal waiting does not change (ux.js refusalAdvice): what happened, why it protects the person, what to do. None for an app without a lane. */
+function showRefusal(name, code, tech) {
+  if (code === 'nolane') return;
+  const a = refusalAdvice(code, tech);
+  showInfo({ title: 'Can\'t sign for ' + name + NAME_END, text: a.what, why: a.why, acts: a.acts, tech });
+}
+function showInfo({ title, text, why, acts, tech = '' }) {
   if (confirming) return;
   confirming = true;
-  const d = $('xcheck');
-  $('x-app').textContent = name + NAME_END; $('x-why').textContent = why;
-  $('x-look').hidden = witness !== false;
-  const done = () => { d.onclose = null; d.close(); $('x-look').onclick = $('x-close').onclick = null; confirming = false; };
-  $('x-look').onclick = () => { done(); if (rpc) findWitness(rec.network, true, pinsOf(rec)); };
-  $('x-close').onclick = done; d.onclose = () => { confirming = false; };
-  d.showModal();
+  const d = $('hold');
+  holdForm({ title, text, why, tech });
+  const done = () => { d.onclose = null; if (d.open) d.close(); confirming = false; };
+  const close = document.createElement('button'); close.textContent = acts.length ? 'Not now' : 'Close'; close.onclick = done;
+  const btns = acts.map((act, i) => { const b = document.createElement('button'); b.textContent = ACT_LABEL[act]; if (i === 0) b.className = 'main';
+    b.onclick = () => { done(); if (act === 'reload') location.reload(); else if (act === 'nodes') showNodes(); else if (act === 'reset') resetClicked(); }; return b; });
+  if (!btns.length) close.className = 'main';
+  $('h-acts').replaceChildren(close, ...btns);
+  d.onclose = () => { if (!d.open) confirming = false; };
+  d.showModal(); (btns[0] || close).focus();
 }
 /** A warning the person must answer: { title, text, note, ok } -> true only on the (held) yes button. One dialog at a time: with another open, no. */
 function askWarning({ title, text, note = '', ok = 'Yes' }) {
@@ -807,6 +962,9 @@ $('go').addEventListener('click', go);
 $('addr').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 $('homebtn').addEventListener('click', () => goTo(null));
 $('nodes').addEventListener('click', showNodes);
+$('p-steps').addEventListener('click', () => { stepsOpen = !(stepsOpen === null ? true : stepsOpen); renderProgress(); });
+$('p-det').addEventListener('click', () => { detailsOpen = !detailsOpen; bar(); });
+setInterval(() => { if (P.app) renderProgress(); }, 1000);          // the seconds on the steps panel
 // The bar's Log in: logging in while an app is open is logging in for it (it may then know the address); already logged in, nothing is told.
 $('wallet').addEventListener('click', async () => {
   if (S.me && outside && outside.focus) { outside.focus(); return; }   // logged in through the signer window: bring it forward

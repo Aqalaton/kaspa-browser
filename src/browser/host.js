@@ -668,23 +668,27 @@ export function createWatchdog({ onStuck = () => {}, timers = { set: (f, ms) => 
  */
 export const NOT_COVERED = 'for 30 seconds no lane check confirmed the orders this app is showing, so nothing was signed; try again';
 export const STALLED = 'the chain the nodes show has not moved for a minute, so nothing was signed; reload to read it through other nodes';
-export function signingHold(a) {
-  if (!a || a.halted) return 'this app\'s lane failed a check: nothing is signed for it until it is read again';
-  if (!a.checked) return 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has';
-  if (!a.crossChecked) return 'no second node has confirmed the first node\'s chain yet: nothing is signed on one node\'s word';
-  if (a.historyHold) return 'nothing is signed on history no node could prove: ' + a.historyHold;
-  if (a.chainHold) return 'nothing is signed while the chain is not verified: ' + a.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes';
+// (2 Dec 2026, the waiting dialog: ux.js signGate) the same predicate, in the same order, with a code naming which condition holds, so the page can
+// tell a wait that passes by itself from one that does not. signingHold is its text: nothing about when signing is allowed changed.
+export function signingHoldWhy(a) {
+  const W = (code, text) => ({ code, text });
+  if (!a || a.halted) return W('halted', 'this app\'s lane failed a check: nothing is signed for it until it is read again');
+  if (!a.checked) return W('unchecked', 'this app\'s lane has not been checked against the chain yet: nothing is signed for it until it has');
+  if (!a.crossChecked) return W('solo', 'no second node has confirmed the first node\'s chain yet: nothing is signed on one node\'s word');
+  if (a.historyHold) return W('history', 'nothing is signed on history no node could prove: ' + a.historyHold);
+  if (a.chainHold) return W('chain', 'nothing is signed while the chain is not verified: ' + a.chainHold + '. The app is still shown; try again in a minute, or reload to use other nodes');
   const lc = a.laneCheck || {};
-  if (lc.stalled) return STALLED;
-  if (lc.clockHold) return 'nothing is signed while ' + lc.clockHold + '; check this device\'s clock, or reload to use other nodes';
+  if (lc.stalled) return W('stalled', STALLED);
+  if (lc.clockHold) return W('clock', 'nothing is signed while ' + lc.clockHold + '; check this device\'s clock, or reload to use other nodes');
   const c = lc.covered;
-  if (!c || c.tip !== (a.shownTip === undefined ? null : a.shownTip)) return NOT_COVERED;
-  if (!c.confirmed) return 'the second node has not yet confirmed, as a block of its chain, the block whose lane proof shows the state this app is showing, so nothing was signed; try again in a few seconds';
-  if (a.viewHold) return 'nothing is signed while ' + a.viewHold.why + '; reload to read it through other nodes';
+  if (!c || c.tip !== (a.shownTip === undefined ? null : a.shownTip)) return W('uncovered', NOT_COVERED);
+  if (!c.confirmed) return W('unconfirmed', 'the second node has not yet confirmed, as a block of its chain, the block whose lane proof shows the state this app is showing, so nothing was signed; try again in a few seconds');
+  if (a.viewHold) return W('view', 'nothing is signed while ' + a.viewHold.why + '; reload to read it through other nodes');
   const stale = a.fresh ? freshProblem(lc.fresh, a.now) : null;
-  if (stale) return 'this order asks for the newest state, and ' + stale + ', so nothing was signed; try again in a moment';
+  if (stale) return W('stale', 'this order asks for the newest state, and ' + stale + ', so nothing was signed; try again in a moment');
   return null;
 }
+export function signingHold(a) { const w = signingHoldWhy(a); return w ? w.text : null; }
 /** FRESHNESS (lanefeed.js): why the lane check's `fresh` ({ at }) does not count now, or null. */
 export function freshProblem(f, now = Date.now()) {
   if (!f) return 'the latest check did not find both nodes within ' + Number(FRESH_DAA) / 10 + ' s of each other with nothing newer in the lane';
@@ -727,7 +731,7 @@ export function createViewGuard({ grace = VIEW_GRACE_MS, startedAt = Date.now() 
   };
 }
 /** The banner over a held app (THE VIEW HOLD): what the person reads instead of the app's state. */
-export const viewHoldText = v => (v ? v.why.charAt(0).toUpperCase() + v.why.slice(1) + '. The app is dimmed and nothing is signed until the chain is current again; reload to read it through other nodes' : '');
+export const viewHoldText = v => (v ? v.why.charAt(0).toUpperCase() + v.why.slice(1) + '. So what the app shows may be out of date or false: it is dimmed and nothing is signed until the chain is current again. Reloading reads it through other nodes.' : '');
 
 /** What a record asks the library to do when a rule throws (client.js ON_THROW): 'skip' only if it says so, else 'halt'. */
 export const onThrowOf = rec => (rec && rec.onThrow === 'skip' ? 'skip' : 'halt');
@@ -946,7 +950,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     /** RE-ENTRY: is the coin 'txid:index' in this reader's set of lane coins now? and the reader rules this lane is read under */
     coinIn: key => idx.hasCoin(key, lc.stats.tip && lc.stats.tip.atBlue ? lc.stats.tip.atBlue : null), readerRules: rr.rules,
     /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
-    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); clearInterval(viewTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), /** the same, as { code, text } (ux.js signGate) */ signHoldWhy: (fresh = false) => signingHoldWhy(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); clearInterval(viewTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

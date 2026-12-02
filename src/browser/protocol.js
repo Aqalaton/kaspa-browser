@@ -136,7 +136,7 @@ export const pageWriter = policy => (policy ? s => policy.createHTML(s) : s => p
  */
 export function crossCheckRefusal({ witness, crossChecked }) {
   if (witness && crossChecked) return null;
-  const now = witness ? 'A second node was found and is confirming the first node\'s chain (this takes 10 to 20 seconds).'
+  const now = witness ? "A second node was found and is confirming the first node's chain (this usually takes 10 to 20 seconds)."
     : witness === false ? 'No second node was found.' : 'The second node is still being looked for.';
-  return now + ' Until a second node confirms it, this app\'s data rests on one node\'s word, and a node showing a chain of its own could show you a false state of the app. So nothing is signed for it: it will be possible once a second node confirms the chain.';
+  return now + " Until a second node confirms the chain, the app's data rests on one node's word, and one node alone could show you a false state. So nothing is signed yet: it will be possible once a second node confirms the chain.";
 }
