@@ -524,6 +524,31 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
     'a signed order has one output, the change to the wallet itself: it costs only its fee (' + Number(r.fee) / 1e8 + ' KAS, at most ' + Number(FEE_MAX) / 1e8 + '), in the app\'s lane');
 }
 
+// ---- THE FEE RATE (2 Dec 2026): with ~10,000 transactions waiting on testnet the "normal" rate took ~60 s to be mined, so a paint sat "sent" for a
+// minute. The rate is now read for a 3 s target off the node's buckets (log-log), refreshed before a send once 30 s old, and still clamped.
+{
+  const { feerateFor, createSender, FEERATE_MAX, FEERATE_MIN, FEE_MAX } = await import('../src/chain/sender.js');
+  const est = { priorityBucket: { feerate: 3279, estimatedSeconds: 0.1 }, normalBuckets: [{ feerate: 388.3, estimatedSeconds: 60 }, { feerate: 141.4, estimatedSeconds: 1244.1 }], lowBuckets: [{ feerate: 115.5, estimatedSeconds: 2283.4 }] };
+  const at3 = feerateFor(est, 3), at60 = feerateFor(est, 60), fast = feerateFor(est, 0.05), slow = feerateFor(est, 99999), mid = feerateFor(est, 600);
+  const old = feerateFor({ normalBuckets: [{ feerate: 250 }] }), none = feerateFor({}), bad = feerateFor(null);
+  ok(at3 > 1000 && at3 < 1100 && Math.abs(at60 - 388.3) < 1e-6 && fast === 3279 && slow === 115.5 && mid < 388.3 && mid > 141.4 && old === 250 && none === null && bad === null,
+    'the fee rate for a 3 s target is read off the node buckets: ' + at3.toFixed(0) + ' a gram today (normal, 60 s: 388; priority, 0.1 s: 3279); buckets without times fall back to the first normal one');
+  const KEY = '24'.repeat(32), me = new k.PrivateKey(KEY).toKeypair().toAddress(NET).toString(), spk = k.payToAddressScript(me);
+  let asked = 0, rate = 3279;
+  const rpc = { getFeeEstimate: async () => { asked++; return { estimate: { priorityBucket: { feerate: rate, estimatedSeconds: 0.1 }, normalBuckets: [{ feerate: rate / 8, estimatedSeconds: 60 }] } }; },
+    getUtxosByAddresses: async () => ({ entries: [{ address: me, outpoint: { transactionId: '35'.repeat(32), index: 0 }, amount: 300_000_000n, scriptPublicKey: spk, blockDaaScore: 1n }] }),
+    submitTransaction: async ({ transaction }) => ({ transactionId: String(transaction.id) }) };
+  const s = createSender({ kaspa: k, rpc, privateKeyHex: KEY, network: NET, lane: SUB });
+  await s.refreshUtxos();
+  const r1 = await s.sendOrder({ t: 'paint', x: 1, y: 1, c: 2 });          // never asked before: asked now
+  const r2 = await s.sendOrder({ t: 'paint', x: 1, y: 2, c: 2 });          // asked a moment ago: not again
+  rate = 1e9;                                                                // a node asking a huge rate is clamped
+  await s.refreshFeerate();
+  const r3 = await s.sendOrder({ t: 'paint', x: 1, y: 3, c: 2 });
+  ok(asked === 2 && r1.fee > 1_000_000n && r1.fee === r2.fee && r3.fee <= FEE_MAX && r3.fee > r1.fee && FEERATE_MAX === 2000n && FEERATE_MIN === 100n,
+    'a sender asks the fee rate before its first order and again once it is 30 s old (asked ' + asked + ' times for 3 orders); a paint pays ' + Number(r1.fee) / 1e8 + ' KAS at the 3 s rate of today, and a node asking a huge rate gets ' + Number(r3.fee) / 1e8 + ' KAS at most (cap ' + FEERATE_MAX + ' a gram)');
+}
+
 // ---- THE ATTACK of the sixth review: an order older than the published-block check (a day) rested on the mining header's own work. A source re-signs
 // a victim's old order, names its own coin, and mines ONE private header (at a quarter of the reference difficulty in real life) carrying the copy.
 // Nothing tied that header to the chain. Now the mining block must be in the past of the chain block that accepted the order: a path of verified

@@ -8,9 +8,33 @@ import { sigOps } from './compat.js';
 import { blake3 } from '@noble/hashes/blake3';
 
 export const MAGIC = 'PMMO1'; // marks our payloads among everything else on the chain
-/** Fees: Kaspa's minimum fee rate (Toccata: 100 sompi a gram), the most this browser pays per gram whatever a node estimates (10 times that), and the
- * most it pays for one transaction (0.05 KAS). A node that reports a huge fee rate cannot make an order cost the wallet. */
-export const FEERATE_MIN = 100n, FEERATE_MAX = 1000n, FEE_MAX = 5_000_000n;
+/** Fees: Kaspa's minimum fee rate (Toccata: 100 sompi a gram), the most this browser pays per gram whatever a node estimates (20 times that), and the
+ * most it pays for one transaction (0.05 KAS). A node that reports a huge fee rate cannot make an order cost the wallet.
+ * (2 Dec 2026: FEERATE_MAX 1000 -> 2000. With ~10,000 transactions waiting on testnet, the "normal" rate took ~60 s to be mined and the 3 s rate
+ * was ~1,050 a gram; a paint is ~1,800 grams, so 2000 a gram is ~0.036 KAS at most, under FEE_MAX.) */
+export const FEERATE_MIN = 100n, FEERATE_MAX = 2000n, FEE_MAX = 5_000_000n;
+
+/** How soon a person's order should be mined (seconds): the fee rate is picked for it from the node's estimate (feerateFor). */
+export const FEE_TARGET_S = 3;
+/**
+ * The fee rate (sompi a gram, a Number) for an order mined within `targetS` seconds, from a node's getFeeEstimate().estimate: its buckets are points
+ * (feerate, estimatedSeconds), and between two of them the rate is read off the straight line through them on a log-log scale (the node's own
+ * estimate is a power law: measured 2 Dec 2026, priority 3279 a gram in 0.1 s, normal 388 in 60 s and 141 in 1244 s, all on one line of slope
+ * about -1/3). Sooner than the fastest bucket: its rate; later than the slowest: the slowest's. Buckets without a time: the first normal one, as
+ * before. Null when the estimate has no usable bucket. Clamping to FEERATE_MIN..FEERATE_MAX is the caller's.
+ */
+export function feerateFor(est, targetS = FEE_TARGET_S) {
+  if (!est || typeof est !== 'object') return null;
+  const all = [est.priorityBucket, ...(est.normalBuckets || []), ...(est.lowBuckets || [])].filter(b => b && Number(b.feerate) > 0);
+  const pts = all.filter(b => Number(b.estimatedSeconds) > 0).map(b => ({ f: Number(b.feerate), s: Number(b.estimatedSeconds) })).sort((a, b) => a.s - b.s);
+  if (!pts.length) { const b = (est.normalBuckets || []).find(x => x && Number(x.feerate) > 0) || all[0]; return b ? Number(b.feerate) : null; }
+  if (targetS <= pts[0].s) return pts[0].f;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (targetS <= b.s) { if (b.s === a.s) return a.f; const k = Math.log(targetS / a.s) / Math.log(b.s / a.s); return Math.exp(Math.log(a.f) + k * (Math.log(b.f) - Math.log(a.f))); }
+  }
+  return pts[pts.length - 1].f;
+}
 
 // ---- which world an order is for (rules version 13)
 // Snapshots, checkpoints, votes and challenges name their world (`game`: game.created), but plain orders (walk, gather, say, ...) did not: an order counted
@@ -115,14 +139,17 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   const privateKey = sign ? null : new kaspa.PrivateKey(privateKeyHex);
   const address = sign ? String(signerAddress) : privateKey.toKeypair().toAddress(network).toString();
   let feerate = FEERATE_MIN;   // sompi per gram of transaction mass; refreshed from the node, never above FEERATE_MAX (a node cannot set the fee)
+  let feerateAt = 0;           // when it was last asked: asked again before a send once it is FEERATE_STALE_MS old (it was asked only at login,
+  const FEERATE_STALE_MS = 30000;  // so a page open an hour paid the rate of an hour before)
   let cur = null;         // the entry the next transaction spends
   let queue = Promise.resolve();
 
   async function refreshFeerate() {
     try {
+      feerateAt = Date.now();
       const est = await rpc.getFeeEstimate({});
-      const b = est.estimate && est.estimate.normalBuckets && est.estimate.normalBuckets[0];
-      if (b) { const f = BigInt(Math.ceil(b.feerate)); feerate = f < FEERATE_MIN ? FEERATE_MIN : f > FEERATE_MAX ? FEERATE_MAX : f; }
+      const r = feerateFor(est && est.estimate);                 // the rate for an order mined within FEE_TARGET_S (above)
+      if (r !== null && Number.isFinite(r)) { const f = BigInt(Math.ceil(r)); feerate = f < FEERATE_MIN ? FEERATE_MIN : f > FEERATE_MAX ? FEERATE_MAX : f; }
     } catch { /* keep the last value */ }
   }
 
@@ -166,6 +193,7 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     const tb = performance.now();
     if (!cur) await refreshUtxos();
     if (!cur) throw new Error('no funds at ' + address);
+    if (Date.now() - feerateAt > FEERATE_STALE_MS) await Promise.race([refreshFeerate(), new Promise(r => setTimeout(r, 3000))]);   // (a slow node never holds an order more than 3 s)
     const { signed, outs, fee } = await build(payments, payload, extra, selfOnly);
     const t0 = performance.now(), buildMs = t0 - tb;
     let transactionId;
