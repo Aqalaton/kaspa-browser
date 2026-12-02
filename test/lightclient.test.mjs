@@ -294,18 +294,16 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   rc.stop();
 }
 
-// ---- ONE FETCH PER BLOCK, THE STRETCH ALONGSIDE THE PROOF (2 Dec 2026): a pass asks the node for each block once, starts the tip stretch before the
-// work proof ends, and verifies exactly as before (the refusals above all ran through the same shared fetches)
+// ---- ONE FETCH PER BLOCK (2 Dec 2026): a pass asks the node for each block once, and verifies exactly as before (the refusals above all ran
+// through the same shared fetches, each use checking hash and proof of work itself)
 {
   const base = fixtureSource(d), asked = new Map();
-  let beforeChainFrom = null;                                          // blocks asked before the tip stretch asked for its chain list
-  const counting = { ...base, async block(h) { const k = String(h).toLowerCase(); asked.set(k, (asked.get(k) || 0) + 1); return base.block(h); },
-    async chainFrom(h) { if (beforeChainFrom === null) beforeChainFrom = [...asked.values()].reduce((x, y) => x + y, 0); return base.chainFrom(h); } };
+  const counting = { ...base, async block(h) { const k = String(h).toLowerCase(); asked.set(k, (asked.get(k) || 0) + 1); return base.block(h); } };
   const one = LC.createLightClient({ kaspa: k, source: counting, anchors: [{ from: 'shipped', hash: d.reference.hash, header: d.reference.header }], nowFn: () => Math.max(d.startedAt, base.served.maxTs + 1000) });
   await one.start();
   const twice = [...asked.values()].filter(n => n > 1).length, s1 = one.status();
-  ok(one.ready && twice === 0 && asked.size > 300 && s1.stretch.blocks === st.stretch.blocks && s1.proof.counted === st.proof.counted && beforeChainFrom !== null && beforeChainFrom < s1.proof.headers,
-    'a pass asks the node for each of its ' + asked.size + ' blocks once (' + twice + ' asked twice), starts the tip stretch ' + beforeChainFrom + ' blocks into the work proof of ' + s1.proof.headers + ', and verifies the same chain (' + s1.stretch.blocks + ' stretch blocks, ' + s1.proof.counted + ' counted)');
+  ok(one.ready && twice === 0 && asked.size > 300 && s1.stretch.blocks === st.stretch.blocks && s1.proof.counted === st.proof.counted,
+    'a pass asks the node for each of its ' + asked.size + ' blocks once (' + twice + ' asked twice), and verifies the same chain (' + s1.stretch.blocks + ' stretch blocks, ' + s1.proof.counted + ' counted)');
   // the shared answer is still checked by each use: a forged header served through memoSource fails its proof of work as a fresh one does
   let calls = 0;
   const m = LC.memoSource({ url: 'x', block: async h => { calls++; if (calls === 1) throw new Error('no answer'); return base.block(h); } });

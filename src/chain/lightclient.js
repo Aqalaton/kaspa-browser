@@ -260,8 +260,7 @@ export function rpcSource(rpc) {
  * Walks from `tipHash` back to the anchor by level parents, verifying every header met; counts the level-mu blocks. Returns { ok, why?, work (hashes
  * counted), need (hashes required), mu, counted, headers, connected, tip } . `anchor`: a normalised header (trusted), with `level`.
  */
-// `onTip(tip)`: the tip, as soon as it is fetched and its proof of work checked (the light client starts the tip stretch from it meanwhile)
-export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.now(), network = 'testnet-10', slack = WORK_SLACK, count = LEVEL_COUNT, mu: muAt = null, onTip = null }) {
+export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.now(), network = 'testnet-10', slack = WORK_SLACK, count = LEVEL_COUNT, mu: muAt = null }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
   const cache = new Map();
   let fetched = 0;
@@ -275,7 +274,6 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     cache.set(hash, h); return h;
   };
   const tip = await get(tipHash);
-  if (onTip) onTip(tip);
   const gapMs = Math.max(0, nowMs - anchor.ts);
   // what the network at the anchor's difficulty does in the gap: 10 blocks a second of work(anchor) each
   const bps = BigInt((NETS[network] || NETS['testnet-10']).bps);
@@ -583,21 +581,17 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
       const pw = checkPow(kaspa, a.n, L);
       if (!pw.ok) { unavailable.push(a.from + ': ' + pw.why); continue; }   // a broken anchor is ours to fix, not the node's lie
       a.n.level = pw.level;
-      let stretch = null, source = null;
+      let source = null;
       try {
         source = memoSource(src);
         const tipHash = lc(await source.sink());
         const tp = Date.now();
-        // THE STRETCH ALONGSIDE THE PROOF (2 Dec 2026): the tip stretch needs only the tip, so it is fetched and checked while the work proof walks
-        // to the anchor, rather than after it (one fetch per block: memoSource). It counts only if the proof passes; the stretch's checks are
-        // those of verifyStretch, and the tip's age is judged again once both are done (at least as late as when they ran one after the other).
-        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network,
-          onTip: tip => { stretch = verifyStretch({ kaspa, source, tip, nowMs: nowFn(), nowFn, network, anchor: a.n }).then(s => ({ s, ms: Date.now() - tp })); stretch.catch(() => {}); } });
+        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network });
         st.headers += proof.headers; st.proofMs = Date.now() - tp;
         if (!proof.ok) { source.close(); (proof.short ? unavailable : refused).push((who ? who + ', ' : '') + a.from + ': ' + proof.why + (proof.short ? SHORT_NOTE : '')); continue; }   // too little work: not a broken rule (shortError)
-        const { s, ms } = await (stretch || verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n }).then(x => ({ s: x, ms: 0 })));
-        if (nowFn() - proof.tip.ts > FRESH_MS) throw ruleError('the node\'s chain tip is ' + Math.round((nowFn() - proof.tip.ts) / 1000) + ' s old');
-        st.headers += s.headers; st.stretchMs = ms;
+        const ts = Date.now();
+        const s = await verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n });
+        st.headers += s.headers; st.stretchMs = Date.now() - ts;
         got = s.run; from = a;
         st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK) };
         st.stretch = { blocks: s.blocks, headers: s.headers };
