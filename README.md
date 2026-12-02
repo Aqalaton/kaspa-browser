@@ -173,7 +173,9 @@ What this protects, and what it does not:
 5. **The wallet.** Logging in opens a wallet panel on the right, under the Log in button, and dims the rest of the page. A wallet is a
    standard 24-word secret phrase (BIP39; it asks 3 words back to be sure you wrote it down), and the address is the first one on the standard
    Kaspa path m/44'/111111'/0'/0/0, so the same words open the same wallet in Kaspium, Kasware or Kaspa NG (checked against rusty-kaspa's own
-   test vector, test/seed.test.mjs). You can also open a wallet with 12 or 24 words, or a bare private key; each field says what is wrong as you
+   test vector, test/seed.test.mjs). If you want no words, "Create with a private key only" makes a random 64-character key instead (shown
+   once, its last 6 characters typed back, then saved like a pasted key; nothing can recover it but the key itself).
+   You can also open a wallet with 12 or 24 words, or a bare private key; each field says what is wrong as you
    type (which word is misspelt, how many words, a phrase that does not check out). The words and key stay in the browser's page (saved only if
    you choose, encrypted with your password). An app asks to send an order; the
    browser refuses anything that is not a short plain app order, shows you the order exactly as it will be signed, and signs it only into

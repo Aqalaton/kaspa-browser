@@ -3,10 +3,11 @@
 // 600,000 rounds, the common recommendation for PBKDF2-SHA256 today -> AES-GCM; a wallet saved with fewer rounds opens and is saved again with 600,000; only the ciphertext and the address are stored). Nothing here is sent anywhere.
 // The real login always dims the whole page, the browser's own bar included: an app can only draw inside its box (and has no network).
 // Every field says what it needs under itself, as you type; a button is never silently greyed out: pressing it points at what is missing.
-// A wallet is a 24-word secret phrase (seed.js: the same words open the same address in other Kaspa wallets); a bare private key still works.
+// A wallet is a 24-word secret phrase (seed.js: the same words open the same address in other Kaspa wallets); a bare private key still works,
+// and a new wallet can be made as just a private key, with no words (keyMadeView: shown once, checked back, then saved like a pasted key).
 //   showLogin(network) -> Promise<{ privateKeyHex, address } | null>   (null: closed without logging in)
 import { loadKaspa } from '../chain/sdk.js';
-import { phraseProblem, walletFromPhrase, newWallet, quizPositions, phraseWords, isSeedWord, suggestWord } from './seed.js';
+import { phraseProblem, walletFromPhrase, newWallet, quizPositions, phraseWords, isSeedWord, suggestWord, keyAddress, newKeyWallet } from './seed.js';
 import { processWarning } from './engine.js';
 
 const VAULT = 'kb.vault', OLD_VAULT = 'pmmo.vault.main';          // OLD_VAULT: a login saved by the earlier full-page gate, still read
@@ -65,12 +66,14 @@ async function deriveKey(password, salt, iter) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 const readVault = () => { for (const k of [VAULT, OLD_VAULT]) { try { const v = JSON.parse(store.get(k)); if (v && v.v === 1 && v.address) return { ...v, key: k }; } catch {} } return null; };
-async function saveVault(privateKeyHex, address, password, phrase = null) {         // the phrase, if any, is encrypted with the key
+/** The saved form of a wallet: the key (and the phrase, if any) encrypted with the password; only the ciphertext and the address are in it. */
+export async function sealVault(privateKeyHex, address, password, phrase = null) {
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(password, salt, ITER), enc.encode(JSON.stringify(phrase ? { k: privateKeyHex, m: phrase } : { k: privateKeyHex }))));
-  return store.set(VAULT, JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), iter: ITER, address }));
+  return { v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), iter: ITER, address };
 }
-async function openVaultAll(v, password) {
+const saveVault = async (privateKeyHex, address, password, phrase = null) => store.set(VAULT, JSON.stringify(await sealVault(privateKeyHex, address, password, phrase)));
+export async function openVaultAll(v, password) {
   try { return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.iv) }, await deriveKey(password, unb64(v.salt), v.iter), unb64(v.ct)))); }
   catch { throw new Error('Wrong password.'); }                     // AES-GCM refuses anything not encrypted with this password
 }
@@ -147,6 +150,9 @@ const CSS = `
 #kblogin .reveal b { font-size: 14px; }
 #kblogin .reveal span { font-size: 12px; color: #b9b8c3; }
 #kblogin .wordsbox:not(.hidden) .reveal { display: none; }
+#kblogin .wordsbox .secret { margin: 0; min-height: 58px; font-size: 14px; letter-spacing: .02em; }
+#kblogin .wordsbox.hidden .secret { filter: blur(6px); user-select: none; }
+#kblogin .big .tag { display: inline; font-size: 11px; font-weight: 600; color: #7fd3c8; margin-left: 6px; }
 #kblogin .warn { font-size: 12.5px; color: #ffd9a3; background: #2a1f12; border: 1px solid #6b4a1c; border-radius: 8px; padding: 8px 10px; margin: 0 0 10px; }
 #kblogin .tabs { display: grid; grid-template-columns: 1fr 1fr; background: #0f0f14; border: 1px solid #33333e; border-radius: 9px; padding: 3px; gap: 3px; margin-bottom: 4px; }
 #kblogin .tabs button { background: none; border: 0; border-radius: 7px; color: #b9b8c3; padding: 7px; font: inherit; font-size: 13px; cursor: pointer; }
@@ -191,7 +197,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
   const anchor = document.getElementById('wallet');                 // the panel hangs just under the wallet button
   if (anchor) d.style.setProperty('--kb-top', Math.round(anchor.getBoundingClientRect().bottom + 8) + 'px');
   const ready = loadKaspa();
-  const addressOf = async hex => { const k = await ready; return new k.PrivateKey(hex).toKeypair().toAddress(network).toString(); };
+  const addressOf = async hex => keyAddress(await ready, hex, network);
   return new Promise(resolve => {
     let settled = false;
     const finish = r => { if (settled) return; settled = true; d.close(); d.remove(); resolve(r); };
@@ -239,10 +245,11 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
 
     // ---- new here: create, or bring a wallet
     function chooseView() {
-      made = null;
+      made = null; madeKey = null;
       show(head('Connect a wallet', 'Apps ask, you sign. Your keys never leave this page.'), sharedWarn(),
         h('div', { class: 'choice' },
-          h('button', { class: 'big', onclick: () => createView() }, h('b', {}, 'Create a new wallet'), h('span', {}, 'A free testnet wallet with a 24-word secret phrase.')),
+          h('button', { class: 'big', onclick: () => createView() }, h('b', {}, 'Create a new wallet', h('span', { class: 'tag' }, 'Recommended')), h('span', {}, 'A free testnet wallet with a 24-word secret phrase.')),
+          h('button', { class: 'big', onclick: () => keyMadeView() }, h('b', {}, 'Create with a private key only'), h('span', {}, 'No words: one 64-character key that you must keep safe yourself.')),
           h('button', { class: 'big', onclick: () => importView('phrase') }, h('b', {}, 'I already have a wallet'), h('span', {}, 'Open it with its 12 or 24 words, or a private key.'))),
         h('p', { class: 'note' }, 'Never use a wallet that holds real KAS. The real wallet always dims the whole page, including the bar at the top.'));
     }
@@ -314,6 +321,67 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
         h('div', { class: 'quiz' }, ...fields.map(f => f.el)),
         h('button', { class: 'main', onclick: next }, 'Next'),
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => createView() }, 'Back to my words')));
+    }
+
+    // creating with a private key only, step 1 of 3: the key, hidden until revealed, shown in this one place (no words to recover it)
+    let madeKey = null;                                               // { privateKeyHex, address, seen }, kept while going back and forth
+    async function keyMadeView() {
+      if (!madeKey) {
+        show(head('Your private key', 'Making it...', 'Step 1 of 3'));
+        madeKey = newKeyWallet(await ready, network);
+      }
+      const msg = h('div', { class: 'msg', 'aria-live': 'polite' });
+      const say = (t, kind) => { msg.textContent = t; msg.className = 'msg' + (kind ? ' ' + kind : ''); };
+      const keyText = document.createTextNode(madeKey.privateKeyHex);
+      const box = h('div', { class: 'wordsbox' + (madeKey.seen ? '' : ' hidden') },
+        h('div', { class: 'mono secret', 'aria-label': 'Your private key, 64 characters' }, keyText),
+        h('button', { class: 'reveal', onclick: () => { madeKey.seen = true; box.classList.remove('hidden'); say(''); } },
+          h('b', {}, 'Click to show your private key'), h('span', {}, 'Make sure nobody is watching your screen.')));
+      const copyBtn = h('button', { class: 'small', onclick: async () => {
+        if (!madeKey.seen) { say('Show the key first.', 'bad'); return; }
+        try { await navigator.clipboard.writeText(madeKey.privateKeyHex); say('Copied. Paste it somewhere safe, then clear your clipboard.', 'good'); }
+        catch { say('This browser did not allow copying. Write the key down, or use Download.', 'bad'); }
+      } }, 'Copy');
+      const dlBtn = h('button', { class: 'small', onclick: () => {
+        if (!madeKey.seen) { say('Show the key first.', 'bad'); return; }
+        const text = 'Kaspa TESTNET wallet (Kaspa Browser)\nAddress: ' + madeKey.address + '\n\nPrivate key (64 characters):\n' + madeKey.privateKeyHex +
+          '\n\nKeep this safe. Whoever has this key controls the wallet. There are no words: this key is the only way into it.\n';
+        const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+        h('a', { href: url, download: 'kaspa-testnet-key.txt' }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        say('Downloaded kaspa-testnet-key.txt. Keep that file safe.', 'good');
+      } }, 'Download');
+      const leave = to => { keyText.data = ''; to(); };              // the key's text leaves the page with this step (it is shown here only)
+      const next = () => {
+        if (!madeKey.seen) { say('Show your private key and save it first.', 'bad'); box.querySelector('.reveal').focus(); return; }
+        leave(keyCheckView);
+      };
+      show(head('Your private key', 'This wallet has no secret phrase: these 64 characters are the whole wallet. Type them only into this panel, never into an app: an app can send what you type into it out in its orders.', 'Step 1 of 3'),
+        h('p', { class: 'warn' }, 'This key is the only way into this wallet. Save it somewhere safe: there are no words to recover it, and nobody, not even this browser, can get it back for you.'),
+        box, h('div', { class: 'row', style: 'margin-top:8px; justify-content:flex-end' }, copyBtn, dlBtn), msg,
+        h('button', { class: 'main', onclick: next }, 'I saved it'),
+        h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => leave(chooseView) }, 'Back')));
+    }
+
+    // creating with a private key only, step 2 of 3: its last 6 characters typed back from what was saved
+    function keyCheckView() {
+      const want = madeKey.privateKeyHex.slice(-6);
+      const f = field('The last 6 characters of your key', h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', maxlength: '12' }));
+      const typed = () => f.input.value.replace(/\s+/g, '').toLowerCase();
+      f.input.addEventListener('input', () => { if (typed() === want) f.say('Correct.', 'good'); else if (f.msg.className !== 'msg') f.say(''); });
+      const next = () => {
+        const t = typed();
+        if (t !== want) {
+          f.say(!t ? 'Type the last 6 characters of the key you saved.' : t.length !== 6 ? 'Type exactly 6 characters: the last 6 of your key.'
+            : /[^0-9a-f]/.test(t) ? 'A key only has 0-9 and a-f.' : 'That is not how your key ends. Go back to look at it again.', 'bad');
+          f.input.focus(); return;
+        }
+        f.input.value = '';
+        passwordView(madeKey.privateKeyHex, madeKey.address, () => keyCheckView(), 'Step 3 of 3');
+      };
+      enter([f.input], next);
+      show(head('Check your key', 'Type the last 6 characters from the copy you saved, to be sure it is there.', 'Step 2 of 3'), f.el,
+        h('button', { class: 'main', onclick: next }, 'Next'),
+        h('div', { class: 'links' }, h('button', { class: 'link', onclick: () => keyMadeView() }, 'Back to my key')));
     }
 
     // bringing a wallet, step 1 of 2: its words (or, on the other tab, a private key)
@@ -397,7 +465,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
         submitted = true; banner.textContent = '';
         if (!check()) { (pw1.input.value.length < PW_MIN ? pw1.input : pw2.input).focus(); return; }
         busy(btn, true, 'Saving...');
-        if (await saveVault(hex, address, pw1.input.value, phrase)) { made = null; finish({ privateKeyHex: hex, address }); return; }
+        if (await saveVault(hex, address, pw1.input.value, phrase)) { made = null; madeKey = null; finish({ privateKeyHex: hex, address }); return; }
         busy(btn, false, 'Save and log in');
         banner.textContent = 'This browser does not allow saving here (private window?). Use "Log in without saving" below.';
       };
@@ -405,7 +473,7 @@ export function showLogin(network = 'testnet-10', { warn = true } = {}) {
       show(head('Remember this wallet', 'Choose a password to unlock it on this device next time. It encrypts the key here; it is not sent anywhere.', step),
         h('div', { class: 'mono addr', title: address }, short(address)), pw1.el, pw2.el, banner, btn,
         h('div', { class: 'links' }, h('button', { class: 'link', onclick: back }, 'Back'),
-          h('button', { class: 'link', onclick: () => { made = null; finish({ privateKeyHex: hex, address }); } }, 'Log in without saving')));
+          h('button', { class: 'link', onclick: () => { made = null; madeKey = null; finish({ privateKeyHex: hex, address }); } }, 'Log in without saving')));
     }
 
     d.showModal();

@@ -1,7 +1,8 @@
 // Secret phrases (BIP39, 12 or 24 words), the way every Kaspa wallet does them (Kaspium, Kasware, Kaspa NG, Kasia): the phrase -> a seed
 // (no extra passphrase) -> the standard Kaspa path m/44'/111111'/0'/0/0 -> the wallet's first receive address. So the same words opened in any
 // of those wallets show the same address and coins. Checked against rusty-kaspa's own test vector in test/seed.test.mjs.
-// The SDK (k) does the cryptography; this file only shapes the words and says, in plain words, what is wrong with them.
+// The SDK (k) does the cryptography; this file only shapes the words and says, in plain words, what is wrong with them. It also makes a wallet
+// that is only a private key (newKeyWallet), for people who ask for no words.
 import { WORDS } from './bip39-english.js';
 
 const KNOWN = new Set(WORDS);
@@ -59,6 +60,22 @@ export function walletFromPhrase(k, text, network, index = 0) {
 
 /** A new random phrase (24 words) and its wallet. */
 export const newWallet = (k, network, words = 24) => walletFromPhrase(k, k.Mnemonic.random(words).phrase, network);
+
+// A WALLET WITH NO WORDS: just a private key. Nothing can recover it but the key itself (the 24 words stay the recommended way).
+const CURVE_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;   // secp256k1's group order: a key is 1 .. N-1
+/** The address of a private key (64 hex): the import path's derivation, used by both the login's key tab and a new key-only wallet. Throws if the SDK refuses it. */
+export const keyAddress = (k, hex, network) => new k.PrivateKey(hex).toKeypair().toAddress(network).toString();
+/** A new random private key (32 bytes from crypto.getRandomValues, drawn again in the ~2^-128 case it is 0 or >= N) and its address. */
+export function newKeyWallet(k, network) {
+  const b = new Uint8Array(32);
+  for (;;) {
+    crypto.getRandomValues(b);
+    const hex = Array.from(b, x => x.toString(16).padStart(2, '0')).join(''), n = BigInt('0x' + hex);
+    b.fill(0);
+    if (n === 0n || n >= CURVE_N) continue;
+    return { privateKeyHex: hex, address: keyAddress(k, hex, network) };
+  }
+}
 
 /** `n` different word positions (1-based, sorted) to ask back, so the person shows the phrase was written down. */
 export function quizPositions(count, n = 3) {

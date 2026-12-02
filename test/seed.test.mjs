@@ -51,5 +51,43 @@ ok(msg('').kind === 'bad' && msg('', true).kind === '', 'empty: a hint while typ
 ok(isSeedWord('disorder') && isSeedWord('Silk') && !isSeedWord('amateurx') && phraseProblem('disorder') !== null, 'one word is checked on its own (the phrase check would also count it as too short)');
 ok(phraseWords(' Hunt,  bitter\n3. praise ').join(' ') === 'hunt bitter praise', 'spaces, commas, numbers and capitals around the words are ignored');
 
+// ---- a new wallet that is only a private key (no words): random, on the curve, saved and opened like a pasted key
+{
+  const { newKeyWallet, keyAddress } = await import('../src/browser/seed.js');
+  const { sealVault, openVaultAll } = await import('../src/browser/login.js');
+  const { secp256k1 } = await import('@noble/curves/secp256k1');
+  const real = globalThis.crypto.getRandomValues.bind(globalThis.crypto), calls = [];
+  const spy = queue => a => { const r = queue.length ? (a.set(queue.shift()), a) : real(a); calls.push({ len: a.length, bytes: Uint8Array.from(a) }); return r; };
+  const swap = f => Object.defineProperty(globalThis.crypto, 'getRandomValues', { value: f, configurable: true, writable: true });
+  let spied, retried;
+  try {
+    swap(spy([])); spied = newKeyWallet(k, 'testnet-10');
+    const n1 = calls.length, first = calls[0];
+    ok(n1 === 1 && first.len === 32 && Array.from(first.bytes, x => x.toString(16).padStart(2, '0')).join('') === spied.privateKeyHex,
+      'a new key is the 32 bytes crypto.getRandomValues gave, one draw');
+    calls.length = 0;
+    swap(spy([new Uint8Array(32), new Uint8Array(32).fill(0xff), new Uint8Array(32).fill(0x07)])); retried = newKeyWallet(k, 'testnet-10');
+    ok(calls.length === 3 && retried.privateKeyHex === '07'.repeat(32), 'a draw of 0 or one past the curve order is drawn again (3 draws: zero, 0xff..., then a good one)');
+  } finally { delete globalThis.crypto.getRandomValues; }           // the own property goes: Crypto's own getRandomValues is back
+  const a = newKeyWallet(k, 'testnet-10'), b = newKeyWallet(k, 'testnet-10');
+  ok(/^[0-9a-f]{64}$/.test(a.privateKeyHex) && a.privateKeyHex !== b.privateKeyHex && secp256k1.utils.isValidPrivateKey(a.privateKeyHex) && secp256k1.utils.isValidPrivateKey(b.privateKeyHex)
+    && Buffer.from(secp256k1.getPublicKey(a.privateKeyHex, true)).toString('hex') === new k.PrivateKey(a.privateKeyHex).toPublicKey().toString(),
+    'a real new key is 64 hex, valid on secp256k1 (noble agrees with the SDK on its public key), and two keys differ');
+  const imported = new k.PrivateKey(a.privateKeyHex).toKeypair().toAddress('testnet-10').toString();
+  ok(a.address === imported && keyAddress(k, a.privateKeyHex, 'testnet-10') === imported && a.address.startsWith('kaspatest:'),
+    'its testnet address is the one the "Private key" import derives from the same key (' + a.address.slice(0, 20) + '...)');
+  const loginSrc = fs.readFileSync(path.join(ROOT, 'src/browser/login.js'), 'utf8');
+  ok(/const addressOf = async hex => keyAddress\(await ready, hex, network\)/.test(loginSrc), '...and the login\'s import path derives through that same keyAddress');
+  const v = await sealVault(a.privateKeyHex, a.address, 'correct horse 8'), stored = JSON.stringify(v);
+  const back = await openVaultAll(v, 'correct horse 8');
+  let wrong = ''; try { await openVaultAll(v, 'correct horse 9'); } catch (e) { wrong = e.message; }
+  ok(v.iter === 600000 && !stored.includes(a.privateKeyHex) && back.k === a.privateKeyHex && back.m === undefined && keyAddress(k, back.k, 'testnet-10') === v.address && wrong === 'Wrong password.',
+    'it round-trips through the vault like a pasted key: PBKDF2 600,000, no phrase, the key not in what is stored, a wrong password refused');
+  const flow = loginSrc.slice(loginSrc.indexOf('async function keyMadeView'), loginSrc.indexOf('// bringing a wallet, step 1 of 2'));
+  ok(flow.length > 1000 && !/console\.|fetch\(|postMessage|localStorage|sendBeacon/.test(flow) && /keyText\.data = ''/.test(flow) && /leave\(keyCheckView\)/.test(flow) && /leave\(chooseView\)/.test(flow)
+    && /passwordView\(madeKey\.privateKeyHex, madeKey\.address, \(\) => keyCheckView\(\), 'Step 3 of 3'\)/.test(flow),
+    'the key-only flow logs and sends nothing, clears the key\'s text from the page when it moves on, and saves through the same password step as a pasted key');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all seed checks passed');
 process.exit(fails ? 1 : 0);
