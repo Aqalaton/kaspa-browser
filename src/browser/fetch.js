@@ -122,9 +122,14 @@ export const FETCH_TIMEOUT_MS = 10000;          // a source that does not answer
  * are aborted); a source that fails or serves other code is passed over as before. Which source wins changes nothing: only matching bytes are used.
  */
 export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = () => {}, base = typeof document !== 'undefined' ? document.baseURI : undefined, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(String(rec.arweave))) throw new Error('the record names no Arweave item');
+  // SHIPPED WITH THE PAGE (2 Dec 2026, the owner's choice while Arweave uploads wait for credits): a record may name no Arweave item when it lists
+  // `mirrors`, copies served with the browser's own page. Its code is then only as trustworthy as the page that serves it (A1), and the status says
+  // so (sourceNote); the SHA-256 check is unchanged. A record with neither is refused.
+  const onArweave = /^[A-Za-z0-9_-]{43}$/.test(String(rec.arweave)), hasMirrors = Array.isArray(rec.mirrors) && rec.mirrors.length > 0;
+  if (!onArweave && !hasMirrors) throw new Error('the record names no Arweave item and no copy');
+  if (rec.arweave !== undefined && rec.arweave !== null && !onArweave) throw new Error('the record names no valid Arweave item');
   if (!/^[0-9a-f]{64}$/.test(String(rec.sha256))) throw new Error('the record has no SHA-256 to check the code against');
-  const gateways = Array.isArray(rec.gateways) && rec.gateways.length ? rec.gateways : DEFAULT_GATEWAYS;
+  const gateways = !onArweave ? [] : Array.isArray(rec.gateways) && rec.gateways.length ? rec.gateways : DEFAULT_GATEWAYS;
   const sources = [...gateways.map(g => ({ url: g + '/raw/' + rec.arweave, label: new URL(g).host })),
     ...(Array.isArray(rec.mirrors) ? rec.mirrors : []).map(m => { const u = new URL(m, base); return { url: u.href, label: u.host + ' (a copy)' }; })];
   const why = new Array(sources.length).fill(null);

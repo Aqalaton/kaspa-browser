@@ -4,14 +4,9 @@
   "canvas": {
    "title": "Kaspa Canvas",
    "about": "a shared pixel canvas: one cell every 6 seconds",
-   "arweave": "QIymMFnjzo-UWbQg9z_pBsaUk6v-FCIoLgw3RsJ7Lec",
-   "sha256": "ebb77b4351a2d1d98c10922f9cda010c933c7860c48a89f4d324535986456121",
-   "gateways": [
-    "https://arweave.net",
-    "https://turbo-gateway.com"
-   ],
+   "sha256": "37561204ba49af948e77163d1d37d3fffac83612114f4f22ea23cb7dcfc81603",
    "mirrors": [
-    "apps/ebb77b4351a2d1d98c10922f9cda010c933c7860c48a89f4d324535986456121.html"
+    "apps/37561204ba49af948e77163d1d37d3fffac83612114f4f22ea23cb7dcfc81603.html"
    ],
    "network": "testnet-10",
    "created": "2026-12-02T17:02:05.132Z",

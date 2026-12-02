@@ -423,7 +423,8 @@ async function open(name) {
   try {
     const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + esc(src) + '...'; bar(); } });
     html = got.text;
-    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source);
+    S.verify = 'name from the built-in list &middot; <span class="ok">code checked (sha256 ' + esc(rec.sha256.slice(0, 10)) + '...)</span> from ' + esc(got.source)
+      + (rec.arweave ? '' : ' <span class="dim">(this app ships with the page, not on Arweave yet: its code is only as trustworthy as this page)</span>');
     if (current === name) P.code = { done: true, source: String(got.source || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '') };
   } catch (e) { if (current === name) P.code = { failed: 'could not get it from Arweave: reload to try again (see Details)' }; S.phase = '<span class="bad">' + esc(e.message || e) + '</span>'; bar(); return; }
   if (current !== name) return;

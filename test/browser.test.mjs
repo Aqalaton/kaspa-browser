@@ -66,6 +66,12 @@ const view = s => JSON.stringify({ tick: s.tick, cells: s.cells, last: s.last })
   ok(viaCopy.text === '<!doctype html><p>app</p>' && viaCopy.source === 'me.example (a copy)', 'a blocked gateway: the copy served with the browser is used, after the same hash check');
   let badCopy = null; try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://blocked.gw'], mirrors: ['apps/bad.html'] }, { fetchFn: net, base: site }); } catch (e) { badCopy = e.message; }
   ok(badCopy && /blocked\.gw: Failed to fetch/.test(badCopy) && /\(a copy\): the code does not match/.test(badCopy), 'and a copy with other code is refused like a lying gateway');
+  // an app that ships with the page (no Arweave item yet): only its copies are asked, with the same hash check; a record with neither is refused
+  const shipped = await fetchApp({ sha256: h, mirrors: ['apps/' + h + '.html'] }, { fetchFn: net, base: site });
+  ok(shipped.text === '<!doctype html><p>app</p>' && shipped.source === 'me.example (a copy)', 'a record with no Arweave item but a copy served with the page is fetched from the copy, hash-checked');
+  let none = null; try { await fetchApp({ sha256: h }, { fetchFn: net, base: site }); } catch (e) { none = e.message; }
+  let badShip = null; try { await fetchApp({ sha256: h, mirrors: ['apps/bad.html'] }, { fetchFn: net, base: site }); } catch (e) { badShip = e.message; }
+  ok(/no Arweave item and no copy/.test(String(none)) && /does not match/.test(String(badShip)), 'a record with neither an Arweave item nor a copy is refused, and a shipped copy with other code too');
   const hang = async (url, o) => new Promise((_, no) => o.signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
   let slow = null; const t0 = Date.now(); try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://slow.gw'] }, { fetchFn: hang, timeoutMs: 200 }); } catch (e) { slow = e.message; }
   ok(slow && /no answer in 0.2 s/.test(slow) && Date.now() - t0 < 2000, 'a source that never answers is passed over after its time limit');
