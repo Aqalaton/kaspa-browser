@@ -585,6 +585,9 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
         if (e && e.raw && e.hash !== latest.hash) list.push({ hash: e.hash, header: e.raw, from: latest.from });
         list.push(latest);
         list = list.map(a => ({ ...a, n: norm(a.header, a.hash) }));
+      // THE NEWER ANCHOR (3 Dec 2026, made explicit and tested): the device's saved anchor and the build's shipped header are trusted alike (one
+      // came with the page, the other was verified here), so the walk starts from the NEWER (a shorter gap: fewer headers to walk), and from the
+      // other only if that one cannot be verified from. `required` (everVerified) does not depend on which.
       } else list = [...anchors].filter(Boolean).map(a => ({ ...a, n: norm(a.header, a.hash) })).sort((a, b) => b.n.ts - a.n.ts);
     } catch (e) { return stopAs('unavailable', 'an anchor could not be read: ' + errText(e)); }
     if (!list.length) return stopAs('unavailable', 'no anchor to start from');

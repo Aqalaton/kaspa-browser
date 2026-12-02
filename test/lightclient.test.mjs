@@ -313,6 +313,36 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
   ok(first === 'no answer' && a1 === a2 && calls === 2, 'memoSource: a failed request is asked again, and two asks at once share one request');
 }
 
+// ---- THE NEWER ANCHOR (3 Dec 2026): the saved anchor and the build's shipped header are both trusted; the walk starts from the newer, whichever
+// it is, and a device that verified before stays `required` either way
+{
+  const base = fixtureSource(d), sink0 = base ? d.blocks.get(d.sinks[0]).header : null;
+  const newer = chain.findLast(c => c.daa <= BigInt(sink0.daaScore) - 400n);
+  const older = { hash: d.reference.hash, header: d.reference.header };
+  const run = async (saved, build) => {
+    const src = fixtureSource(d);
+    const c = LC.createLightClient({ kaspa: k, source: src, everVerified: true, anchors: [{ from: "this page's last visit", ...saved }, { from: "the build's reference header", ...build }], nowFn: () => Math.max(d.startedAt, src.served.maxTs + 1000) });
+    await c.start(); return c;
+  };
+  const a = await run(older, { hash: newer.hash, header: newer.raw });
+  ok(a.ready && a.status().anchorFrom === "the build's reference header" && a.required, 'THE NEWER ANCHOR: a build header newer than the saved anchor is where the work check starts (' + (a.status().why || a.status().anchorFrom) + '), and it stays required');
+  const b = await run({ hash: newer.hash, header: newer.raw }, older);
+  ok(b.ready && b.status().anchorFrom === "this page's last visit" && b.required, '...and a saved anchor newer than the build header is (' + (b.status().why || b.status().anchorFrom) + ')');
+}
+
+// ---- QUICK FIRST ROUNDS (3 Dec 2026): the lane check's rounds after start() come 3 s apart twice, then every 10 s
+{
+  const delays = []; let fire = null;
+  const timers = { set: (f, ms) => { delays.push(ms); fire = f; return delays.length; }, clear: () => { fire = null; } };
+  const node = { getSink: async () => { throw new Error('no answer'); }, getBlockDagInfo: async () => { throw new Error('no answer'); } };
+  const c = createLaneCheck({ kaspa: k, rpc: node, laneKey: '00'.repeat(32), current: () => null, onLie: () => {}, timers });
+  c.start();
+  for (let i = 0; i < 4; i++) { const f = fire; if (f) f(); await new Promise(r => setTimeout(r, 20)); }
+  ok(delays.slice(0, 5).join() === '3000,3000,10000,10000,10000', 'QUICK FIRST ROUNDS: the lane check runs its next two rounds 3 s apart, then every 10 s (' + delays.slice(0, 5).join(', ') + ')');
+  c.stop(); const n = delays.length; if (fire) fire();
+  ok(delays.length === n, '...and stop() stops them');
+}
+
 client.stop();
 console.log(fails ? '\n' + fails + ' FAILED' : '\nall light client tests passed');
 process.exit(fails ? 1 : 0);

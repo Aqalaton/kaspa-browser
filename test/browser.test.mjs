@@ -853,7 +853,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   // THE VIEW HOLD reaches the page: the loader dims the app and the page has the banner
   const fs = await import('node:fs');
   const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8'), page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  ok(/showViewHold\(f, !s\.lie && s\.viewHold \? s\.viewHold : null\)/.test(loaderSrc) && /frame\.setAttribute\('inert', ''\)/.test(loaderSrc) && /id="viewheld"/.test(page) && /#view\.viewheld iframe \{ opacity: \.06/.test(page)
+  ok(/showViewHold\(f, haltHold\(s\) \|\| \(!s\.lie && s\.viewHold \? s\.viewHold : null\)\)/.test(loaderSrc) && /frame\.setAttribute\('inert', ''\)/.test(loaderSrc) && /id="viewheld"/.test(page) && /#view\.viewheld iframe \{ opacity: \.06/.test(page)
     && /dimmed and nothing is signed/.test(H.viewHoldText ? H.viewHoldText({ why: 'the chain has not moved for 90 s' }) : ''),
     'THE FIX (view hold, page): a held view dims the app frame (inert, behind a banner saying what it shows may be false); the bar says NOT CURRENT');
 }

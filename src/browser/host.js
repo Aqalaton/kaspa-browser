@@ -740,7 +740,7 @@ export const onThrowOf = rec => (rec && rec.onThrow === 'skip' ? 'skip' : 'halt'
  * Run an app's lane for its sandbox. `rec`: the app's record from the name registry ({ network, created, startHash, startDaa, lane: { subnetworkId,
  * start, feeds } }); `post(message)`: to the app's frame; `onStatus(s)`: for the browser's bar. Resolves to { stop, stats }.
  */
-export const LIGHT_WAIT_MS = 45000;      // how long a lane waits for the light client (src/chain/lightclient.js) to finish verifying before going on without it
+export const LIGHT_WAIT_MS = 45000;      // how long signing waits for the light client (src/chain/lightclient.js) to finish before going on without it (SHOWN FIRST)
 export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log = () => {}, show = ev => ev, witness = null, reference = null, onTips = () => {}, lightClient = null, onLockout = () => {}, appAcks = false, timers = undefined, onBind = () => {} }) {   // onBind({ applied, skipped }): where the box's answers go, from before the first reset   // appAcks: the app's library reports 'applied' (THE WATCHDOG)   // onLockout({ tip, floor }): tips both nodes know are more than EASY_FACTOR easier than the floor (reference.js lockoutEvidence 'basis')   // lightClient: src/chain/lightclient.js, started by the loader (null: review7's two-node reference alone)   // onTips(target): a tip both nodes know verified, giving this reference (the loader keeps it as the page's basis: reference.js nextBasis); show: what the app is shown (the blocklist's view); witness: a second node, or a function giving it once found; reference: the build's checked reference header (src/chain/reference.js)
   const sub = rec.lane.subnetworkId;
   // the reader rules the record pins (src/lane/readerrules.js): applied as that version has them, or the lane is not read at all
@@ -774,18 +774,27 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   onStatus({ phase: 'finding a second node' });
   for (let t = 0; t < WITNESS_WAIT_MS && (wit() === null || wit() === undefined); t += 500) await sleep(500);   // false: none was found
-  if (lightClient) {
-    onStatus({ phase: 'verifying the chain (light client)' });
-    for (let t = 0; t < LIGHT_WAIT_MS && lightClient.state === 'starting'; t += 500) await sleep(500);
-    // a chain that BROKE Kaspa\'s rules is a lying node: no lane from it. One that could not be checked leaves the two-node reference
-    // (bounded by the floor) to judge, and is tried again with back-off (lightclient.js); stats.chain and stats.laneCheck.difficulty say which judges.
-    if (lightClient.state === 'refused') throw new Error('the node\'s chain failed the light client: ' + lightClient.status().why + '. Reload to try other nodes');
-  }
+  // SHOWN FIRST, CHECKED ALONGSIDE (3 Dec 2026). The lane waited up to LIGHT_WAIT_MS for the light client before it was read, and the app saw
+  // nothing until the first lane check had passed too (10 to 25 s on a returning device). Now the lane is read and the app shown while both run;
+  // what they decide is unchanged, and still decides it:
+  //   - a chain the light client REFUSES is a lying node: before the app is shown, no lane (thrown, as before); after, the app is halted;
+  //   - SIGNING waits for the light client as the wait made it: while it is still starting, within LIGHT_WAIT_MS of the lane's start, signState's
+  //     chainHold says so whether or not it is `required` (after that, chainHoldsSigning alone, as after the old wait). signingHold is unchanged;
+  //   - what was read under the two-node reference before the light client verified is judged again once it has (reJudge, below): the easiest
+  //     target any mined order's header was taken at must pass the verified difficulty too (else the app halts), the history is proven again
+  //     against the verified chain, and a lane check runs at once;
+  //   - THE VIEW HOLD runs from the moment the app is shown (a work check required here and not verified for VIEW_GRACE_MS dims it), and a check
+  //     that fails halts it, as before.
+  // The steps panel says the app is shown while the checks run (stats.shown; ux.js loadSteps).
+  const laneT0 = Date.now();
+  if (lightClient && lightClient.state === 'refused') throw new Error('the node\'s chain failed the light client: ' + lightClient.status().why + '. Reload to try other nodes');
   await refreshTarget();
+  let judgedVerified = !!(lightClient && lightClient.ready && lightClient.target !== null);   // the lane is read under the light client's difficulty
   for (let i = 0; i < 20 && refTarget === null; i++) { await sleep(3000); await refreshTarget(); }
   if (refTarget === null) throw new Error("no node gave a tip that checks out, so the chain's difficulty is unknown: reload to try other nodes");
   const targetTimer = setInterval(refreshTarget, 60000);
-  const targetOk = t => (refTarget === null ? null : t <= refTarget * EASY_FACTOR);
+  let easiestTaken = null;                                             // the easiest target a mined order's header was taken at (reJudge)
+  const targetOk = t => { if (refTarget === null) return null; const ok = t <= refTarget * EASY_FACTOR; if (ok && t > 0n && (easiestTaken === null || t > easiestTaken)) easiestTaken = t; return ok; };
   // after the feeds, the lane archives the record lists, on Arweave or GitHub (src/chain/lanearchive.js): read as feeds, checked as feeds, for a history
   // older than the feeds and the nodes remember. Then the node.
   const archives = archivesOf(rec).map(a => (a.index
@@ -833,7 +842,8 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // checkStretches 'gone') rest on their source alone, whatever their sender's proof: such a stretch could have been made up whole. They are still
   // replayed and shown, marked p: 'unproven' (for showing people: an app's state rules never read p, only the lane-intrinsic c, which this keeps:
   // protocol.js ruleSender).
-  const marked = ev => markUnproven(ev, idx.stretches, stats.history && stats.history.states);
+  // (SHOWN FIRST: before the history has been checked at all, every order is shown marked unproven, which it is; the marks follow the check)
+  const marked = ev => (stats.history ? markUnproven(ev, idx.stretches, stats.history.states) : ev.map(e => ({ ...e, p: 'unproven' })));
   const halt = (why, who = 'feed') => {
     if (stats.lie) return;
     stats.lie = why; stats.lieBy = blame(who); stopped = true; lc.stop(); clearInterval(minedTimer); clearInterval(viewTimer); stats.viewHold = null; wd.stop();
@@ -869,25 +879,19 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   // THE WALL CLOCK (lanefeed.js tipClockProblem): every verified tip near this device's clock, at a DAA score that fits the time since the shipped header
   const clock = { now: () => Date.now(), ref: reference && reference.header ? { ts: Number(reference.header.timestamp), daa: String(reference.header.daaScore) } : null };
   const lc = createLaneCheck({ kaspa, rpc, laneKey: laneKeyOf(kaspa, sub), current: () => idx.laneAt(3), latest: () => idx.world.lane, tickOf: () => idx.world.tick, witness, floor, lightClient, clock,
-    onLie: halt, onHistory: h => { stats.history = h; onStatus({ ...stats }); } });
+    onLie: halt, onHistory: h => { const was = stats.history ? String(stats.history.states) : null; stats.history = h; if (stats.shown && was !== String(h.states)) sendAll(); onStatus({ ...stats }); } });   // (SHOWN FIRST: the marks follow the check)
   // the history is proven again whenever any stretch's last block changes (a new stretch, or a block added to the newest one), not only when their
   // number does: a feed adding orders to a quiet lane's last stretch must meet a proof at its own new block
   let provedKey = null;
   const proveHistory = () => { const key = idx.stretches.map(s => s.last.hash).join(','); if (key === provedKey) return null; provedKey = key; return lc.checkStretches(idx.stretches.slice()).catch(e => log('history check failed: ' + (e.message || e))); };
-  // the first checks run before the app sees anything: the lane's history, stretch by stretch, and the chain's tip
-  onStatus({ ...stats, phase: 'checking the lane against the chain' });
-  await lc.check();                                                  // the tip first: the history check judges blocks against the verified tip
-  await proveHistory();
-  await mc.check();
-  lieSink = halt;
-  if (stats.lie) { if (stats.lieBy === 'feed') await judgeFeed(); post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
-  lc.start();
-  minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
   const view = ev => stateView(show(marked(ev)), rr.rules);          // what the app is handed (reader rules 4: protocol.js stateView)
   const toApp = m => { if (stats.lie) return; post(m); wd.sent(m.events ? m.events.length : 0, m.type === 'tick' ? 'tick ' + m.tick : m.type === 'reset' ? 'a full list of ' + m.events.length + ' orders' : m.events.length + ' orders from number ' + m.from); };
   const sendAll = () => { if (stats.lie) return; const ev = view(idx.world.ev); sent = ev.slice(); shown = idx.world.lane; toApp({ kb: KB, type: 'reset', events: sent, startTick, tick: idx.world.tick, onThrow: stats.onThrow }); };
-  sendAll();
-  // THE VIEW HOLD (above): judged every second on its own timer, so a feed or a node that never answers (a poll or a check that hangs) cannot stop it
+  // SHOWN FIRST (above): a chain refused while the lane was read is not shown at all, as before; a lie found while reading halts below, as before
+  if (lightClient && lightClient.state === 'refused') throw new Error('the node\'s chain failed the light client: ' + lightClient.status().why + '. Reload to try other nodes');
+  if (!stats.lie) { stats.shown = true; sendAll(); }
+  // THE VIEW HOLD (above): judged every second on its own timer, so a feed or a node that never answers (a poll or a check that hangs) cannot stop
+  // it. It runs from the moment the app is shown.
   const guard = createViewGuard();
   const judgeView = () => {
     if (stopped || stats.lie) return;
@@ -896,6 +900,29 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     if (v || was) { stats.laneCheck = lc.stats; onStatus({ ...stats, phase: 'live' }); }   // every second while held (the banner counts), and once when it lifts
   };
   viewTimer = setInterval(judgeView, 1000);
+  // THE LIGHT CLIENT WHILE THE APP IS SHOWN (SHOWN FIRST, above): a refusal halts the app; once it verifies, what was read before is judged again
+  const chainRefused = () => { if (!stats.lie && lightClient && lightClient.state === 'refused') { stats.chainRefused = true; halt('the light client refused the node\'s chain: ' + lightClient.status().why, 'node'); } };
+  const reJudge = () => {
+    if (judgedVerified || stats.lie || !lightClient || !lightClient.ready || lightClient.target === null) return;
+    judgedVerified = true;
+    const t = lightClient.target;
+    if (easiestTaken !== null && easiestTaken > t * EASY_FACTOR) { halt('this app\'s lane was read before the chain\'s proof of work was checked, and took an order mined at a target more than ' + EASY_FACTOR + ' times easier than the verified chain\'s. Reload to read it again', 'node'); return; }
+    refreshTarget().catch(() => {});                                   // the verified difficulty judges from now on
+    provedKey = null;                                                  // the history, proven again against the verified chain
+    lc.check().catch(() => {}).then(() => { if (!stats.lie) proveHistory(); });
+  };
+  const watchChain = () => { chainRefused(); reJudge(); };
+  // the first checks: the lane's history, stretch by stretch, and the chain's tip (the app is shown meanwhile, and the steps say it is being checked)
+  onStatus({ ...stats, phase: 'checking the lane against the chain' });
+  await lc.check();                                                  // the tip first: the history check judges blocks against the verified tip
+  await proveHistory();
+  await mc.check();
+  lieSink = halt;
+  if (stats.lie) { if (stats.lieBy === 'feed') await judgeFeed(); stopped = true; clearInterval(viewTimer); clearInterval(targetTimer); stats.viewHold = null; wd.stop(); post({ kb: KB, type: 'halt', why: stats.lie }); onStatus({ ...stats }); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
+  watchChain();
+  if (stats.lie) { clearInterval(targetTimer); return { stats, resend() {}, stop() {}, get halted() { return true; } }; }
+  lc.start();
+  minedTimer = setInterval(() => { mc.check().catch(e => log('mined-block check failed: ' + (e.message || e))); }, 10000);
   (async () => {
     while (!stopped) {
       try { await idx.poll(); } catch (e) { log('poll failed: ' + (e.message || e)); }
@@ -911,7 +938,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
       if (lightClient) {                                               // the light client follows the chain; a rule broken later halts the app too
         const ls = lightClient.status();
         stats.chain = { state: ls.state, why: ls.why, anchorFrom: ls.anchorFrom, followed: ls.followed, retryInS: ls.nextCheckMs && ls.state !== 'verified' ? Math.round(ls.nextCheckMs / 1000) : null };
-        if (ls.state === 'refused') halt('the light client refused the node\'s chain: ' + ls.why, 'node');
+        watchChain();                                                  // a refusal halts the app; a verification judges again what was read before
       }
       onStatus({ ...stats, phase: 'live' });
       await new Promise(r => setTimeout(r, 400));
@@ -927,8 +954,10 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const histHold = () => { const u = unlinkedNow(); return historyHold(rec, u ? { ...(stats.history || { stretches: 0, gone: 0, gapsUnproven: 0 }), unlinked: u } : stats.history, historyConfirmed); };
   // ... and while the second node has not confirmed, in the latest check, the block whose proof shows the state shown (THE SIGNING PREDICATE, above)
   // FRESHNESS (lanefeed.js): for an order that asks for it, also a check within FRESH_MS with both nodes' tips close and nothing newer in the lane
+  // (SHOWN FIRST: while the light client is still starting, within LIGHT_WAIT_MS of the lane's start, signing waits for it, as the lane did)
+  const chainHoldNow = () => chainHoldsSigning(lightClient) || (lightClient && lightClient.state === 'starting' && Date.now() - laneT0 < LIGHT_WAIT_MS ? 'the light client is still verifying the chain' : null);
   const signState = (fresh = false) => ({ halted: !!stats.lie, checked: lc.stats.proofs > 0, crossChecked: !!wit() && lc.stats.witness.checked > 0,
-    chainHold: chainHoldsSigning(lightClient), historyHold: histHold(), laneCheck: lc.stats, viewHold: stats.viewHold || null, shownTip: shown ? shown.tip : null, fresh, now: Date.now() });
+    chainHold: chainHoldNow(), historyHold: histHold(), laneCheck: lc.stats, viewHold: stats.viewHold || null, shownTip: shown ? shown.tip : null, fresh, now: Date.now() });
   const signable = () => maySign(signState(false));
   const freshHold = () => freshProblem(lc.stats.fresh);
   const ready = fresh => maySign(signState(fresh));
@@ -950,7 +979,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
     /** RE-ENTRY: is the coin 'txid:index' in this reader's set of lane coins now? and the reader rules this lane is read under */
     coinIn: key => idx.hasCoin(key, lc.stats.tip && lc.stats.tip.atBlue ? lc.stats.tip.atBlue : null), readerRules: rr.rules,
     /** the box's 'applied' (client.js): for the watchdog */ applied: ms => wd.applied(ms),
-    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), /** the same, as { code, text } (ux.js signGate) */ signHoldWhy: (fresh = false) => signingHoldWhy(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldsSigning(lightClient); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); clearInterval(viewTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
+    /** the box's 'skipped' (onThrow 'skip'): how many orders its rules threw on and skipped */ skipped: skippedBy, get freshHold() { return freshHold(); }, /** why nothing may be signed now (THE SIGNING PREDICATE), or null */ signHold: (fresh = false) => signingHold(signState(fresh)), /** the same, as { code, text } (ux.js signGate) */ signHoldWhy: (fresh = false) => signingHoldWhy(signState(fresh)), get historyHold() { return histHold(); }, confirmHistory() { historyConfirmed = true; }, get signable() { return signable(); }, get chainHold() { return chainHoldNow(); }, stop() { stopped = true; lc.stop(); wd.stop(); clearInterval(targetTimer); clearInterval(minedTimer); clearInterval(viewTimer); }, get halted() { return !!stats.lie; }, get checked() { return lc.stats.proofs > 0; },
     // cross-checked: a second node is there and has confirmed the first node's chain at least once (createLaneCheck step 3; three misses in a row halt)
     get crossChecked() { return !!wit() && lc.stats.witness.checked > 0 && !stats.lie; } };
 }

@@ -114,18 +114,18 @@ function bar() {
   renderProgress();
 }
 // ---- THE STEPS PANEL (ux.js, 2 Dec 2026): where loading stands, in plain words, read from the state above; nothing here is checked or decided
-const P = { app: null, since: 0, code: {}, phase: null, events: null, checked: false, stopped: null, appReady: false, status: null, clock: null };
+const P = { app: null, since: 0, code: {}, phase: null, events: null, checked: false, shown: false, stopped: null, appReady: false, status: null, clock: null };
 let hostFailed = null;                 // { frame, why }: the lane host of that frame could not start (ux.js signGate 'hostfail')
 let stepsOpen = null, detailsOpen = false, autoFold = null, notesKey = '';   // stepsOpen null: open while loading, folded once ready
 function resetProgress(name) {
-  Object.assign(P, { app: name, since: Date.now(), readyAt: 0, code: {}, phase: null, events: null, checked: false, stopped: null, appReady: false, status: null, clock: name ? createStepClock(Date.now()) : null });
+  Object.assign(P, { app: name, since: Date.now(), readyAt: 0, code: {}, phase: null, events: null, checked: false, shown: false, stopped: null, appReady: false, status: null, clock: name ? createStepClock(Date.now()) : null });
   hostFailed = null; stepsOpen = null; notesKey = ''; clearTimeout(autoFold); autoFold = null;
 }
 function progress() {
   const rec = current && names[current], lane = !!(rec && rec.lane);
   let chain = null; try { if (lane && lightClient) { const st = lightClient.status(); chain = { state: st.state, why: st.why }; } } catch { /* none yet */ }
   let hold = null; try { if (P.phase === 'live') { const w = host ? host.signHoldWhy(false) : { code: 'unchecked' }; hold = w ? w.code : null; } } catch { /* none */ }
-  return { lane, code: P.code, first: S.node, witness: S.witness, chain, away: lane ? awayNote(lightClient) : null, phase: P.phase, events: P.events, checked: P.checked,
+  return { lane, code: P.code, first: S.node, witness: S.witness, chain, away: lane ? awayNote(lightClient) : null, phase: P.phase, events: P.events, checked: P.checked, shown: P.shown,
     crossChecked: !!(host && host.crossChecked), hold, stopped: P.stopped, appReady: P.appReady };
 }
 const ICON = { done: '\u2713', failed: '\u2715', warn: '!', view: '\u25D0', pending: '\u00B7' };
@@ -149,7 +149,8 @@ function renderProgress() {
   const last = steps[steps.length - 1], failed = steps.find(s => s.state === 'failed');
   // settled: ready, stopped, or viewable with nothing still under way (a second node about to confirm is still loading)
   const settled = !!failed || last.state === 'done' || (last.state === 'view' && !steps.some(s => s.state === 'active'));
-  const active = steps.filter(s => s.state === 'active'), lead = failed ? (steps.find(s => s.state === 'failed' && s.id !== 'ready') || failed) : settled ? last : active[active.length - 1] || last;
+  // (SHOWN FIRST, host.js: while the app is shown and still checked, the last row, "Showing, still checking", leads)
+  const active = steps.filter(s => s.state === 'active'), lead = failed ? (steps.find(s => s.state === 'failed' && s.id !== 'ready') || failed) : settled || (last.state === 'view' && P.shown) ? last : active[active.length - 1] || last;
   // fold the steps a moment after the app is ready (the person can open them again); keep them open on a failure
   if (settled && !failed && stepsOpen === null && !autoFold) autoFold = setTimeout(() => { if (stepsOpen === null) { stepsOpen = false; renderProgress(); } }, 2500);
   const open = stepsOpen === null ? true : stepsOpen;
@@ -233,7 +234,8 @@ function prepChain(rec) {
     // than the shipped header, so the 60-day limit runs from the person's last visit, not from the build.
     if (!reference) reference = await loadReference(kaspa, rec.network, { storage: store });
     // the light client: from the chain block this page verified on its last visit, or the build\'s reference header, to the node\'s tip, under Kaspa\'s
-    // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background; the lane waits for it (host.js LIGHT_WAIT_MS).
+    // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background, beside the lane's reading and display; signing
+    // waits for it (host.js SHOWN FIRST, LIGHT_WAIT_MS). Its starting point is the NEWER of the two anchors below (lightclient.js THE NEWER ANCHOR).
     if (!lightClient) {
       const saved = store ? loadAnchor(store, rec.network) : null;
       // live following of every chain block costs about 60-110 MB an hour: only when the person turned it on (browser storage kb.lc.follow = 1);
@@ -376,13 +378,16 @@ let boxSink = null;                    // where the open app's 'applied' and 'sk
 let hosting = null, kasiaStarting = null;   // the frame a lane host / a Kasia host is being started for (one at a time, per app)
 // THE VIEW HOLD (host.js): past its grace the app's frame is dimmed and inert behind a banner saying what is shown may be false; the last state can
 // be looked at, still dimmed, only behind that banner. It lifts when the lane check says the chain is current again (or the app is left).
+// A LANE THAT STOPPED ON A FAILED CHECK IS DIMMED TOO (3 Dec 2026, SHOWN FIRST): the app is shown before its checks finish, so one that fails later
+// leaves a state on show that may be false; it is dimmed behind the same banner, saying the check failed (not for the app's own rules: 'app').
+const haltHold = s => (s && s.lie && s.lieBy !== 'app' ? { halted: true, why: s.chainRefused ? 'the nodes\' chain failed the proof-of-work check' : 'this app\'s data failed a check' } : null);
 function showViewHold(f, v) {
   const on = !!v && !!frame && frame === f, view = $('view');
   view.classList.toggle('viewheld', on);
   if (!on) view.classList.remove('peek');
   if (frame) { if (on) frame.setAttribute('inert', ''); else frame.removeAttribute('inert'); }
   $('viewheld').hidden = !on;
-  $('vh-text').textContent = on ? viewHoldText(v) : '';
+  $('vh-text').textContent = on ? (v.halted ? v.why.charAt(0).toUpperCase() + v.why.slice(1) + ', so what this app shows may be false: it is dimmed and nothing is signed for it. Reloading reads it through other nodes.' : viewHoldText(v)) : '';
 }
 document.addEventListener('click', e => {
   const b = e.target && e.target.closest ? e.target.closest('[data-act="vh-peek"], [data-act="vh-reload"]') : null;
@@ -477,6 +482,7 @@ window.addEventListener('message', async e => {
         if (s.phase) P.phase = s.phase;
         if (Number.isFinite(s.events)) P.events = s.events;
         if (s.laneCheck && s.laneCheck.proofs > 0) P.checked = true;
+        if (s.shown) P.shown = true;                                   // (host.js SHOWN FIRST)
         P.status = s; if (s.lie) P.stopped = stopText(s);
         // THE WATCHDOG (host.js): an app whose rules did not finish in time is stopped, and its frame removed (a loop in a frame of its own process ends there)
         if (s.stuck && frame === f) { frame.remove(); frame = null; }
@@ -491,7 +497,7 @@ window.addEventListener('message', async e => {
         else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : s.phase ? esc(s.phase) : S.phase;   // (a status without a phase: the history's)
         // THE VIEW HOLD (host.js): past its grace the app is dimmed behind a banner, and the bar says it is not current
         if (!s.lie && s.viewHold) S.phase = '<span class="bad">NOT CURRENT</span>: ' + esc(s.viewHold.why) + ', so what this app shows may be false (dimmed; nothing is signed)';
-        showViewHold(f, !s.lie && s.viewHold ? s.viewHold : null);
+        showViewHold(f, haltHold(s) || (!s.lie && s.viewHold ? s.viewHold : null));
         const h = s.history;                                           // the lane's history, proven stretch by stretch (src/chain/lanefeed.js)
         const gapNote = h && h.gapsUnproven ? ', <span class="dim">' + h.gapsUnproven + ' quiet spell' + (h.gapsUnproven > 1 ? 's' : '') + ' between stretches not read from a node (a stretch could be missing there)</span>' : '';
         const hist = !h ? '' : h.proven === h.stretches && !h.gapsUnproven ? ', <span class="ok">history proven</span> (every stretch, and every quiet spell between them)'

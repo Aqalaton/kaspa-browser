@@ -246,6 +246,14 @@ export function tipClockProblem({ ts, daa }, nowMs, ref = null) {
  * a branch of its own (mined with real proof of work, which the header check cannot tell apart) is caught, and (b) not be far ahead of the node, so a
  * node that stalls or holds back new blocks is caught. Both are said only after HIDE_CHECKS checks in a row (a block can be seconds from settling).
  */
+/**
+ * QUICK FIRST ROUNDS (3 Dec 2026). The second node confirms the first node's chain by knowing, at a round, the tip the first node showed at the round
+ * before (step 3), and the block behind the state shown as a chain block (step 7b): so the first confirmation came a whole round (10 s) after the
+ * first check, and the app waited that long to be signable. The rounds after start() now come QUICK_ROUNDS_MS apart (3 s: some thirty blocks,
+ * time enough to reach every node, as the ten seconds were), then every `every` ms as before. Every check in a round is the same; only when the
+ * first ones run changes.
+ */
+export const QUICK_ROUNDS_MS = [3000, 3000];
 /** Signing waits while the newest verified chain tip has not moved (its DAA score) for this long: a chain that stands still is not the live one. */
 export const STALL_MS = 60000;
 /**
@@ -294,7 +302,7 @@ export function tipStepProblem(prev, cur, easiest = null) {
 // stats.difficulty says which: 'light client', 'two-node reference', 'one-node reference' (no second node), 'floor' or 'none'.
 // `clock` (optional): { ref: { ts, daa } of the build's shipped header, or null; now: () => ms }: every verified chain tip is judged by tipClockProblem
 // (THE WALL CLOCK, above); stats.clockHold says why signing waits, if it does.
-export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, verifyProof = checkProof, clock = null }) {   // verifyProof: tests only
+export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => null, tickOf = () => null, witness = null, floor = null, lightClient = null, onLie = () => {}, onHistory = () => {}, every = 10000, quick = QUICK_ROUNDS_MS, verifyProof = checkProof, clock = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: t => clearTimeout(t) } }) {   // verifyProof: tests only
   // stats.proofs: verified proofs that agreed with the page (at a played block, or at a chain tip). Until one has, the lane is NOT checked: the loader
   // signs nothing, and a minute of checks with none (UNCHECKED_MAX) halts the app (a node that only stalls must not pass for a check).
   // stats.covered: what the LATEST check vouched for, for signing (src/browser/host.js signable): { tip } of the page's newest lane entry that
@@ -686,7 +694,16 @@ export function createLaneCheck({ kaspa, rpc, laneKey, current, latest = () => n
     stats.history = h; onHistory(h);
     return h;
   }
-  return { stats, check, checkStretches, start() { if (!timer) timer = setInterval(check, every); }, stop() { clearInterval(timer); timer = null; } };
+  // QUICK FIRST ROUNDS (above): after start(), the rounds come `quick` ms apart, then every `every` ms
+  let stopped = false;
+  function start() {
+    if (timer) return;
+    stopped = false;
+    let i = 0;
+    const next = () => { timer = timers.set(() => { if (stopped) return; check(); next(); }, i < quick.length ? quick[i++] : every); };
+    next();
+  }
+  return { stats, check, checkStretches, start, stop() { stopped = true; timers.clear(timer); timer = null; } };
 }
 
 /**

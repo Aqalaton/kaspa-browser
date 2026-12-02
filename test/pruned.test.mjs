@@ -186,5 +186,91 @@ async function open(rec, lightClient = null) {
   } finally { Date.now = realNow; }
 }
 
+// ---- SHOWN FIRST, CHECKED ALONGSIDE (3 Dec 2026). The app is shown once its history is read, while the light client and the first lane check
+// run; signing waits as before; a check that fails after the app is shown halts it (and the page dims it); what was read before the light client
+// verified is judged again once it has. Old code: the lane waited for the light client (LIGHT_WAIT_MS) and for the first lane check before the app
+// saw anything, so "the app is shown while the light client is still starting" fails there.
+{
+  const { LIGHT_WAIT_MS } = await import('../src/browser/host.js');
+  const { signGate, loadSteps, stopText } = await import('../src/browser/ux.js');
+  const wait = ms => new Promise(z => setTimeout(z, ms));
+  // a light client the test moves by hand: starting, then verified or refused
+  const fakeLC = ({ required = true } = {}) => {
+    const st = { state: 'starting', why: null, tip: null };
+    let target = null;
+    return { st, get state() { return st.state; }, get ready() { return st.state === 'verified'; }, required, outOfReach: false, get target() { return st.state === 'verified' ? target : null; },
+      status: () => ({ ...st }), retry() {}, onChain: () => 'unknown', following: false,
+      verify(t) { target = t; st.state = 'verified'; }, refuse(why) { st.state = 'refused'; st.why = why; } };
+  };
+  // the node answers its tip slowly, so the first lane check takes a while: the app must be shown before it ends
+  const slowNode = () => { const n = mockNode(), sink0 = n.getSink; n.getSink = async () => { await wait(700); return sink0(); }; return n; };
+  const openWith = async (lightClient, node = slowNode()) => {
+    const posts = [], statuses = [], t0 = Date.now();
+    let h = null, err = null;
+    const p = hostLane({ kaspa: k, rpc: node, rec: canvasRec, post: m => posts.push({ ...m, at: Date.now() - t0 }), onStatus: s => statuses.push(s), witness: false, reference: null, lightClient })
+      .then(x => { h = x; }, e => { err = e; });
+    return { posts, statuses, t0, done: p, get h() { return h; }, get err() { return err; } };
+  };
+
+  // (1) shown while the light client is still starting, and before the first lane check ended; signing held for the light client
+  const lc1 = fakeLC();
+  const r1 = await openWith(lc1);
+  for (let i = 0; i < 100 && !r1.posts.some(m => m.type === 'reset'); i++) await wait(50);
+  const reset1 = r1.posts.find(m => m.type === 'reset');
+  ok(!!reset1 && lc1.state === 'starting' && !r1.h, 'THE FIX (shown first): the app is sent its state while the light client is still starting and before the first lane check has ended');
+  ok(!!reset1 && reset1.events.length === 2 && reset1.events.every(e => e.p === 'unproven'), '...every order marked unproven until the history has been checked');
+  ok(r1.statuses.some(s => s.shown && s.phase === 'checking the lane against the chain'), '...and the host says it is shown while checking (stats.shown)');
+  await r1.done;
+  ok(r1.h && !r1.h.halted && /still verifying/.test(r1.h.chainHold || '') && r1.h.signHold() !== null, '...signing is held while the light client is starting: "' + (r1.h && r1.h.chainHold) + '"');
+  const steps = loadSteps({ lane: true, code: { done: true }, first: 'a', witness: 'b', chain: { state: 'starting' }, phase: 'live', shown: true, checked: true, crossChecked: true, hold: 'chain' });
+  const last = steps[steps.length - 1];
+  ok(last.label === 'Showing — still checking' && last.state === 'view' && steps.find(s => s.id === 'chain').note === 'the app is shown meanwhile', 'the steps panel says "Showing — still checking" while the work check runs');
+  ok(signGate({ lane: true, host: true, checked: true, witness: true, crossChecked: true, hold: r1.h.signHoldWhy() }).kind !== 'ok', '...and a request to sign waits (signGate)');
+  // a light client that is NOT required (a first visit with an old build) still holds signing while it starts, within LIGHT_WAIT_MS, as the old wait did
+  const lc2 = fakeLC({ required: false });
+  const r2 = await openWith(lc2, mockNode()); await r2.done;
+  ok(r2.h && /still verifying/.test(r2.h.chainHold || '') && LIGHT_WAIT_MS === 45000, '...even when it is not required: signing waits for it as the lane used to (LIGHT_WAIT_MS)');
+  // it verifies: the hold lifts, the history is checked again against the verified chain
+  lc1.verify(r1.h ? (1n << 255n) : 1n);
+  for (let i = 0; i < 40 && r1.h.chainHold; i++) await wait(100);
+  ok(r1.h.chainHold === null && !r1.h.halted, '...and lifts once it verifies (at a difficulty the orders already read pass)');
+  r1.h.stop(); r2.h.stop();
+
+  // (2) a check that fails after the app was shown: the light client refuses the chain. The app is halted, told why, and the bar says the chain failed
+  const lc3 = fakeLC();
+  const r3 = await openWith(lc3);
+  for (let i = 0; i < 100 && !r3.posts.some(m => m.type === 'reset'); i++) await wait(50);
+  lc3.refuse('header abc: its proof of work does not meet its own target');
+  await r3.done;
+  for (let i = 0; i < 40 && !(r3.h && r3.h.halted); i++) await wait(100);
+  const halt3 = r3.posts.find(m => m.type === 'halt'), s3 = r3.statuses[r3.statuses.length - 1];
+  ok(!!r3.posts.find(m => m.type === 'reset') && r3.h && r3.h.halted && !!halt3 && /light client refused/.test(halt3.why) && s3.chainRefused && s3.lieBy === 'node',
+    'THE FIX: a light client that refuses the chain AFTER the app was shown halts it (told why, the nodes blamed): ' + (halt3 ? halt3.why.slice(0, 80) : 'no halt'));
+  ok(/proof-of-work check/.test(stopText(s3)) && r3.h.halted && (typeof r3.h.signHold !== 'function' || r3.h.signHold() !== null), '...the steps say the chain failed the proof-of-work check, and nothing is signed');
+  const loaderSrc = fs.readFileSync(path.join(ROOT, 'src/browser/loader.js'), 'utf8');
+  ok(/const haltHold = s => \(s && s\.lie && s\.lieBy !== 'app'/.test(loaderSrc) && /showViewHold\(f, haltHold\(s\) \|\|/.test(loaderSrc), '...and the page dims the halted app behind the banner (haltHold)');
+  r3.h.stop();
+  // ...and the same once the app is running (the host's poll notices it)
+  const lc6 = fakeLC();
+  const r6 = await openWith(lc6, mockNode()); await r6.done;
+  lc6.refuse('a broken rule, later');
+  for (let i = 0; i < 40 && !(r6.h && r6.h.halted); i++) await wait(100);
+  ok(r6.h && r6.h.halted && r6.h.stats.chainRefused && r6.h.signHold() !== null && r6.posts.some(m => m.type === 'halt'), '...and once the app is running: halted, and nothing is signed');
+  r6.h.stop();
+  // refused before the app was shown: not shown at all, as before
+  const lc4 = fakeLC(); lc4.refuse('a broken rule');
+  const r4 = await openWith(lc4, mockNode()); await r4.done;
+  ok(!!r4.err && /failed the light client/.test(r4.err.message) && !r4.posts.some(m => m.type === 'reset'), '...a chain refused before the lane is read is never shown (as before)');
+
+  // (3) read under the two-node reference, then the light client verifies a difficulty the orders' mining headers are far easier than: halted
+  const lc5 = fakeLC();
+  const r5 = await openWith(lc5, mockNode()); await r5.done;
+  lc5.verify(1n << 100n);
+  for (let i = 0; i < 40 && !(r5.h && r5.h.halted); i++) await wait(100);
+  const halt5 = r5.posts.find(m => m.type === 'halt');
+  ok(r5.h && r5.h.halted && !!halt5 && /read before the chain's proof of work was checked/.test(halt5.why), 'THE FIX: orders read before the light client verified are judged again by its difficulty; mined far easier, the app halts: ' + (halt5 ? halt5.why.slice(0, 70) : 'not halted'));
+  r5.h.stop();
+}
+
 console.log(fails ? fails + ' FAILED' : 'all passed');
 process.exit(fails ? 1 : 0);

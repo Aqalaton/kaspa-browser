@@ -36,8 +36,9 @@ const READY_NEEDS = {
  *   code         { done, failed, source }       the app's code from Arweave, checked against its record
  *   first        the first node's host, or null  witness: undefined/null while looked for, false when none was found, or the second node's host
  *   chain        the light client's status ({ state: 'starting' | 'verified' | 'unavailable' | 'refused', why }) or null; away: judged by two nodes
- *   phase        the lane host's last phase (host.js onStatus): 'finding a second node', 'verifying the chain (light client)', 'replaying the
- *                lane[: n blocks]', 'checking the lane against the chain', 'live'
+ *   phase        the lane host's last phase (host.js onStatus): 'finding a second node', 'replaying the lane[: n blocks]', 'checking the lane
+ *                against the chain', 'live'
+ *   shown        the app's state is shown (host.js SHOWN FIRST): from then until the checks finish, the last row says "Showing, still checking"
  *   events       orders the app was sent           checked: a lane proof agreed    crossChecked: the second node confirmed the chain
  *   hold         the signing hold's code (host.js signingHoldWhy) once live, or null    appReady: an app without a lane said it is ready
  *   stopped      a plain sentence when loading or the lane stopped, or null
@@ -63,11 +64,11 @@ export function loadSteps(p = {}) {
   const ch = p.chain;
   const chainState = !ch ? 'pending' : ch.state === 'verified' ? 'done' : ch.state === 'refused' ? 'failed' : ch.state === 'starting' ? 'active' : 'warn';
   add('chain', 'Checking the chain\'s proof of work', chainState,
-    !ch ? '' : ch.state === 'refused' ? 'the nodes\' chain broke Kaspa\'s rules' : ch.state === 'starting' || ch.state === 'verified' ? '' : p.away ? 'this device was away too long: the two nodes judge it for now' : 'not finished yet: the two nodes judge it meanwhile');
+    !ch ? '' : ch.state === 'refused' ? 'the nodes\' chain broke Kaspa\'s rules' : ch.state === 'starting' ? (p.shown ? 'the app is shown meanwhile' : '') : ch.state === 'verified' ? '' : p.away ? 'this device was away too long: the two nodes judge it for now' : 'not finished yet: the two nodes judge it meanwhile');
   const replaying = /^replaying the lane/.test(phase), blocks = (phase.match(/: (\d+) blocks/) || [])[1];
   const historyDone = checking || live || !!p.checked;
-  // (it begins once the code, the nodes and the work check are past: the lane host first fetches the nodes' tips, then replays)
-  const historyNext = !!code.done && nodesState !== 'active' && (chainState === 'done' || chainState === 'warn');
+  // (it begins once the code and the nodes are past: the lane host first fetches the nodes' tips, then replays; the work check runs alongside)
+  const historyNext = !!code.done && nodesState !== 'active';
   add('history', 'Reading the app\'s history', historyDone ? 'done' : replaying || historyNext ? 'active' : 'pending',
     historyDone && live && Number.isFinite(p.events) ? p.events + ' order' + (p.events === 1 ? '' : 's') : replaying && blocks ? blocks + ' blocks read' : '');
   add('verify', 'Checking the history against the chain', p.checked ? 'done' : checking || live ? 'active' : 'pending');
@@ -76,6 +77,9 @@ export function loadSteps(p = {}) {
   if (p.stopped || code.failed) {
     for (const s of steps) if (s.state === 'active') s.state = 'pending';
     add('ready', p.stopped || 'Stopped: the app\'s code could not be loaded.', 'failed');
+  } else if (p.shown && steps.some(s => (s.id === 'chain' || s.id === 'verify' || s.id === 'second') && s.state === 'active')) {
+    // SHOWN FIRST (host.js): the app's state is on show while the checks run; nothing is signed until they pass, and a check that fails stops it
+    add('ready', 'Showing \u2014 still checking', 'view', 'nothing is signed until the checks pass');
   } else if (live) {
     const needs = p.hold && READY_NEEDS[p.hold];
     add('ready', needs ? 'Ready to view: signing waits for ' + needs : 'Ready: you can use the app', needs ? 'view' : 'done');
@@ -225,6 +229,7 @@ export async function waitFor({ gate, timeoutMs = HOLD_WAIT_MS, every = 250, can
 
 /** Plain sentences for a lane that stopped (host.js onStatus `lie`, `lieBy`, `stuck`), for the steps' last row. */
 export function stopText(s = {}) {
+  if (s.chainRefused) return 'Stopped: the nodes\' chain failed the proof-of-work check. Reload to try other nodes.';
   if (s.lieBy === 'app' && s.stuck) return 'Stopped: the app froze while working through its orders. Reload to try again.';
   if (s.lieBy === 'app') return 'Stopped: the app\'s own code failed on one of its orders. Reload to try again.';
   if (s.lieBy === 'conflict') return 'Stopped: the app\'s data source and the nodes disagree. See Details.';
