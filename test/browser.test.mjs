@@ -944,5 +944,85 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
     '...and the loader gives the value gate and the bar the person\'s own pins, and the Nodes panel says the record\'s nodes are for reading only');
 }
 
+// ---- FASTER FIRST LOAD (2 Dec 2026): which node is asked and which copy is fetched change; no check does
+{
+  const H = await import('../src/browser/host.js');
+  const mem = () => { const m = new Map(); return { m, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, x) => m.set(k, String(x)), removeItem: k => m.delete(k) }; };
+  const X = 'wss://vector-10.example/kaspa/testnet-10/wrpc/borsh', Y = 'wss://electron-10.example/kaspa/testnet-10/wrpc/borsh', BAD = 'wss://gone.example/kaspa/testnet-10/wrpc/borsh';
+  const made = [];                                                     // the node addresses clients were made for, in order ('resolver': the SDK's own lookup)
+  const kaspa = { Encoding: { Borsh: 0 },
+    Resolver: class { get urls() { return ['https://jake.kaspa.green', 'https://noah.kaspa.blue', 'https://mark.kaspa.green']; } },
+    RpcClient: class { constructor(o) { this.url = o.url || 'resolver'; made.push(this.url); } async connect() { if (this.url === BAD) throw new Error('refused'); } async getServerInfo() { return { isSynced: true }; } async disconnect() {} } };
+  // two resolver hosts answer as a Cloudflare 52x does in a page: no CORS header, so fetch throws; the third names X, then Y
+  const asked = [];
+  let turn = 0;
+  const fetchFn = async url => { const host = new URL(url).host; asked.push(host); if (host !== 'mark.kaspa.green') throw new TypeError('Failed to fetch');
+    return { ok: true, status: 200, json: async () => ({ url: turn++ % 2 ? Y : X }) }; };
+  const st = mem();
+  const r1 = await H.connectNode(kaspa, 'testnet-10', { storage: st, fetchFn });
+  const dead = JSON.parse(st.getItem(H.DEAD_HOSTS_KEY) || '{}');
+  ok(r1.url === X && !made.includes('resolver') && dead['jake.kaspa.green'] > Date.now() + H.DEAD_MS - 60000 && dead['noah.kaspa.blue'] && !dead['mark.kaspa.green'],
+    'a node is looked up at the resolvers the SDK lists; the two whose lookup failed as a CORS block does are noted dead for an hour, the one that answered is not');
+  asked.length = 0; made.length = 0;
+  const r2 = await H.connectNode(kaspa, 'testnet-10', { storage: st, fetchFn });
+  ok(!asked.includes('jake.kaspa.green') && !asked.includes('noah.kaspa.blue') && made[0] === X && r2.url === X,
+    '...the next load skips the dead resolver hosts, and the node that worked last is tried first, at once (asked: ' + [...new Set(asked)].join(', ') + '; made: ' + made.join(', ') + ')');
+  const stOld = mem(); stOld.setItem(H.DEAD_HOSTS_KEY, JSON.stringify({ 'jake.kaspa.green': Date.now() - 1, 'noah.kaspa.blue': Date.now() + 60000 }));
+  asked.length = 0;
+  await H.connectNode(kaspa, 'testnet-10', { storage: stOld, fetchFn });
+  ok(asked.includes('jake.kaspa.green') && !asked.includes('noah.kaspa.blue'), '...and a host whose hour has passed is asked again (one still within its hour is not)');
+  // NOT A PIN: a remembered node never counts as pinned, for reading or value, and the bar still says the resolver named it
+  const rec = { network: 'testnet-10' };
+  ok(H.rememberedNodes(st, 'testnet-10').includes(X) && H.pinnedNodes(rec, st).length === 0 && H.valuePins(st, rec).length === 0
+    && !!H.valueRefusal({ value: true, pins: H.valuePins(st, rec), nodes: [X, Y] }) && /public resolver/.test(H.nodeSourceNote(null, H.valuePins(st, rec))),
+    'a remembered node is no pin: pinnedNodes and valuePins stay empty, value is refused on it, and the bar says one public resolver named both nodes');
+  // pinned nodes replace the resolver: no remembered node and no lookup joins their race
+  made.length = 0; asked.length = 0;
+  const P = 'wss://mine.example/kaspa/testnet-10/wrpc/borsh';
+  const rp = await H.connectNode(kaspa, 'testnet-10', { urls: [P], storage: st, fetchFn: async u => { asked.push(u); return fetchFn(u); } });
+  ok(rp.url === P && made.join() === P && !asked.length && !H.rememberedNodes(st, 'testnet-10').includes(P), '...with a pin, only the pin is asked (no remembered node, no lookup), and a pin is not remembered as a resolver\'s node');
+  // ONE RACE FOR BOTH NODES: the spare is a second, other synced node, from the same race
+  const st2 = mem(); turn = 0; made.length = 0;
+  let spared = null;
+  const first = await new Promise((res, rej) => { H.connectNode(kaspa, 'testnet-10', { storage: st2, fetchFn, attempts: 16, spare: r => { spared = r; } }).then(res, rej); });
+  for (let i = 0; i < 50 && spared === null; i++) await new Promise(r => setTimeout(r, 20));
+  ok(spared && spared.url !== first.url && [X, Y].includes(spared.url) && made.filter(u => u === first.url).length === 1,
+    'the second node comes from the first node\'s own race: another synced node (' + (spared && spared.url) + '), never the first again');
+  // a remembered node that no longer connects is forgotten (the race goes on without it)
+  const st3 = mem(); H.rememberNode(st3, 'testnet-10', BAD); turn = 0;
+  const r3 = await H.connectNode(kaspa, 'testnet-10', { storage: st3, fetchFn });
+  ok(r3.url === X && !H.rememberedNodes(st3, 'testnet-10').includes(BAD) && H.rememberedNodes(st3, 'testnet-10').includes(X), 'a remembered node that does not connect is dropped from the list; the one that answered takes its place');
+  // without a list of resolvers (an SDK that does not give one) or without storage: the SDK looks up, as before
+  made.length = 0;
+  const plain = { ...kaspa, Resolver: class {} };
+  asked.length = 0; turn = 0;
+  const viaList = await H.connectNode(plain, 'testnet-10', { storage: mem(), fetchFn });
+  ok(viaList.url === X && asked.length > 0 && asked.every(h => H.PUBLIC_RESOLVERS.some(u => u.endsWith('//' + h))) && H.PUBLIC_RESOLVERS.length === 16 && (await H.connectNode(kaspa, 'testnet-10', { fetchFn })).url === 'resolver',
+    'the SDK\'s Resolver hands out no default list, so its sixteen public resolvers are looked up from a copy (PUBLIC_RESOLVERS); without storage, the SDK\'s own resolver as before');
+
+  // THE MIRROR RACES THE GATEWAYS: every source is asked at once; the first whose bytes match the record's hash wins, the rest are aborted
+  const code = new TextEncoder().encode('<!doctype html><p>app</p>'), h = await sha256Hex(code), id = 'B'.repeat(43), site = 'https://me.example/kaspa-browser/';
+  const aborted = [];
+  const net = async (url, o) => {
+    if (url.startsWith(site + 'apps/')) { const b = url.endsWith(h + '.html') ? code : new TextEncoder().encode('<p>evil</p>'); return { ok: true, arrayBuffer: async () => b.buffer.slice(0) }; }
+    return new Promise((_, no) => o.signal.addEventListener('abort', () => { aborted.push(url); no(Object.assign(new Error('aborted'), { name: 'AbortError' })); }));   // a gateway that hangs
+  };
+  const t0 = Date.now();
+  const got = await fetchApp({ arweave: id, sha256: h, gateways: ['https://arweave.net', 'https://turbo-gateway.com'], mirrors: ['apps/' + h + '.html'] }, { fetchFn: net, base: site });
+  await new Promise(r => setTimeout(r, 0));
+  ok(got.source === 'me.example (a copy)' && Date.now() - t0 < 1000 && aborted.length === 2,
+    'THE FIX (fetch): the copy served with the page answers at once while both gateways hang; it is used after the hash check, and the gateways are aborted (before: each gateway was given 10 s first)');
+  const evil = () => ({ ok: true, arrayBuffer: async () => new TextEncoder().encode('<p>evil</p>').buffer });
+  const fast = async url => (url.startsWith(site) ? evil() : new Promise(r => setTimeout(() => r({ ok: true, arrayBuffer: async () => code.buffer.slice(0) }), 50)));
+  const slowGood = await fetchApp({ arweave: id, sha256: h, gateways: ['https://arweave.net'], mirrors: ['apps/x.html'] }, { fetchFn: fast, base: site });
+  let wrong = null; try { await fetchApp({ arweave: id, sha256: h, gateways: ['https://arweave.net'], mirrors: ['apps/x.html'] }, { fetchFn: async () => evil(), base: site }); } catch (e) { wrong = e.message; }
+  ok(slowGood.source === 'arweave.net' && /arweave\.net: the code does not match its record/.test(wrong || '') && /\(a copy\): the code does not match/.test(wrong || ''),
+    '...a faster source with other code never wins: the slower gateway with the right bytes does; with other code everywhere, nothing runs and each source is named');
+  const fs = await import('node:fs');
+  const loaderSrc = fs.readFileSync(new URL('../src/browser/loader.js', import.meta.url), 'utf8');
+  ok(/if \(rec\.lane\) prepChain\(rec\)\.catch/.test(loaderSrc) && loaderSrc.indexOf('if (rec.lane) prepChain(rec)') < loaderSrc.indexOf('await fetchApp(rec') && /await prepChain\(rec\)/.test(loaderSrc),
+    'the loader starts the chain side (SDK, nodes, reference header, light client) before fetching the code, and the app\'s \'ready\' awaits it');
+}
+
 console.log(fails ? fails + ' FAILED' : 'all checks passed');
 process.exit(fails ? 1 : 0);

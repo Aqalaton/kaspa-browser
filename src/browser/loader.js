@@ -11,7 +11,7 @@ import { loadKaspa } from '../chain/sdk.js';
 import { createSender } from '../chain/sender.js';
 import { showLogin, sandboxAddress, oldSharedVault } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, valuePins, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
-  recheckPins, pinVerdict, pinAnswer, sameNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
+  recheckPins, pinVerdict, pinAnswer, sameNode, forgetNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
 import { KB, orderRefusal, secretInOrder, pageMarkup, pageWriter, crossCheckRefusal, visible } from './protocol.js';
 import { loadReference, nextBasis, saveBasis, lockoutEvidence, resetForEvidence, scheduleReset, cancelReset, resetState, applyDueReset, noteLockout, RESET_COOLDOWN_MS } from '../chain/reference.js';
 import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.js';
@@ -116,10 +116,55 @@ let reference = null, kasiaXc = null;  // the build's checked reference header (
  * A second, independent node, found in the background (once; `again` after none was found). `witness`: null while it is being looked for, false when
  * none was. Until one confirms the first node's chain, nothing is signed (protocol.js crossCheckRefusal).
  */
+// `witnessFrom`: the second node of the first node's own race (host.js connectNode `spare`), or null: then (and when looking again) a race of its own
+let witnessFrom = null;
 function findWitness(network, again = false, pins = null) {
   if (witnessAsked && !(again && witness === false)) return;
   witnessAsked = true; witness = null; S.witness = undefined; bar();
-  connectWitness(kaspa, network, rpc.url, pins).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
+  const own = () => connectWitness(kaspa, network, rpc.url, pins, { storage: localStore() }), from = again ? null : witnessFrom;
+  witnessFrom = null;
+  (from ? from.then(w => w || own()) : own()).then(w => { witness = w || false; S.witness = w ? new URL(w.url).host : false; bar(); }).catch(() => { witness = false; S.witness = false; bar(); });
+}
+// A node that lied (a lane check blamed the nodes, the light client refused their chain) is not tried first next time (host.js REMEMBERED NODES)
+const forgetNodesInUse = network => { const st = localStore(); for (const u of nodesInUse()) if (u) forgetNode(st, network, u); };
+/**
+ * SOONER (2 Dec 2026). The SDK, the first node, the second node, the build's reference header and the light client were started only when the app's
+ * frame said 'ready', after its code had come from Arweave: one wait after the other. They depend on the network alone, not on the app's code, so
+ * open() starts them while the code is fetched, and 'ready' awaits them (each once a page, as before). Nothing they do is judged differently.
+ */
+let chainPrep = null;
+function prepChain(rec) {
+  if (chainPrep) return chainPrep;
+  return (chainPrep = (async () => {
+    if (!kaspa) kaspa = await loadKaspa();
+    const store = localStore();
+    if (!rpc) {
+      const pins = pinsOf(rec), both = !(pins && pins.length === 1);  // one pin: the second node comes from the resolver (connectWitness)
+      let spare = null; const spareP = both ? new Promise(r => { spare = r; }) : null;
+      rpc = await connectNode(kaspa, rec.network, { urls: pins, storage: store, ...(both ? { spare, attempts: 16 } : {}) });
+      S.node = new URL(rpc.url).host; witnessFrom = spareP; bar();
+    }
+    // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
+    // null while it is being found, false if none was
+    findWitness(rec.network, false, pinsOf(rec));
+    // the build's reference header (checked: its hash and proof of work), a floor on the difficulty one node alone can claim. Without it, no lane.
+    // The newest basis this page has verified (weak subjectivity, reference.js) is kept per network in browser storage and used once it is newer
+    // than the shipped header, so the 60-day limit runs from the person's last visit, not from the build.
+    if (!reference) reference = await loadReference(kaspa, rec.network, { storage: store });
+    // the light client: from the chain block this page verified on its last visit, or the build\'s reference header, to the node\'s tip, under Kaspa\'s
+    // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background; the lane waits for it (host.js LIGHT_WAIT_MS).
+    if (!lightClient) {
+      const saved = store ? loadAnchor(store, rec.network) : null;
+      // live following of every chain block costs about 60-110 MB an hour: only when the person turned it on (browser storage kb.lc.follow = 1);
+      // otherwise the light client re-verifies from its newest verified block every 10 minutes (about 12 MB an hour)
+      const followLive = (() => { try { return !!store && store.getItem('kb.lc.follow') === '1'; } catch { return false; } })();
+      // the second node too: a first node that stays silent cannot switch the light client off (lightclient.js THE SECOND NODE)
+      // everVerified: this device saved an anchor, so the client verified here before: it stays required however old (lightclient.js EVER VERIFIED)
+      lightClient = createLightClient({ kaspa, source: rpcSource(rpc), fallback: () => (witness ? rpcSource(witness) : null), network: rec.network, storage: store, follow: followLive, log: t => console.info(t), everVerified: !!saved,
+        anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
+      lightClient.begin();
+    }
+  })());
 }
 // node addresses pinned by the app's record or the person (host.js pinnedNodes), used instead of the public resolver; null: the resolver.
 // SHIPPED: the records that came in this page's own name list (names.json): only their nodes count at once (host.js RECORD NODES)
@@ -290,6 +335,7 @@ async function open(name) {
   const rr = rec.lane ? readerRulesOf(rec) : null;
   if (rr && rr.refused) { S.verify = S.lane = null; S.phase = '<span class="bad">' + esc(name) + NAME_END + ' is not opened: ' + esc(rr.refused) + '</span>'; bar(); return; }
   S.verify = S.lane = null; S.phase = 'fetching ' + esc(name) + ' from Arweave...'; bar();
+  if (rec.lane) prepChain(rec).catch(() => {});                       // SOONER: the chain side starts while the code comes ('ready' awaits it)
   let html;
   try {
     const got = await fetchApp(rec, { onTry: src => { S.phase = 'fetching from ' + esc(src) + '...'; bar(); } });
@@ -325,32 +371,11 @@ window.addEventListener('message', async e => {
     if (!rec.lane) { S.phase = '<span class="ok">' + esc(name) + ' ready</span>'; bar(); return; }     // an app without a lane of its own (Kasia reads the whole chain)
     hosting = f;
     try {
-      if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); }
+      try { await prepChain(rec); } catch (e) { chainPrep = null; throw e; }   // (SOONER: started by open(); a failed start is tried again next time)
       S.nodesFrom = nodeSourceNote(pinsOf(rec), valuePinsOf(rec));
       if (!live()) return;
-      // a second, independent node for the lane check, found in the background; the lane waits up to WITNESS_WAIT_MS for it (host.js). `witness`:
-      // null while it is being found, false if none was
-      findWitness(rec.network, false, pinsOf(rec));
-      // the build's reference header (checked: its hash and proof of work), a floor on the difficulty one node alone can claim. Without it, no lane.
-      // The newest basis this page has verified (weak subjectivity, reference.js) is kept per network in browser storage and used once it is newer
-      // than the shipped header, so the 60-day limit runs from the person's last visit, not from the build.
-      const store = (() => { try { return window.localStorage; } catch { return null; } })();
-      if (!reference) reference = await loadReference(kaspa, rec.network, { storage: store });
-      if (!live()) return;
-      // the light client: from the chain block this page verified on its last visit, or the build\'s reference header, to the node\'s tip, under Kaspa\'s
-      // consensus rules (src/chain/lightclient.js, docs/light-client.md). It runs in the background; the lane waits for it (host.js LIGHT_WAIT_MS).
-      if (!lightClient) {
-        const saved = store ? loadAnchor(store, rec.network) : null;
-        // live following of every chain block costs about 60-110 MB an hour: only when the person turned it on (browser storage kb.lc.follow = 1);
-        // otherwise the light client re-verifies from its newest verified block every 10 minutes (about 12 MB an hour)
-        const followLive = (() => { try { return !!store && store.getItem('kb.lc.follow') === '1'; } catch { return false; } })();
-        // the second node too: a first node that stays silent cannot switch the light client off (lightclient.js THE SECOND NODE)
-        // everVerified: this device saved an anchor, so the client verified here before: it stays required however old (lightclient.js EVER VERIFIED)
-        lightClient = createLightClient({ kaspa, source: rpcSource(rpc), fallback: () => (witness ? rpcSource(witness) : null), network: rec.network, storage: store, follow: followLive, log: t => console.info(t), everVerified: !!saved,
-          anchors: [saved && { from: 'this page\'s last visit', ...saved }, reference.header && { from: 'the build\'s reference header', hash: reference.hash, header: reference.header }] });
-        lightClient.begin();
-      }
+      const store = localStore();
       const now = Date.now(), bad = badFeeds();
       const recUse = { ...rec, lane: { ...rec.lane, feeds: usableFeeds(rec.lane.feeds, { bad, session: droppedFeeds, now }) } };
       const keepBasis = (t, how = {}) => { if (t === null || !store) return; reference.basis = nextBasis(reference.basis, t, Date.now(), how); saveBasis(store, rec.network, reference.basis); };   // how.verified: the light client's target (host.js)
@@ -361,6 +386,7 @@ window.addEventListener('message', async e => {
         onLockout: l => { if (store) noteLockout(store, rec.network, l); },          // evidence a reset may cite (reference.js lockoutEvidence)
         onStatus: s => {
         if (s.lie && s.lieBy === 'feed' && s.source === 'feed') for (const u of recUse.lane.feeds) skipFeed(u);   // only the feed's own failure gets it skipped
+        if (s.lie && (s.lieBy === 'node' || s.lieBy === 'nodes')) forgetNodesInUse(rec.network);   // nor are the nodes it blamed tried first next time
         if (!live()) return;
         // THE WATCHDOG (host.js): an app whose rules did not finish in time is stopped, and its frame removed (a loop in a frame of its own process ends there)
         if (s.stuck && frame === f) { frame.remove(); frame = null; }
@@ -372,7 +398,7 @@ window.addEventListener('message', async e => {
           S.phase = '<span class="bad">stopped on conflicting evidence</span>: this app\'s feed proved a lane the nodes\' chain cannot hold, and this page cannot tell which is the chain\'s (' + esc(s.conflictEvidence || '') + '). Nothing more is signed for it. A reload weighs both again; pinning nodes you trust settles it' + (conflictOn ? '; or <button data-act="drop-feed">Go on without this feed</button> for this tab' : '') + '. ' + RESET_BTN;
         }
         else if (s.lie) S.phase = '<span class="bad">stopped</span>: this app\'s lane failed a check, so it gets no more orders and nothing more is signed for it. Reload to read it again' + (s.lieBy === 'feed' && s.source === 'feed' ? ' (its feed is skipped for an hour; reading every block from a node is slower)' : s.lieBy === 'nodes' ? ' (two nodes disagreed: a reload picks others)' : '') + '. ' + RESET_BTN;
-        else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : esc(s.phase);
+        else S.phase = s.phase === 'live' ? '<span class="ok">live</span>, tick ' + s.tick + ', ' + s.events + ' orders' + (s.hidden ? ' (' + s.hidden + ' hidden by the blocklist)' : '') : s.phase ? esc(s.phase) : S.phase;   // (a status without a phase: the history's)
         // THE VIEW HOLD (host.js): past its grace the app is dimmed behind a banner, and the bar says it is not current
         if (!s.lie && s.viewHold) S.phase = '<span class="bad">NOT CURRENT</span>: ' + esc(s.viewHold.why) + ', so what this app shows may be false (dimmed; nothing is signed)';
         showViewHold(f, !s.lie && s.viewHold ? s.viewHold : null);
@@ -404,8 +430,10 @@ window.addEventListener('message', async e => {
       if (!live()) { h.stop(); return; }                             // the person moved on while it started
       host = h;
       showPins(rec); bar();                                           // pins wait a day and must agree with the chain (host.js ownPins, RECORD NODES)
-    } catch (err) { if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); } }
-    finally { if (hosting === f) hosting = null; }
+    } catch (err) {
+      if (lightClient && lightClient.state === 'refused') forgetNodesInUse(rec.network);
+      if (live()) { S.phase = '<span class="bad">' + esc(err.message || err) + '</span> ' + RESET_BTN; bar(); }
+    } finally { if (hosting === f) hosting = null; }
   } else if (m.type === 'applied') {
     // THE WATCHDOG (host.js): the box says how long its last reset, batch or tick took
     if (boxSink && boxSink.frame === f) boxSink.applied(m.ms);
@@ -520,8 +548,9 @@ window.addEventListener('message', async e => {
     if (!granted.has(name + ':kasia') && !(await allowApp(name, rec))) { post({ kb: KB, type: 'kasia.denied' }); return; }
     tellMe(name, post);
     try {
+      if (chainPrep) await chainPrep.catch(() => {});                 // a lane app's start (SOONER) may be connecting already
       if (!kaspa) kaspa = await loadKaspa();
-      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec) }); S.node = new URL(rpc.url).host; }
+      if (!rpc) { S.phase = 'connecting to a ' + esc(rec.network) + ' node...'; bar(); rpc = await connectNode(kaspa, rec.network, { urls: pinsOf(rec), storage: localStore() }); S.node = new URL(rpc.url).host; }
       S.nodesFrom = nodeSourceNote(pinsOf(rec), valuePinsOf(rec));
       const posKey = 'kb.kasia.pos.' + S.me;
       if (!live()) return;
@@ -796,11 +825,14 @@ window.addEventListener('hashchange', route);
 
 (async () => {
   // the signer window this build uses, if any (signer.json { url }: a page on another site; docs/signer.md). Without one, extensions or this page.
-  try { const sj = await (await fetch('signer.json', { cache: 'no-store' })).json(); if (sj && typeof sj.url === 'string' && sj.url) { new URL(sj.url); signerUrl = sj.url; } } catch { /* none */ }
-  try { names = (await (await fetch('names.json', { cache: 'no-store' })).json()).names || {}; for (const r of Object.values(names)) if (r && typeof r === 'object') SHIPPED.add(r); }
+  // the three files are asked for at once (2 Dec 2026: one after another), and read in the same order as before
+  const ask = f => { const p = fetch(f, { cache: 'no-store' }).then(r => r.json()); p.catch(() => {}); return p; };
+  const signerP = ask('signer.json'), namesP = ask('names.json'), blockP = ask('blocklist.json');
+  try { const sj = await signerP; if (sj && typeof sj.url === 'string' && sj.url) { new URL(sj.url); signerUrl = sj.url; } } catch { /* none */ }
+  try { names = (await namesP).names || {}; for (const r of Object.values(names)) if (r && typeof r === 'object') SHIPPED.add(r); }
   catch (e) { S.phase = '<span class="bad">the name list could not be read</span>'; bar(); return; }
   // fails closed: without its blocklist the browser opens nothing
-  try { blocklist = parseBlocklist(await (await fetch('blocklist.json', { cache: 'no-store' })).json()); }
+  try { blocklist = parseBlocklist(await blockP); }
   catch (e) { S.phase = '<span class="bad">the blocklist could not be read (' + esc(e.message || e) + '), so nothing is opened</span>'; bar(); return; }
   route();
 })();

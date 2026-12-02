@@ -15,41 +15,135 @@ import { diffEvents, stateView, KB } from './protocol.js';
  * any that connect later. A slow lookup then costs nothing while another answers.
  */
 // `urls`: node addresses pinned by the app's record or the person (pinnedNodes): tried instead of the resolver, in the same race.
-export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts = 8, every = 1000, urls = null } = {}) {
+// REMEMBERED NODES, DEAD RESOLVERS, ONE RACE FOR BOTH NODES (2 Dec 2026). Measured from kaspabrowser.github.io: 7 of the SDK's 16 resolver hosts
+// (*.kaspa.stream/red/green/blue) answered their lookup (/v2/kaspa/<network>/tls/wrpc/borsh) with a Cloudflare 520/521 or not at all; such an error
+// carries no CORS header, so the browser reports "blocked by CORS policy", and every attempt that drew one of them was lost. The node addresses the
+// healthy ones named all answered. So, with `storage`, the page looks a node up itself at the SDK's resolvers (PUBLIC_RESOLVERS)
+// (lookupNode): a resolver host whose lookup failed is skipped for DEAD_MS (kb.deadhosts), and the nodes that worked last (rememberedNodes,
+// kb.lastnodes.<network>) join the race at once. This changes only WHICH node is asked: each must connect and be synced as before, and is then
+// judged by every check a resolver's node is (the second node, the light client, the lane check). A remembered node is no pin: it was named by
+// the resolver, the bar says so (nodeSourceNote), and it never counts for value (valuePins, valueRefusal read only the person's admitted pins).
+// `spare(r)`: the race goes on after the first node until a second, other node is synced (or `attempts` run out: spare(null)), so the witness is
+// found in the same race rather than after it (the loader uses it as connectWitness's answer; it is the same kind of node: from the pins when
+// `urls` lists two or more, else from the resolver).
+export const LAST_NODES_KEY = network => 'kb.lastnodes.' + network;
+export const DEAD_HOSTS_KEY = 'kb.deadhosts';
+// The SDK's own list of public resolvers (its built-in Resolvers.toml: four hosts under each of four domains); its Resolver does not hand the default
+// list out (urls is undefined), so it is copied here. Only WHERE a node is looked up: the answer is an address like any other the resolver gives.
+export const PUBLIC_RESOLVERS = [['stream', 'eric maxim sean troy'], ['red', 'john mike paul alex'], ['green', 'jake mark adam liam'], ['blue', 'noah ryan jack luke']]
+  .flatMap(([d, n]) => n.split(' ').map(x => 'https://' + x + '.kaspa.' + d));
+export const DEAD_MS = 3600000, LAST_NODES_MS = 24 * 3600000, LAST_NODES_MAX = 4, LOOKUP_MS = 5000;
+const deadHosts = (storage, now) => { const v = storage ? readJson(storage, DEAD_HOSTS_KEY, {}) : {}; return new Set(Object.keys(v).filter(h => Number(v[h]) > now)); };
+export function noteDeadHost(storage, host, now = Date.now()) {
+  if (!storage) return;
+  const v = readJson(storage, DEAD_HOSTS_KEY, {}), keep = {};
+  for (const [h, t] of Object.entries(v)) if (Number(t) > now) keep[h] = Number(t);
+  keep[host] = now + DEAD_MS;
+  try { storage.setItem(DEAD_HOSTS_KEY, JSON.stringify(keep)); } catch { /* storage off */ }
+}
+/** The nodes that worked last for `network`, newest first: wss addresses only, at most LAST_NODES_MAX, none older than LAST_NODES_MS. */
+export function rememberedNodes(storage, network, now = Date.now()) {
+  if (!storage) return [];
+  const v = readJson(storage, LAST_NODES_KEY(network), {});
+  return Object.entries(v).filter(([u, t]) => NODE_URL.test(u) && now - Number(t) < LAST_NODES_MS).sort((a, b) => b[1] - a[1]).slice(0, LAST_NODES_MAX).map(e => e[0]);
+}
+export function rememberNode(storage, network, url, now = Date.now()) {
+  if (!storage || !NODE_URL.test(String(url || ''))) return;
+  const v = readJson(storage, LAST_NODES_KEY(network), {});
+  v[url] = now;
+  const keep = Object.entries(v).filter(([u, t]) => NODE_URL.test(u) && now - Number(t) < LAST_NODES_MS).sort((a, b) => b[1] - a[1]).slice(0, LAST_NODES_MAX);
+  try { storage.setItem(LAST_NODES_KEY(network), JSON.stringify(Object.fromEntries(keep))); } catch { /* storage off */ }
+}
+export function forgetNode(storage, network, url) {
+  if (!storage || !url) return;
+  const v = readJson(storage, LAST_NODES_KEY(network), {});
+  for (const u of Object.keys(v)) if (sameNode(u, url)) delete v[u];
+  try { storage.setItem(LAST_NODES_KEY(network), JSON.stringify(v)); } catch { /* storage off */ }
+}
+/** One lookup at a public resolver (`base`, as the SDK lists it): a wss node address, or throws; a failed lookup marks its host dead (DEAD_MS). */
+export async function lookupNode(base, networkId, { storage = null, fetchFn = (...a) => fetch(...a), ms = LOOKUP_MS } = {}) {
+  const host = hostOf(base), stop = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = setTimeout(() => stop && stop.abort(), ms);
+  try {
+    const r = await fetchFn(String(base).replace(/\/+$/, '') + '/v2/kaspa/' + networkId + '/tls/wrpc/borsh', { cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) });
+    if (!r.ok) throw new Error('resolver ' + host + ': ' + r.status);
+    const url = (await r.json()).url;
+    if (typeof url !== 'string' || !/^wss:\/\//i.test(url) || !NODE_URL.test(url)) throw new Error('resolver ' + host + ' named no wss node');
+    return url;
+  } catch (e) { noteDeadHost(storage, host); throw e; }        // (a CORS refusal, a 52x, no answer: skipped for an hour)
+  finally { clearTimeout(timer); }
+}
+export async function connectNode(kaspa, networkId, { avoidUrl = null, attempts = 8, every = 1000, urls = null, storage = null, fetchFn = undefined, spare = null } = {}) {
   const pinned = Array.isArray(urls) ? urls.filter(u => u !== avoidUrl) : null;
   if (pinned && !pinned.length) throw new Error('no pinned ' + networkId + ' node left to try');
   if (pinned) attempts = Math.min(attempts, pinned.length);
   const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
   const close = r => { try { r.disconnect().catch(() => {}); } catch { /* gone */ } };
+  // the resolver's hosts, for looking a node up here (null: the SDK looks up, as before: an SDK that does not list them, or no storage)
+  let resolvers = null;
+  if (!pinned && storage) {
+    try { const R = new kaspa.Resolver(), l = R.urls; if (R.free) R.free(); if (Array.isArray(l) && l.length) resolvers = l.map(String); } catch { /* the built-in list */ }
+    resolvers = resolvers || PUBLIC_RESOLVERS;
+  }
+  const now = Date.now(), dead = deadHosts(storage, now);
+  const live = resolvers ? resolvers.filter(u => !dead.has(hostOf(u))) : [];
+  const pool = (live.length ? live : resolvers || []).sort(() => Math.random() - 0.5);
+  const remembered = pinned ? [] : rememberedNodes(storage, networkId, now).filter(u => !(avoidUrl && sameNode(u, avoidUrl)));
+  const tried = new Set();                                             // node addresses this race asked already
+  let looked = 0, over = false;                                        // over: the race wants no more nodes (no more lookups either)
+  const lookup = async () => {                                         // a node no attempt of this race asked yet, from a resolver
+    for (;;) {
+      if (over || looked >= Math.max(pool.length, attempts) * 2) throw new Error('the resolvers named no new node');
+      const url = await lookupNode(pool[looked++ % pool.length], networkId, { storage, ...(fetchFn ? { fetchFn } : {}) }).catch(() => null);
+      if (url && !tried.has(url) && !(avoidUrl && sameNode(url, avoidUrl))) { tried.add(url); return url; }
+    }
+  };
   return new Promise((resolve, reject) => {
-    let won = false, started = 0, failed = 0, timer = null;
+    let won = null, started = 0, failed = 0, timer = null, spared = false, inFlight = 0;
+    const done = () => { clearInterval(timer); timer = null; over = true; };
     const one = async () => {
-      const r = pinned ? new kaspa.RpcClient({ url: pinned[(started - 1) % pinned.length], encoding: kaspa.Encoding.Borsh, networkId })
+      const k = started - 1;
+      const url = pinned ? pinned[k % pinned.length] : k < remembered.length ? remembered[k] : resolvers ? await lookup() : null;
+      if (url) tried.add(url);
+      if (over) throw new Error('the race is over');
+      const r = url ? new kaspa.RpcClient({ url, encoding: kaspa.Encoding.Borsh, networkId })
         : new kaspa.RpcClient({ resolver: new kaspa.Resolver(), encoding: kaspa.Encoding.Borsh, networkId });
       try {
         await within(r.connect(), 30000);
         const info = await within(r.getServerInfo(), 6000);
         if (!info.isSynced) throw new Error('not synced');
         if (avoidUrl && r.url === avoidUrl) throw new Error('the node to avoid');
-      } catch (e) { close(r); throw e; }
+      } catch (e) { close(r); if (url && k < remembered.length && !pinned) forgetNode(storage, networkId, url); throw e; }
       return r;
     };
+    const wanted = () => !won || (spare && !spared);
+    const noSpare = () => { if (won && spare && !spared && started >= attempts && !inFlight) { spared = true; done(); spare(null); } };   // none left to try
     const launch = () => {
-      if (won || started >= attempts) return;
-      started++;
-      one().then(r => { if (won) { close(r); return; } won = true; clearInterval(timer); resolve(r); },
-        () => { failed++; if (failed >= attempts && !won) { clearInterval(timer); reject(new Error('no ' + networkId + ' node answered')); } else launch(); });
+      if (!wanted() || started >= attempts) return;
+      started++; inFlight++;
+      one().then(r => {
+        inFlight--;
+        if (!pinned) rememberNode(storage, networkId, r.url);
+        if (!won) { won = r; if (!spare) done(); resolve(r); }
+        else if (spare && !spared && !sameNode(r.url, won.url)) { spared = true; done(); spare(r); }
+        else { close(r); launch(); }
+        noSpare();
+      }, () => {
+        inFlight--; failed++;
+        if (failed >= attempts && !won) { done(); reject(new Error('no ' + networkId + ' node answered')); }
+        else launch();
+        noSpare();
+      });
     };
-    launch(); launch(); launch();
-    timer = setInterval(launch, every);
+    for (let i = 0; i < Math.max(3, Math.min(remembered.length + 2, attempts)); i++) launch();
+    timer = setInterval(() => { launch(); noSpare(); }, every);
   });
 }
 
 /** A second synced node, not at `avoidUrl`: the lane check's witness (src/chain/lanefeed.js). Null if none is found. With two or more pinned
  *  nodes (`urls`), the second comes from them; with one, from the resolver, so the two do not share one source. */
-export async function connectWitness(kaspa, networkId, avoidUrl, urls = null) {
+export async function connectWitness(kaspa, networkId, avoidUrl, urls = null, { storage = null } = {}) {
   const own = Array.isArray(urls) && urls.length >= 2 ? urls : null;
-  try { return await connectNode(kaspa, networkId, { avoidUrl, attempts: 16, urls: own }); } catch { return null; }
+  try { return await connectNode(kaspa, networkId, { avoidUrl, attempts: 16, urls: own, storage }); } catch { return null; }
 }
 
 /**

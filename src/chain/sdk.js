@@ -23,13 +23,15 @@ async function fromPieces(list) {
 export function loadKaspa() {
   if (!loading) {
     loading = (async () => {
+      // the module (11 MB) is fetched while the script is (2 Dec 2026: it waited for the script and its import); checked the same way
+      const wasmP = fromPieces('wasm.json').then(b => b || fetch(here('kaspa/kaspa_bg.wasm')));
+      wasmP.catch(() => {});                                           // (awaited below; a failure there is the load's)
       // the SDK's module from a blob, so the dev server's import rewriting never touches it (a plain ES module next to the page)
       const js = await fromPieces('js.json');
       const src = js ? new TextDecoder().decode(js) : await (await fetch(here('kaspa/kaspa.js'))).text();
       const blobUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
       const kaspa = await import(/* @vite-ignore */ blobUrl);
-      const wasm = await fromPieces('wasm.json');
-      await kaspa.default({ module_or_path: wasm || here('kaspa/kaspa_bg.wasm') });
+      await kaspa.default({ module_or_path: await wasmP });
       if (kaspa.initConsolePanicHook) kaspa.initConsolePanicHook();
       return kaspa;
     })();

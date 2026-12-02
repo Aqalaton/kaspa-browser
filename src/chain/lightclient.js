@@ -260,7 +260,8 @@ export function rpcSource(rpc) {
  * Walks from `tipHash` back to the anchor by level parents, verifying every header met; counts the level-mu blocks. Returns { ok, why?, work (hashes
  * counted), need (hashes required), mu, counted, headers, connected, tip } . `anchor`: a normalised header (trusted), with `level`.
  */
-export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.now(), network = 'testnet-10', slack = WORK_SLACK, count = LEVEL_COUNT, mu: muAt = null }) {
+// `onTip(tip)`: the tip, as soon as it is fetched and its proof of work checked (the light client starts the tip stretch from it meanwhile)
+export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.now(), network = 'testnet-10', slack = WORK_SLACK, count = LEVEL_COUNT, mu: muAt = null, onTip = null }) {
   const L = (NETS[network] || NETS['testnet-10']).maxBlockLevel;
   const cache = new Map();
   let fetched = 0;
@@ -274,6 +275,7 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     cache.set(hash, h); return h;
   };
   const tip = await get(tipHash);
+  if (onTip) onTip(tip);
   const gapMs = Math.max(0, nowMs - anchor.ts);
   // what the network at the anchor's difficulty does in the gap: 10 blocks a second of work(anchor) each
   const bps = BigInt((NETS[network] || NETS['testnet-10']).bps);
@@ -316,8 +318,19 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
   // chain work it meets instead (until 1 Dec 2026 it counted nothing there, and refused an honest node for "0.00%" of the work)
   const fromTip = cur === tip && counted === 0 && gapMs <= SHORT_GAP_MS;
   if (fromTip) connected = false;
+  // ASKED AHEAD (2 Dec 2026): that walk asks for one selected parent at a time, up to 3,000 of them after a reload five minutes on (one round trip
+  // each). Through a shared source (memoSource) the node's list of chain blocks since the anchor is asked for at once, and their headers in batches
+  // from the tip down, ahead of the walk. Only a shortcut: the walk still checks every header it meets, and asks for any the list left out.
+  let walking = true;
+  if (fromTip && source.shared && typeof source.chainFrom === 'function') (async () => {
+    try {
+      const l = (await source.chainFrom(anchor.hash)).added || [];
+      for (let i = l.length; i > 0 && walking; i -= 64) await Promise.all(l.slice(Math.max(0, i - 64), i).map(h => source.block(h).catch(() => null)));
+    } catch { /* no list: the walk asks as it goes */ }
+  })();
   let chainWork = 0n;
   const above = [];
+  try {
   while (!connected) {
     if (++steps > 20000) return fail('the walk to the anchor did not end');
     chainWork += workOfTarget(cur.target);
@@ -328,6 +341,7 @@ export async function proveWork({ kaspa, source, anchor, tipHash, nowMs = Date.n
     if (p.bw <= anchor.bw) break;
     above.push(cur); cur = p;
   }
+  } finally { walking = false; }
   // the anchor left the selected chain (a sink later merged rather than built on): search direct parents above it, a little
   if (!connected) {
     const seen = new Set(), queue = [...above.slice(-8), cur];
@@ -452,6 +466,24 @@ export function stretchNeed(anchorTarget, spanMs, network = 'testnet-10', slack 
 }
 
 // ---------------------------------------------------------------- the light client
+/**
+ * ONE FETCH PER BLOCK (2 Dec 2026): a pass's work proof and tip stretch asked the node for the same headers twice (after a reload, the work proof walks
+ * the selected chain from the tip, through every block of the stretch). Within a pass, a block is now asked for once and its answer shared; each use
+ * still hashes the header and checks its proof of work itself (norm, checkPow), so a shared answer is checked exactly as a fresh one. A failed
+ * request is not kept (asked again next time).
+ */
+// close(): the pass is over (its proof failed): what is still running stops asking the node
+export function memoSource(src) {
+  const got = new Map();
+  let closed = false;
+  return { ...src, url: src.url, shared: true, close() { closed = true; }, block(hash) {
+    if (closed) return Promise.reject(new Error('this pass is over'));
+    const k = lc(hash);
+    if (!got.has(k)) { const p = Promise.resolve().then(() => src.block(hash)); got.set(k, p); p.catch(() => got.delete(k)); }
+    return got.get(k);
+  } };
+}
+
 export const ANCHOR_KEY = network => 'kb.lc.' + network;
 /** The anchor this page saved for `network` ({ hash, header }) or null. */
 export function loadAnchor(storage, network) {
@@ -551,23 +583,28 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
       const pw = checkPow(kaspa, a.n, L);
       if (!pw.ok) { unavailable.push(a.from + ': ' + pw.why); continue; }   // a broken anchor is ours to fix, not the node's lie
       a.n.level = pw.level;
+      let stretch = null, source = null;
       try {
-        const source = src;
+        source = memoSource(src);
         const tipHash = lc(await source.sink());
         const tp = Date.now();
-        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network });
+        // THE STRETCH ALONGSIDE THE PROOF (2 Dec 2026): the tip stretch needs only the tip, so it is fetched and checked while the work proof walks
+        // to the anchor, rather than after it (one fetch per block: memoSource). It counts only if the proof passes; the stretch's checks are
+        // those of verifyStretch, and the tip's age is judged again once both are done (at least as late as when they ran one after the other).
+        const proof = await proveWork({ kaspa, source, anchor: a.n, tipHash, nowMs: nowFn(), network,
+          onTip: tip => { stretch = verifyStretch({ kaspa, source, tip, nowMs: nowFn(), nowFn, network, anchor: a.n }).then(s => ({ s, ms: Date.now() - tp })); stretch.catch(() => {}); } });
         st.headers += proof.headers; st.proofMs = Date.now() - tp;
-        if (!proof.ok) { (proof.short ? unavailable : refused).push((who ? who + ', ' : '') + a.from + ': ' + proof.why + (proof.short ? SHORT_NOTE : '')); continue; }   // too little work: not a broken rule (shortError)
-        const ts = Date.now();
-        const s = await verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n });
-        st.headers += s.headers; st.stretchMs = Date.now() - ts;
+        if (!proof.ok) { source.close(); (proof.short ? unavailable : refused).push((who ? who + ', ' : '') + a.from + ': ' + proof.why + (proof.short ? SHORT_NOTE : '')); continue; }   // too little work: not a broken rule (shortError)
+        const { s, ms } = await (stretch || verifyStretch({ kaspa, source, tip: proof.tip, nowMs: nowFn(), nowFn, network, anchor: a.n }).then(x => ({ s: x, ms: 0 })));
+        if (nowFn() - proof.tip.ts > FRESH_MS) throw ruleError('the node\'s chain tip is ' + Math.round((nowFn() - proof.tip.ts) / 1000) + ' s old');
+        st.headers += s.headers; st.stretchMs = ms;
         got = s.run; from = a;
         st.anchorFrom = a.from; st.proof = { mu: proof.mu, counted: proof.counted, headers: proof.headers, share: ratio(proof.work, proof.need * WORK_SLACK) };
         st.stretch = { blocks: s.blocks, headers: s.headers };
         st.anchorTarget = a.n.target;
         via = { src, who };
         break;
-      } catch (e) { (e && e.rule ? refused : unavailable).push((who ? who + ', ' : '') + a.from + ': ' + errText(e)); }
+      } catch (e) { if (source) source.close(); (e && e.rule ? refused : unavailable).push((who ? who + ', ' : '') + a.from + ': ' + errText(e)); }
     } };
     await tryWith(active, active === source ? '' : 'second node');
     // nothing verified and no rule broken: the other node, so that one node's silence cannot switch the light client off (THE SECOND NODE, above)

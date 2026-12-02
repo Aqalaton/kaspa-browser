@@ -114,9 +114,12 @@ export async function sealApp(html) {
 export const FETCH_TIMEOUT_MS = 10000;          // a source that does not answer in this long is passed over
 
 /**
- * Fetch an app's bytes and accept them only if their SHA-256 is the record's. Sources, in turn: the record's Arweave gateways (`/raw/<id>`), then its
- * `mirrors`: copies at any address (relative ones are read against `base`, the browser's own page). The hash check is what makes a copy as good as
- * Arweave: a source is never trusted, only the bytes it hands over, and a wrong byte is refused. Resolves to { text, source }.
+ * Fetch an app's bytes and accept them only if their SHA-256 is the record's. Sources: the record's Arweave gateways (`/raw/<id>`) and its `mirrors`
+ * (copies at any address; relative ones are read against `base`, the browser's own page). The hash check is what makes a copy as good as Arweave: a
+ * source is never trusted, only the bytes it hands over, and a wrong byte is refused. Resolves to { text, source }.
+ * ALL AT ONCE (2 Dec 2026): the sources were asked in turn, each given FETCH_TIMEOUT_MS, so one slow gateway cost ten seconds before the copy served
+ * with the page (a millisecond away) was asked. Now every source is asked at once and the first whose bytes match the record's hash wins (the rest
+ * are aborted); a source that fails or serves other code is passed over as before. Which source wins changes nothing: only matching bytes are used.
  */
 export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = () => {}, base = typeof document !== 'undefined' ? document.baseURI : undefined, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(String(rec.arweave))) throw new Error('the record names no Arweave item');
@@ -124,22 +127,26 @@ export async function fetchApp(rec, { fetchFn = (...a) => fetch(...a), onTry = (
   const gateways = Array.isArray(rec.gateways) && rec.gateways.length ? rec.gateways : DEFAULT_GATEWAYS;
   const sources = [...gateways.map(g => ({ url: g + '/raw/' + rec.arweave, label: new URL(g).host })),
     ...(Array.isArray(rec.mirrors) ? rec.mirrors : []).map(m => { const u = new URL(m, base); return { url: u.href, label: u.host + ' (a copy)' }; })];
-  const why = [];
-  for (const { url, label } of sources) {
-    const stop = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = stop && setTimeout(() => stop.abort(), timeoutMs);
+  const why = new Array(sources.length).fill(null);
+  const stops = sources.map(() => (typeof AbortController !== 'undefined' ? new AbortController() : null));
+  onTry(sources.map(s => s.label).join(', '));
+  const one = async ({ url, label }, i) => {
+    const stop = stops[i], timer = stop && setTimeout(() => stop.abort(), timeoutMs);
     try {
-      onTry(label);
       const r = await fetchFn(url, { cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) });
-      if (!r.ok) { why.push(label + ': ' + r.status); continue; }
+      if (!r.ok) throw new Error(String(r.status));
       const bytes = new Uint8Array(await r.arrayBuffer());
-      if (bytes.length > APP_MAX_BYTES) { why.push(label + ': too big'); continue; }
+      if (bytes.length > APP_MAX_BYTES) throw new Error('too big');
       const h = await sha256Hex(bytes);
-      if (h !== rec.sha256) { why.push(label + ': the code does not match its record (sha256 ' + h.slice(0, 10) + '...)'); continue; }
+      if (h !== rec.sha256) throw new Error('the code does not match its record (sha256 ' + h.slice(0, 10) + '...)');
       return { text: new TextDecoder().decode(bytes), source: label };
-    } catch (e) { why.push(label + ': ' + (e && e.name === 'AbortError' ? 'no answer in ' + timeoutMs / 1000 + ' s' : String((e && e.message) || e).slice(0, 60))); }
+    } catch (e) { why[i] = label + ': ' + (e && e.name === 'AbortError' ? 'no answer in ' + timeoutMs / 1000 + ' s' : String((e && e.message) || e).slice(0, 60)); throw e; }
     finally { if (timer) clearTimeout(timer); }
-  }
-  throw new Error('could not get the app: ' + why.join('; '));
+  };
+  let got;
+  try { got = await Promise.any(sources.map(one)); } catch { throw new Error('could not get the app: ' + why.filter(Boolean).join('; ')); }
+  for (const s of stops) try { if (s) s.abort(); } catch { /* done */ }   // the others are no longer needed
+  return got;
 }
 
 /** This browser's names end in NAME_END (decided 29 Nov 2026). KNS owns `.kas` and dotk.name `.k`: those are other registries, never guessed at. */
