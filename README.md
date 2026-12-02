@@ -336,10 +336,13 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   long ago that was. After more than about a day away nodes may no longer keep the blocks it starts from; the page then says so, and Reset
   chain checks is the deliberate way back to the weaker two-node check.
 - **Data availability.** Nodes keep about thirty hours of blocks, so an app whose start is older can be rebuilt only from a source that kept its
-  whole history: a lane feed that has run since the start, or a **lane archive** on Arweave that the record lists (`lane.archives`:
-  `[{ gateway, by: [Kaspa addresses] }]`; `src/chain/lanearchive.js`, the reader of KaspaVerse's archive format, read after the feeds and checked
-  exactly as a feed). The canvas has no archive yet, and its only feed is a quick tunnel on one machine: when it is down, the browser reads from a
-  node, which no longer has the canvas's start (older than thirty hours), so the canvas cannot be rebuilt from its start.
+  whole history: a lane feed that has run since the start, or a **lane archive** that the record lists (`lane.archives`; `src/chain/lanearchive.js`,
+  the reader of KaspaVerse's archive format, read after the feeds and checked exactly as a feed). An archive is on Arweave
+  (`{ gateway, by: [Kaspa addresses] }`) or in a public git repository read through raw.githubusercontent.com, the only GitHub host the page
+  reads (`{ index: "https://raw.githubusercontent.com/<owner>/<repo>/<branch>/lanes/<subnetwork id>/index.json", by: [...] }`; the free one is
+  [kaspabrowser/lane-archive](https://github.com/kaspabrowser/lane-archive), written by `tools/archive-github.mjs`, which only adds items). Items
+  whose blocks no node kept any more when they were written carry no lane proof (`end: null`): their history rests on the archive alone and is
+  marked unproven, as a feed's would be. The retired first canvas lane (`73fac52e…`, 16 paints) is kept there that way.
 - Items on Arweave's testnet may not be kept for ever.
 - **Quiet lanes split into stretches.** A lane quiet for more than about 12 hours starts a new stretch, and a stretch older than nodes keep is
   `unproven`. `tools/keepalive.mjs` sends a minimal `{ t: 'keepalive' }` order into a lane every 6 hours (at most 11) so it stays one stretch. It

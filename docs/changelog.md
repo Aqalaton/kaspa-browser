@@ -3,6 +3,19 @@
 What changed in the Kaspa Browser between drafts of its paper, review round by review round. Commits after `41be657` are not yet on GitHub;
 the paper's Appendix B says which claims rest on them. Newest first.
 
+## Lane archive on GitHub (2 Dec 2026)
+
+- **Archives in a git repository** (`lanearchive.js` createGithubArchiveReader, `tools/archive-github.mjs`): a record may list
+  `{ index: "https://raw.githubusercontent.com/<owner>/<repo>/<branch>/lanes/<subnetwork id>/index.json", by: [...] }` in `lane.archives`.
+  Only raw.githubusercontent.com is read (the page's policy sets no connect-src, so nothing else changes there). The index only lists items;
+  each is opened and checked as one from Arweave, and its file must hash to the id the index gives. Its `seen` block is passed on as a feed
+  passes on its newest chain block, so a lane with only an archive reads on from a block nodes keep. The Arweave and GitHub readers share one core.
+- **Unproven items** (`end: null`): for blocks no node keeps any more no lane proof can be had; such an item is read with its blocks
+  checked as a feed's and nothing more, and the lane checks mark its history unproven.
+- The free archive is github.com/kaspabrowser/lane-archive (no Pages). It holds the retired first canvas lane's 16 paints.
+- Tests (`test/archive.test.mjs`, on that real history): a GitHub-served archive is read, a tampered item is refused (file, index, key), and
+  a lane whose feed is down and whose start nodes no longer keep opens from the archive alone with its history marked unproven.
+
 ## Round 25 (1 Dec 2026): `85c244d` and the commit adding this entry
 
 A code-checked final review ("close, not ready") with one blocking disclosure.
