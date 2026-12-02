@@ -129,5 +129,135 @@ const refusal = async (bytes, opts = {}) => { try { await openArchiveItem(bytes,
   ok(!!e2 && e2.lie && /does not name/.test(e2.message), '...and the reader trusts no writer: the same item claimed by a key the record does not list is refused');
 }
 
+// ---- ON GITHUB (2 Dec 2026): an archive kept in a git repository and read through raw.githubusercontent.com (createGithubArchiveReader), on REAL
+// testnet-10 history: the retired canvas lane's 16 lane blocks (test/fixtures/canvas-old-lane.json.gz), which no node keeps any more, so its items
+// are UNPROVEN (end: null). Written here as tools/archive-github.mjs writes them, signed by a test key.
+const GH = await import('../src/chain/lanearchive.js');
+const { laneKeyOf, createLaneFeedRpc } = await import('../src/chain/lanefeed.js');
+const fx = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, 'test/fixtures/canvas-old-lane.json.gz'))).toString('utf8'));
+const RAW = 'https://raw.githubusercontent.com/kaspabrowser/lane-archive/main/lanes/' + fx.sub + '/';
+const INDEX = RAW + 'index.json';
+{
+  const good = { created: GAME, lane: { archives: [{ index: INDEX, by: [archiver.addr] }] } };
+  const a = GH.archivesOf(good);
+  ok(a.length === 1 && a[0].index === INDEX && !a[0].gateway && a[0].game === GAME, 'a record may list an archive on GitHub by its index.json on raw.githubusercontent.com');
+  const bad = ['https://github.com/kaspabrowser/lane-archive/blob/main/lanes/x/index.json', 'http://raw.githubusercontent.com/a/b/main/index.json',
+    'https://raw.githubusercontent.com.evil.example/a/b/main/index.json', 'https://gist.githubusercontent.com/a/b/raw/index.json', 'https://raw.githubusercontent.com/a/b/main/x/../index.json',
+    'https://raw.githubusercontent.com/a/b/main/lanes/other.json', 'https://evil.example/raw.githubusercontent.com/a/b/main/index.json', 'https://raw.githubusercontent.com/a/b/main/index.json?x=1'];
+  ok(bad.every(u => GH.archivesOf({ created: GAME, lane: { archives: [{ index: u, by: [archiver.addr] }] } }).length === 0),
+    '...and nothing else: not github.com, http, a look-alike host, another githubusercontent host, a path climbing out, another file, or a query');
+  let threw = null; try { GH.createGithubArchiveReader({ kaspa: k, index: 'https://example.com/index.json', game: GAME, sub: SUB, trusted: [archiver.addr], kaspaVerify }); } catch (e) { threw = e; }
+  ok(!!threw, 'the reader itself refuses an index anywhere but raw.githubusercontent.com');
+}
+// the items, cut where the lane restarts (only an item's first block may), and an index, as tools/archive-github.mjs writes them
+async function writeGithubArchive({ signer = archiver, blocks = fx.blocks } = {}) {
+  const laneKey = laneKeyOf(k, fx.sub), groups = [];
+  let cur = null, g = [];
+  for (const b of blocks) {
+    if (g.length && (!cur || BigInt(cur.blue) < BigInt(b.blueScore) - 432000n)) { groups.push(g); g = []; }
+    g.push(b); cur = GH.rebuildArchive(k, laneKey, cur, [b]);
+  }
+  groups.push(g);
+  const files = new Map(), items = [];
+  let startLane = null, after = { hash: fx.startHash, daa: fx.startDaa }, prev = null;
+  for (const [n, grp] of groups.entries()) {
+    const lane = GH.rebuildArchive(k, laneKey, startLane, grp), last = grp[grp.length - 1];
+    const w = await GH.writeArchiveItem({ kaspa: k, privateKey: signer.hex, by: signer.addr, game: GAME, sub: fx.sub, n, prev, after, startLane, blocks: grp, end: null, lane });
+    const id = hexOf(sha256(w.bytes)), file = grp[0].daaScore + '-' + last.daaScore + '.json.gz';
+    files.set(RAW + file, w.bytes);
+    items.push({ n, id, file, prev, after, lastHash: last.hash, lastDaa: String(last.daaScore), proven: false });
+    prev = id; startLane = lane; after = { hash: last.hash, daa: String(last.daaScore) };
+  }
+  const index = { v: 1, sub: fx.sub, world: GAME, start: { hash: fx.startHash, daa: fx.startDaa }, by: [signer.addr], items, seen: { hash: fx.seen.hash, daa: String(fx.seen.daaScore) } };
+  files.set(INDEX, new TextEncoder().encode(JSON.stringify(index)));
+  return { files, index, groups };
+}
+const served = files => async u => { const b = files.get(String(u)); return b ? { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer } : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }; };
+const ghReader = (files, opts = {}) => GH.createGithubArchiveReader({ kaspa: k, index: INDEX, game: GAME, sub: fx.sub, trusted: [archiver.addr], kaspaVerify, targetOk: () => true, fetchFn: served(files), ...opts });
+const gh = await writeGithubArchive();
+{
+  const r = ghReader(gh.files);
+  const a = await r.answer([fx.startHash], Number(fx.startDaa));
+  const lane = a.blocks.filter(b => b.txs.length), tail = a.blocks[a.blocks.length - 1];
+  ok(gh.groups.length === 2 && lane.length === 16 && lane.map(b => b.hash).join() === fx.blocks.map(b => b.hash).join() && r.stats.items === 2 && r.stats.unproven === 2 && r.stats.refused === 0,
+    'GITHUB: the reader accepts the items served from raw.githubusercontent.com: 16 real lane blocks in ' + gh.groups.length + ' items (the lane restarts once), both unproven (no lane proof can be had for them)');
+  ok(!tail.txs.length && tail.hash === fx.seen.hash && r.url === 'archive:' + INDEX, '...and ends with the newest chain block its writer saw (`seen`), as a feed ends, so the lane is read on from a block nodes keep');
+  let e2 = null; try { await r.answer([lane[15].hash, fx.seen.hash]); } catch (x) { e2 = x; }
+  ok(e2 && e2.status === 404, '...after which the archive says it ends (404): the source moves on to the node');
+  // the same blocks pass a feed's checks: ids, senders, mining proofs (orders from outside coins with no parent path: old, so taken on work alone)
+  const f = createLaneFeedRpc({ kaspa: k, url: r.url, subnetworkId: fx.sub, network: NET, fetchImpl: r.fetchImpl, start: { hash: fx.startHash, daa: fx.startDaa }, targetOk: () => true, olderThanKept: async () => true });
+  const v = await f.getVirtualChainFromBlockV2({ startHash: fx.startHash });
+  ok(v.chainBlockAcceptedTransactions.filter(c => c.laneCtx).length === 16 && f.stats.txs === 16 && f.stats.mined + f.stats.chained === 16, '...and read as a feed, all 16 orders pass the feed checks (ids; senders proven mined or by an earlier lane coin): ' + JSON.stringify({ mined: f.stats.mined, chained: f.stats.chained }));
+}
+{
+  // TAMPERED: one paint's colour changed in an item's file, the index left as it was
+  const tamper = bytes => { const o = JSON.parse(zlib.gunzipSync(Buffer.from(bytes)).toString('utf8')); o.content = o.content.replace('"payload":"504d4d4f317b2274223a227061696e74222c2278223a372c2279223a372c2263223a317d"', '"payload":"504d4d4f317b2274223a227061696e74222c2278223a372c2279223a372c2263223a327d"'); return Uint8Array.from(zlib.gzipSync(JSON.stringify(o))); };
+  const f0 = RAW + gh.index.items[0].file, bad = tamper(gh.files.get(f0));
+  ok(new TextDecoder().decode(zlib.gunzipSync(bad)) !== new TextDecoder().decode(zlib.gunzipSync(gh.files.get(f0))), '(the tampered item differs)');
+  const files1 = new Map(gh.files); files1.set(f0, bad);
+  const r1 = ghReader(files1);
+  let e1 = null; try { await r1.answer([fx.startHash], Number(fx.startDaa)); } catch (x) { e1 = x; }
+  ok(e1 && e1.status === 409 && r1.stats.refused === 1 && r1.stats.items === 0, 'GITHUB: a TAMPERED item (its file no longer the one the index names) is refused, and no block of it is read');
+  // ... and with the index changed to name the tampered file: its signature no longer checks
+  const files2 = new Map(files1), idx2 = JSON.parse(JSON.stringify(gh.index));
+  idx2.items[0].id = hexOf(sha256(bad)); idx2.items[1].prev = idx2.items[0].id;
+  files2.set(INDEX, new TextEncoder().encode(JSON.stringify(idx2)));
+  const logs = [], r2 = ghReader(files2, { log: m => logs.push(m) });
+  let e3 = null; try { await r2.answer([fx.startHash], Number(fx.startDaa)); } catch (x) { e3 = x; }
+  ok(e3 && e3.status === 409 && r2.stats.refused === 1 && logs.some(m => /signature/.test(m)), '...and so is one whose index was changed to match it: the item\'s signature no longer checks');
+  // ... and items a key the record does not name wrote, under the same index address
+  const other = await writeGithubArchive({ signer: stranger });
+  const r3 = ghReader(other.files);
+  let e4 = null; try { await r3.answer([fx.startHash], Number(fx.startDaa)); } catch (x) { e4 = x; }
+  ok(e4 && r3.stats.refused === 1, '...and so is an archive written by a key the record does not name');
+}
+
+// ---- THE LANE OPENS FROM THE ARCHIVE ALONE: its feed down, its start long pruned. hostLane with a canvas-like record listing the GitHub archive; a mock
+// node that keeps nothing older than its pruning point and answers from the archive's `seen` block on. The app must open with all 16 paints marked unproven.
+{
+  const { hostLane } = await import('../src/browser/host.js');
+  const { txHash, merkleRoot } = await import('../src/chain/txproof.js');
+  const ZERO = '00'.repeat(32), TIP_DAA = 638944699n, PP_DAA = 637622936n, PP = 'ab'.repeat(32);
+  const sink = (() => {
+    const hashMerkleRoot = merkleRoot([].map(txHash));
+    for (let nonce = 0n; nonce < 5000n; nonce++) {
+      const f = { version: 1, parentsByLevel: [[ZERO]], hashMerkleRoot, acceptedIdMerkleRoot: ZERO, utxoCommitment: ZERO, timestamp: 1700000000000n, bits: 0x207fffff, nonce, daaScore: TIP_DAA, blueWork: '00', blueScore: TIP_DAA - 100n, pruningPoint: ZERO };
+      const H = new k.Header(f), [work] = new k.PoW(H).checkWork(nonce);
+      if (work) return { hash: H.finalize(), header: { ...f, timestamp: '1700000000000', nonce: String(nonce), daaScore: String(TIP_DAA), blueScore: String(TIP_DAA - 100n) } };
+    }
+    throw new Error('could not mine a test block');
+  })();
+  const cannotFind = h => new Error('RPC Server (remote error) -> cannot find header ' + h);
+  const asked = [];
+  const node = { url: 'wss://node.test',
+    getBlockDagInfo: async () => ({ virtualDaaScore: String(TIP_DAA), pruningPointHash: PP }),
+    getSink: async () => ({ sink: sink.hash }),
+    getBlock: async ({ hash }) => {
+      if (hash === sink.hash) return { block: { header: sink.header, verboseData: { selectedParentHash: 'ef'.repeat(32), isChainBlock: true } } };
+      if (hash === PP) return { block: { header: { daaScore: String(PP_DAA) }, verboseData: { isChainBlock: true } } };
+      throw cannotFind(hash);
+    },
+    getVirtualChainFromBlockV2: async ({ startHash }) => { asked.push(startHash); if (startHash === fx.seen.hash) return { removedChainBlockHashes: [], chainBlockAcceptedTransactions: [] }; throw cannotFind(startHash); },
+    getVirtualChainFromBlock: async ({ startHash }) => { throw cannotFind(startHash); },
+    getSeqCommitLaneProof: async () => { throw new Error('RPC Server (remote error) -> cannot find header'); },
+  };
+  const realFetch = globalThis.fetch, feedAsked = [];
+  globalThis.fetch = async (u, opt) => { if (String(u).startsWith('https://feed-down.test')) { feedAsked.push(String(u)); throw new TypeError('fetch failed'); } return served(gh.files)(u, opt); };
+  const rec = { network: NET, created: GAME, startHash: fx.startHash, startDaa: fx.startDaa, readerRules: 3,
+    lane: { subnetworkId: fx.sub, start: null, feeds: ['https://feed-down.test'], archives: [{ index: INDEX, by: [archiver.addr] }], unprovenHistory: 'tolerate', plain: true } };
+  const posts = [], statuses = [];
+  let h = null, err = null;
+  try { h = await hostLane({ kaspa: k, rpc: node, rec, post: m => posts.push(m), onStatus: s => statuses.push(s), witness: false, reference: null }); } catch (e) { err = e; }
+  globalThis.fetch = realFetch;
+  ok(h && !err && feedAsked.length > 0, 'ARCHIVE ONLY: the feed is down and nodes no longer keep the lane\'s start, yet the app opens from the GitHub archive' + (err ? ' (it failed: ' + err.message + ')' : ''));
+  const reset = posts.find(m => m.type === 'reset');
+  ok(!!reset && reset.events.length === 16 && reset.events.every(e => e.p === 'unproven'), '...the app is sent all 16 real paints, each marked p "unproven"' + (reset ? ' (' + reset.events.length + ' events, p: ' + [...new Set(reset.events.map(e => e.p))].join('/') + ')' : ''));
+  const hi = h && h.stats.history;
+  ok(h && !h.stats.lie && statuses.some(s => s.source === 'archive' && /replaying/.test(s.phase || '')) && hi && hi.bad === 0 && hi.gone === hi.stretches && hi.stretches >= 2,
+    '...not halted, the bar says the history is read from the archive (then the node, from `seen`), and the history check marks every stretch "gone" (unproven), none "bad"' + (h ? ' (' + JSON.stringify({ lie: h.stats.lie, source: h.stats.source, history: hi && { stretches: hi.stretches, gone: hi.gone, bad: hi.bad } }) + ')' : ''));
+  ok(asked.length >= 1 && asked.every(x => x === fx.seen.hash), '...and the node is asked to list the chain only from the archive\'s `seen` block, never from a block it no longer keeps');
+  if (h) h.stop();
+}
+
 console.log(fails ? fails + ' FAILED' : 'all lane archive checks passed');
 process.exit(fails ? 1 : 0);

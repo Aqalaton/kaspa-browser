@@ -5,7 +5,7 @@ import { EASY_FACTOR } from '../chain/headers.js';
 import { tipsReference } from '../chain/reference.js';
 import { createLaneReplay } from '../lane/replay.js';
 import { readerRulesOf } from '../lane/readerrules.js';
-import { createArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
+import { createArchiveReader, createGithubArchiveReader, archivesOf, kaspaVerifier } from '../chain/lanearchive.js';
 import { diffEvents, stateView, KB } from './protocol.js';
 
 /**
@@ -782,9 +782,11 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   if (refTarget === null) throw new Error("no node gave a tip that checks out, so the chain's difficulty is unknown: reload to try other nodes");
   const targetTimer = setInterval(refreshTarget, 60000);
   const targetOk = t => (refTarget === null ? null : t <= refTarget * EASY_FACTOR);
-  // after the feeds, the lane archives on Arweave the record lists (src/chain/lanearchive.js): read as feeds, checked as feeds, for a history older than
-  // the feeds and the nodes remember. Then the node.
-  const archives = archivesOf(rec).map(a => createArchiveReader({ kaspa, gateway: a.gateway, game: a.game, app: a.app, sub, trusted: a.trusted, kaspaVerify: kaspaVerifier(kaspa), targetOk, log }));
+  // after the feeds, the lane archives the record lists, on Arweave or GitHub (src/chain/lanearchive.js): read as feeds, checked as feeds, for a history
+  // older than the feeds and the nodes remember. Then the node.
+  const archives = archivesOf(rec).map(a => (a.index
+    ? createGithubArchiveReader({ kaspa, index: a.index, game: a.game, sub, trusted: a.trusted, kaspaVerify: kaspaVerifier(kaspa), targetOk, log })
+    : createArchiveReader({ kaspa, gateway: a.gateway, game: a.game, app: a.app, sub, trusted: a.trusted, kaspaVerify: kaspaVerifier(kaspa), targetOk, log })));
   const sources = [...feeds, ...archives.map(r => ({ url: r.url, fetchImpl: r.fetchImpl }))];
   // an app whose record says `lane.senders: "work"` (one that grants nothing by sender; since the twentieth review not the canvas, whose published
   // rules start a cooldown by sender) takes senders proven by a mining header's work alone
@@ -796,7 +798,7 @@ export async function hostLane({ kaspa, rpc, rec, post, onStatus = () => {}, log
   const src = sources.length ? createLaneSource({ kaspa, node: rpc, feeds: sources, subnetworkId: sub, network: rec.network, start: { hash: rec.startHash, daa: rec.startDaa }, targetOk, workSenders, olderThanKept, log }) : rpc;
   const unlinkedNow = () => (src.stats && src.stats.feeds ? src.stats.feeds.reduce((n, f) => n + (f.unlinked || 0), 0) : 0);
   // where the lane is read from NOW: a feed, an archive, or the node (after every feed and archive failed or lied: createLaneSource falls back by itself)
-  const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^arweave:/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
+  const source = () => (src === rpc || (src.stats && src.stats.using === 'node') ? 'node' : /^(arweave|archive):/.test(String((src.stats && src.stats.using) || '')) ? 'archive' : 'feed');
   const stats = { readerRules: { version: rr.version, pinned: rr.pinned, warn: rr.warn || null, old: rr.old || null }, onThrow: onThrowOf(rec), skipped: 0, source: source(), laneCheck: null, lie: null, tick: null, events: 0, feedDropped: 0 };
   // THE WATCHDOG (above): every reset, batch and tick posted to the box must be answered in time, once its library said it answers
   const wd = createWatchdog({ ...(timers ? { timers } : {}), onStuck: why => { stats.stuck = why; halt(why + '. It is stopped and its frame closed; a reload replays it (and stops at the same order on every device if the rules loop on it)', 'app'); } });
