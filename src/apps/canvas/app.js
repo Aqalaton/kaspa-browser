@@ -45,8 +45,11 @@ for (let c = 0; c < COLOURS; c++) {
 const short = a => a.slice(0, 14) + '...' + a.slice(-5);
 const info = () => {
   const s = r.state;
-  $('info').textContent = s ? 'tick ' + s.tick + ' | ' + Object.keys(s.cells).length + ' cells | ' + Object.keys(s.last).length + ' painting now' + (me ? ' | you: ' + short(me) : ' | watching') : 'waiting for the lane...';
-  $('login').style.display = me ? 'none' : '';
+  // (3 Dec 2026) written only when it changes: a write each frame made the page lay itself out each frame (about 60 a second while a paint showed)
+  const text = s ? 'tick ' + s.tick + ' | ' + Object.keys(s.cells).length + ' cells | ' + Object.keys(s.last).length + ' painting now' + (me ? ' | you: ' + short(me) : ' | watching') : 'waiting for the lane...';
+  if ($('info').textContent !== text) $('info').textContent = text;
+  const show = me ? 'none' : '';
+  if ($('login').style.display !== show) $('login').style.display = show;
 };
 
 // When the person may paint next. The rules count the cooldown in lane ticks from the last paint they took, and a paint lands at a tick no earlier
@@ -122,8 +125,10 @@ function draw() {
     if (!b) { b = el('div', 'mark'); b.dataset.id = p.id; marks.append(b); }
     const label = (st.kind === 'ok' ? '✓ ' : st.kind === 'no' ? '✕ ' : '') + st.text;
     if (b.textContent !== label) b.textContent = label;
-    b.className = 'mark ' + st.kind + (p.y < 6 ? ' below' : '') + (p.x < 10 ? ' left' : p.x > SIZE - 11 ? ' right' : '');
-    b.style.left = ((p.x + 0.5) / SIZE * 100) + '%'; b.style.top = ((p.y + (p.y < 6 ? 1 : 0)) / SIZE * 100) + '%';
+    const cls = 'mark ' + st.kind + (p.y < 6 ? ' below' : '') + (p.x < 10 ? ' left' : p.x > SIZE - 11 ? ' right' : ''), left = ((p.x + 0.5) / SIZE * 100) + '%', top = ((p.y + (p.y < 6 ? 1 : 0)) / SIZE * 100) + '%';
+    if (b.className !== cls) b.className = cls;                // (only on a change: see info)
+    if (b.style.left !== left) b.style.left = left;
+    if (b.style.top !== top) b.style.top = top;
   }
   for (const b of [...marks.children]) if (!live.has(Number(b.dataset.id))) b.remove();
 }
@@ -175,7 +180,8 @@ let lastView = 0, lastVersion = -1;
   const q = queued();
   if (q && g.ok && me) sendPaint(q);
   const anyLive = sent.some(shown);
-  if (anyLive) { ants = (now / 80) % 6; dirty = true; }
+  // the dashed border of a paint on its way steps every 80 ms: the board is drawn again then, not every frame (3 Dec 2026)
+  if (anyLive) { const a = Math.floor(now / 80) % 6; if (a !== ants) { ants = a; dirty = true; } }
   if (dirty) { dirty = false; draw(); info(); list(); }
   requestAnimationFrame(frame);
 })();

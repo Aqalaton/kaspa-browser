@@ -49,6 +49,10 @@ export const WORK_SLACK = 4n;                // honest hash rate may fall to a q
 export const CHAIN_SHARE = 0.5;              // share of the DAA blocks that are selected-chain blocks (testnet-10, measured 30 Nov 2026: 0.52)
 export const STRETCH_MS = 60000;             // the dense stretch below the tip: about 330 chain blocks on testnet-10
 export const FRESH_MS = 180000;              // the tip must be this recent by the page's clock
+// THE TIP STILL MOVES (3 Dec 2026): the newest blocks of a verified run were the tip when verified, and testnet-10 reorganises its tip every few
+// seconds. A block within this many DAA of the run's newest that the run does not list may have replaced one of them on an honest chain: onChain
+// says 'unknown' there (judged by the verified target, as between passes), not 'no', which halted apps. A minute: as deep as save()'s anchor.
+export const TIP_UNSETTLED_DAA = 600n;
 export const LEVEL_COUNT = 40;               // the work proof counts between this and twice this many level-mu blocks (Poisson: an honest chain falls
                                              // below a quarter of its expected count about once in 10^9)
 export const MIN_COUNT = 24;                 // fewer than this counted is too noisy to judge (the walk drops a level)
@@ -514,7 +518,8 @@ export function saveAnchor(storage, network, a) {
  *                 too little work since the anchor, which an honest drop in hash rate also does: shortError): nothing is known
  *                 meanwhile. It is tried again after RETRY_MS, doubling up to `reverifyMs` (30 s, 1, 2, 4, 8, then every 10 min), from the last block it
  *                 verified, and is 'verified' again once a check passes.
- * onChain(hash, daa?): 'yes' (a verified chain block), 'no' (its DAA score is inside a densely verified range and it is not on it), 'unknown'.
+ * onChain(hash, daa?): 'yes' (a verified chain block), 'no' (its DAA score is inside a densely verified range, more than TIP_UNSETTLED_DAA below the
+ *                 run's newest block, and it is not on it), 'unknown'.
  *
  * THE SECOND NODE (ninth review, 1 Dec 2026). A first node that stays silent made the client 'unavailable', and the page fell back to the weaker two-node
  * reference: so a dishonest first node could switch the light client off by not answering. `fallback()` gives another block source (the page's second
@@ -687,7 +692,7 @@ export function createLightClient({ kaspa, source, anchors, network = 'testnet-1
     if (passes.some(p => p.hashes.has(h))) return 'yes';
     if (daa === null) return 'unknown';
     const d = BigInt(daa);
-    return run.covers(d) || passes.some(p => d >= p.lo && d <= p.hi) ? 'no' : 'unknown';
+    return (run.covers(d) && d <= run.last.daa - TIP_UNSETTLED_DAA) || passes.some(p => d >= p.lo && d <= p.hi) ? 'no' : 'unknown';   // (THE TIP STILL MOVES)
   }
   /** The next step: follow (live, verified), re-check (default, verified), or try again with back-off (unavailable, or never verified). */
   function schedule() {

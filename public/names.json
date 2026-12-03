@@ -4,9 +4,9 @@
   "canvas": {
    "title": "Kaspa Canvas",
    "about": "a shared pixel canvas: one cell every 6 seconds",
-   "sha256": "37561204ba49af948e77163d1d37d3fffac83612114f4f22ea23cb7dcfc81603",
+   "sha256": "cc05821de118274bd3076255c529837f94dca2c46d852c1c99abbb3d0aeb0dd7",
    "mirrors": [
-    "apps/37561204ba49af948e77163d1d37d3fffac83612114f4f22ea23cb7dcfc81603.html"
+    "apps/cc05821de118274bd3076255c529837f94dca2c46d852c1c99abbb3d0aeb0dd7.html"
    ],
    "network": "testnet-10",
    "created": "2026-12-02T17:02:05.132Z",

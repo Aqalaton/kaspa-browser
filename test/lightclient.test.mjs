@@ -112,9 +112,17 @@ const easy = (t, x) => LC.bitsOfTarget(t * x);
 }
 {
   // a header off the chain: a real block of the recording that is not a chain block, inside the range the light client verified
-  const off = [...d.blocks.entries()].find(([h, b]) => b.verbose && !b.verbose.chain && client.run && client.run.covers(b.header.daaScore) && !client.run.has(h));
+  const settled = b => BigInt(b.header.daaScore) <= client.run.last.daa - LC.TIP_UNSETTLED_DAA;
+  const off = [...d.blocks.entries()].find(([h, b]) => b.verbose && !b.verbose.chain && client.run && client.run.covers(b.header.daaScore) && !client.run.has(h) && settled(b));
   ok(!!off && client.onChain(off[0], off[1].header.daaScore) === 'no', 'a real block off the selected chain, inside the verified range: onChain says "no" (a lane proof there is refused)');
   ok(client.onChain(chain[chain.length - 10].hash, chain[chain.length - 10].daa) === 'yes', '...and a chain block says "yes"');
+  // THE TIP STILL MOVES (3 Dec 2026): the verified run reaches the tip as it was when verified, and testnet-10 reorganises its newest blocks every few
+  // seconds. A block that replaced one of them is on the node's chain but not in the run: "no" there halted the canvas ("the app's data failed a
+  // safety check") on an honest chain. Within TIP_UNSETTLED_DAA of the run's newest block, a block the run does not list is "unknown".
+  const tipDaa = client.run.last.daa, other = 'ab'.repeat(32);
+  ok(client.onChain(other, tipDaa - 3n) === 'unknown', 'a block the run does not list, 3 DAA below its newest (a reorganised tip): "unknown", not "no"');
+  ok(client.onChain(other, tipDaa - LC.TIP_UNSETTLED_DAA + 1n) === 'unknown', '...and just inside the unsettled margin');
+  ok(client.onChain(other, tipDaa - LC.TIP_UNSETTLED_DAA) === (client.run.covers(tipDaa - LC.TIP_UNSETTLED_DAA) ? 'no' : 'unknown'), '...while at the margin and below, inside the verified range, it is "no" as before');
   // a real block presented as the next chain block although its selected parent is another
   const r = runTo(600), notChild = chain[602];
   ok(/previous chain block/.test(r.add(notChild, notChild.verbose) || ''), 'a chain block that does not name the previous one as its selected parent is refused (no skipping blocks)');
