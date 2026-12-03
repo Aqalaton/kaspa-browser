@@ -8,6 +8,7 @@
 //   waitFor      wait for signGate to say go on, with a time limit, a cancel and a tick for the dialog
 
 export const HOLD_WAIT_MS = 90000;     // how long a request to sign waits in the "Almost ready" dialog before giving up with a next step
+export const HOLD_QUIET_MS = 1500;    // a wait shorter than this shows no dialog (3 Dec 2026: the lane check catching up on a paint's block takes ~0.5 s, and the dialog flashed every minute or two)
 
 /** Seconds as a person reads them: "0.4 s", "12 s", "1 min 5 s". */
 export function fmtSecs(ms) {

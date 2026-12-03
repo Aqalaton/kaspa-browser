@@ -10,7 +10,7 @@ import { loadKaspa } from '../src/chain/sdk.js';
 import { showLogin } from '../src/browser/login.js';
 import { readLaneTx, SIGNER_PROTOCOL } from '../src/signer/txcheck.js';
 import { visible, secretInOrder } from '../src/browser/protocol.js';
-import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from '../src/browser/grant.js';
+import { grantAllow, grantBytes, grantCovers, grantText, newTotal, unseenRefusal, unseenTake, unseenSettle } from '../src/browser/grant.js';
 import { armButtons } from '../src/browser/arm.js';
 import { processRisk, unseenAllowed } from '../src/browser/engine.js';
 // NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (engine.js unseenAllowed, eighteenth review): where this window may share a process with
@@ -101,14 +101,14 @@ async function sign(m) {
   try { r = readLaneTx(m.tx, { spk: mySpk, lane: /^[0-9a-f]{40}$/i.test(String(m.lane)) ? m.lane : null }); }
   catch (e) { return { error: 'the signer refused it: ' + e.message }; }
   const app = String(m.app || '').slice(0, 40).replace(/[^\w.-]/g, '');
-  const gk = r.lane, g = UNSEEN_OK ? grants.get(gk) : null, bytes = orderBytes(r.order);
+  const gk = r.lane, g = UNSEEN_OK ? grants.get(gk) : null, bytes = grantBytes(g, r.order);
   const covered = grantCovers(g, r.order.t), secret = covered ? secretInOrder(r.order) : null, limit = covered && !secret ? unseenRefusal(g, total, Date.now(), r.fee, bytes) : null;
   let unseen = false;
   if (!covered || secret || limit) {
     const note = secret ? 'Shown although you said not to ask again: ' + secret + '. Never type your secret phrase or key into an app.' : limit ? 'Shown although you said not to ask again: ' + limit + '.' : '';
     if (!(await ask(r, app, note))) return { error: 'you cancelled it' };
     if (!key) return { error: 'you logged out', code: 'closed' };
-    if (UNSEEN_OK && $('a-again').checked) { if (g && !grantRefusal(g, Date.now(), r.fee, bytes)) g.kinds.add(r.order.t); else grants.set(gk, newGrant(r.order.t, Date.now())); }
+    if (UNSEEN_OK && $('a-again').checked) grants.set(gk, grantAllow(g, r.order, Date.now(), r.fee));
   } else {
     // signed without showing: the fee is exact here (the transaction says it), so it is counted at once
     unseenSettle(g, total, unseenTake(g, total, Date.now(), r.fee, bytes), r.fee, { submitted: true });

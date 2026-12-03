@@ -358,6 +358,20 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   while (!(why = sendB(text, T0 + i * 7000, paint))) i++;
   ok(pb === 34 && i === Math.floor(G.GRANT_BYTES / pb) && /bytes you allowed/.test(why) && text.bytes <= G.GRANT_BYTES,
     'at most ' + G.GRANT_BYTES + ' bytes of order text per grant: ' + i + ' canvas paints of ' + pb + ' bytes, then the next is shown with the reason');
+  // ONLY WHAT CHANGES COUNTS: an order shaped like the one seen when ticking counts only its values' text
+  const seen = G.newGrant('paint', T0, { t: 'paint', x: 30, y: 7, c: 3 }), vb = G.grantBytes(seen, paint);
+  i = 0; const sendS = (g, now, o) => { const b = G.grantBytes(g, o), why = G.grantRefusal(g, now, undefined, b); if (why) return why; G.grantSettle(g, G.grantTake(g, now, undefined, b), FEE); return null; };
+  while (!(why = sendS(seen, T0 + i * 7000, paint))) i++;
+  ok(vb === 6 && i === Math.floor(G.GRANT_BYTES / vb) && /bytes you allowed/.test(why), 'paints shaped like the one seen count only their values (6 bytes): ' + i + ' of them, then shown again');
+  ok(G.grantBytes(seen, { t: 'paint', x: 1, y: 2, c: 3, note: 'hi' }) === G.orderBytes({ t: 'paint', x: 1, y: 2, c: 3, note: 'hi' })
+    && G.grantBytes(seen, { t: 'paint', x: '1', y: 2, c: 3 }) === G.orderBytes({ t: 'paint', x: '1', y: 2, c: 3 })
+    && G.grantBytes(seen, { t: 'paint', y: 2, x: 1, c: 3 }) === G.orderBytes({ t: 'paint', y: 2, x: 1, c: 3 })
+    && G.grantBytes(G.newGrant('paint', T0), paint) === pb,
+    'another key, another type, another key order, or a grant made without a seen order: the whole text counts');
+  const moved = G.grantAllow(seen, { t: 'paint', x: 1, y: 1, c: 1 }, T0 + 1);
+  ok(moved !== seen && moved.bytes === 0 && G.grantBytes(moved, paint) === 6, 'ticking again after the budget ran out starts a fresh grant that knows the shape');
+  const both = G.grantAllow(G.newGrant('paint', T0, paint), { t: 'say', s: 'hi' }, T0 + 1);
+  ok(both.kinds.has('say') && both.kinds.has('paint') && G.grantBytes(both, { t: 'say', s: 'abc' }) === 5, 'a second kind joins a grant that still holds, with its own shape');
   const leak = G.newGrant('say', T0), big = { t: 'say', s: 'x'.repeat(600) }, b64 = { t: 'say', s: Buffer.from('abandon '.repeat(24)).toString('base64').slice(0, 40) };
   ok(/bytes you allowed/.test(G.grantRefusal(leak, T0, undefined, G.orderBytes(big))), 'one order longer than the whole budget is always shown');
   let n = 0; while (!sendB(leak, T0 + n * 7000, b64)) n++;

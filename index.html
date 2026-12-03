@@ -89,6 +89,7 @@
   #w-msg { font-size: 12.5px; color: var(--dim); min-height: 1.3em; margin: 4px 0 0; }
   /* signing dialogs open at the top, over the browser's own bar; their approving buttons stay held (arm.js) until the pointer has moved onto them */
   #confirm, #kconfirm, #perm, #warn, #hold { margin: 10px auto auto; }
+  #c-againbox { align-items: flex-start; } #c-againbox input { margin-top: 3px; }
   dialog button:disabled { opacity: .45; cursor: not-allowed; }
   #nodesd { max-width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
   #n-list { display: grid; gap: 6px; margin: 8px 0; }
@@ -126,7 +127,7 @@
   <p id="c-process" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-secret" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-limit" class="bad" style="margin:0 0 6px" hidden></p>
-  <label id="c-againbox"><input type="checkbox" id="c-again"> Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 512 bytes of order text and 0.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. Within that, it can publish what you type into it without showing you: a key is only 32 bytes. Any order, even one you see, can carry a few bytes of it, so never type your key or secret phrase into an app. Its orders pay nobody: only the network fee.</label>
+  <label id="c-againbox"><input type="checkbox" id="c-again"> <span>Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 512 bytes of order text and 0.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. Within that, it can publish what you type into it without showing you: a key is only 32 bytes. Any order, even one you see, can carry a few bytes of it, so never type your key or secret phrase into an app. Its orders pay nobody: only the network fee.</span></label>
   <div class="row" id="c-grantrow" hidden><span class="dim" id="c-granted" style="font-size:12.5px">A second step, so that no stray click allows it:</span><button id="c-grant">Yes, don't ask again</button></div>
   <div class="row"><button id="c-no">Cancel</button><button id="c-ok" class="main">Sign and send</button></div>
   <p class="held" id="c-held"></p>

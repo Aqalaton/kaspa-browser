@@ -18,7 +18,7 @@ import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.j
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
-import { newGrant, grantCovers, grantRefusal, grantText, orderBytes, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
+import { grantAllow, grantBytes, grantCovers, grantText, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
 import { processWarning, signerWindowWarning, kasiaWarning, unseenAllowed } from './engine.js';
 import { readerRulesOf } from '../lane/readerrules.js';
 import { signWith } from './outside.js';
@@ -28,7 +28,7 @@ import { setSigMemo } from '../chain/sigcheck.js';
 import { signerWindow } from './popsigner.js';
 import { findExtensions, extensionWallet, offeredExtensions, KASTLE_DEV_KEY } from './extsigner.js';
 import { refuseFramed, refuseOpened } from './frameguard.js';
-import { loadSteps, createStepClock, stepsDone, plainNotes, signGate, waitFor, timeoutAdvice, refusalAdvice, stopText, fmtSecs, HOLD_WAIT_MS } from './ux.js';
+import { loadSteps, createStepClock, stepsDone, plainNotes, signGate, waitFor, timeoutAdvice, refusalAdvice, stopText, fmtSecs, HOLD_WAIT_MS, HOLD_QUIET_MS } from './ux.js';
 
 // NOT IN ANOTHER PAGE'S FRAME (frameguard.js, twentieth review): framed, the page shows only a link that opens it directly, and nothing else runs
 if (typeof window !== 'undefined' && refuseFramed(window, document)) throw new Error('framed by another page: the Kaspa Browser runs only in a tab of its own');
@@ -601,7 +601,7 @@ window.addEventListener('message', async e => {
     // With the signer window, the signer shows the order (read from the transaction itself) and keeps "don't ask again"; this page asks nothing.
     const viaWindow = !!(outside && outside.kind === 'window');
     // NO UNSEEN SIGNING WHERE THE BOX SHARES THE KEY'S PROCESS (engine.js unseenAllowed, eighteenth review): there no grant is honoured
-    const g = viaWindow || !UNSEEN_OK ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = orderBytes(order);
+    const g = viaWindow || !UNSEEN_OK ? null : grants.get(name), covered = grantCovers(g, order.t), bytes = grantBytes(g, order);
     const secret = covered ? secretInOrder(order) : null, limit = covered && !secret ? unseenRefusal(g, unseenTotal, Date.now(), undefined, bytes) : null;
     let hold = null;
     if (viaWindow) { if (!outside.isOpen()) { walletGone(); reply({ ok: false, error: 'the signer window was closed: log in again' }); return; } outside.focus(); }
@@ -810,8 +810,9 @@ async function holdUntil(name, gate, { live, poke = null, again = null, timeoutM
   const cancel = document.createElement('button'); cancel.textContent = 'Cancel'; cancel.onclick = () => { stop = true; };
   $('h-acts').replaceChildren(cancel);
   d.onclose = () => { if (!d.open) stop = true; };   // (Escape; a close event still queued from the dialog's last use finds it open again, and is ignored)
-  d.showModal();
+  let shown = false;   // (HOLD_QUIET_MS) shown only once the wait has lasted a moment: a wait that passes at once flashes nothing
   const r = await waitFor({ gate, timeoutMs, cancelled: () => stop || !live(), onWait: (g, ms) => {
+    if (!shown && ms >= HOLD_QUIET_MS) { shown = true; d.showModal(); }   // (its text and the pokes below run from the start)
     const steps = P.clock && progress().lane ? P.clock.stamp(loadSteps(progress()), Date.now()) : null;
     const step = g.code === 'starting' && steps ? steps.filter(s => s.state === 'active').pop() : null;   // still loading: say which step
     $('h-text').textContent = 'Almost ready: ' + g.text + (step ? ' (' + step.label.charAt(0).toLowerCase() + step.label.slice(1) + ')' : '') + ', ' + Math.round(ms / 1000) + ' s\u2026';
@@ -928,7 +929,7 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     $('c-againbox').hidden = !!(rec.caps && rec.caps.length) || !!outside || !UNSEEN_OK;
     // ticking the box: this kind joins the app's grant while the grant still holds; a used-up or expired grant is replaced by a fresh one
     // (one that could not take another order of this size is replaced, or ticking again after its byte budget ran out would change nothing)
-    const allow = () => { const g = grants.get(name); if (g && !grantRefusal(g, Date.now(), undefined, orderBytes(order))) g.kinds.add(order.t); else grants.set(name, newGrant(order.t, Date.now())); };
+    const allow = () => grants.set(name, grantAllow(grants.get(name), order, Date.now()));
     // CLICKJACKING (eleventh review): Sign and the checkbox are held until the pointer has moved onto the dialog and 600 ms have passed (arm.js), and
     // "don't ask again" takes a SECOND, separate step: ticking the box shows a button of its own, held the same way from when it appears; only
     // pressing it makes the grant. A stray click or two cannot both sign and allow what follows unseen.

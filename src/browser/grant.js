@@ -8,7 +8,7 @@
 //   - the counts: GRANT_PER_MIN a minute and GRANT_PER_TAB in all;
 //   - the text: GRANT_BYTES of order text (JSON, as signed) for all the orders of one grant together. An app can write into an order whatever it
 //     has seen, including what the person typed into an imitation of the wallet drawn inside its box, and a secret detector is defeated by any
-//     encoding. So the budget bounds how much can leave unseen per look: 512 bytes is about fifteen canvas paints ({"t":"paint",...}, 34 bytes), so a
+//     encoding. So the budget bounds how much can leave unseen per look: 512 bytes of value text is about a hundred canvas paints (ONLY WHAT CHANGES COUNTS, below), so a
 //     game of small moves asks again now and then, while a stream of typed text meets the dialog within a few lines. It bounds volume, not a short
 //     secret: a private key is 32 bytes. The person may tick again, and each tick allows GRANT_BYTES more, each after seeing an order;
 //   - the payee: an order is signed only into the app's own lane and pays nobody: its one output is the change back to the wallet (sender.js
@@ -25,12 +25,38 @@ const kas = s => String(Number(s) / 1e8);
 /** An order's text as signed, in bytes (UTF-8 of its JSON): what the byte budget counts. */
 export const orderBytes = o => new TextEncoder().encode(JSON.stringify(o)).length;
 
+// ONLY WHAT CHANGES COUNTS (3 Dec 2026). Counting each order's whole text, a grant lasted about fifteen canvas paints: most of a paint's 34 bytes
+// are its keys and braces ({"t":"paint","x":..,"y":..,"c":..}), the same in every paint, and the person had to tick again every minute and a
+// half. The grant now keeps the SHAPE of the order the person saw when ticking (its keys in order, and each value's type): a later order of that
+// kind with the same shape counts only its values' text ("30", "7", "3": 4 bytes), since keys and structure that match what was seen can carry
+// nothing new. Any other shape (another key, another type, nested values count whole) counts its whole text, as before. The budget still bounds
+// what can leave unseen per look: GRANT_BYTES of value text, about a hundred paints.
+const typeOf = v => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
+/** An order's shape: its keys in order and each value's type. */
+export const orderShape = o => Object.keys(o).map(k => JSON.stringify(k) + ':' + typeOf(o[k])).join(',');
+/** What an order counts against grant `g`'s byte budget: its values' text if its shape is the one seen for its kind, else its whole text. */
+export function grantBytes(g, o) {
+  if (!(g && g.shapes && g.shapes.get(o.t) === orderShape(o))) return orderBytes(o);
+  const enc = new TextEncoder();
+  return Object.keys(o).reduce((n, k) => n + (k === 't' ? 0 : enc.encode(JSON.stringify(o[k])).length), 0);
+}
+
 /** The limits in plain words, for the checkbox. */
 export const grantText = () => 'for ' + GRANT_MS / 60000 + ' minutes, up to ' + GRANT_BYTES + ' bytes of order text and ' + kas(GRANT_FEE_SOMPI) + ' test KAS of network fees, '
   + GRANT_PER_MIN + ' orders a minute and ' + GRANT_PER_TAB + ' in all (closing the tab ends it sooner)';
 
 /** A new grant for one order kind of an app, from `now` (ms). */
-export const newGrant = (kind, now) => ({ kinds: new Set([kind]), until: now + GRANT_MS, spent: 0n, held: 0n, times: [], count: 0, bytes: 0 });
+export const newGrant = (kind, now, seen = null) => ({ kinds: new Set([kind]), shapes: new Map(seen ? [[kind, orderShape(seen)]] : []), until: now + GRANT_MS, spent: 0n, held: 0n, times: [], count: 0, bytes: 0 });
+
+/**
+ * The person ticked "don't ask again" on order `seen`: its kind (and shape) joins grant `g` while `g` still holds, or a fresh grant replaces it
+ * (one that could not take another order like this one is replaced, or ticking again after its byte budget ran out would change nothing).
+ * Returns the grant to keep.
+ */
+export function grantAllow(g, seen, now, worstFee = FEE_MAX) {
+  if (g && !grantRefusal(g, now, worstFee, grantBytes(g, seen))) { g.kinds.add(seen.t); g.shapes.set(seen.t, orderShape(seen)); return g; }
+  return newGrant(seen.t, now, seen);
+}
 
 /** Does this grant cover this kind of order at all (whether or not a limit is reached)? */
 export const grantCovers = (g, kind) => !!g && g.kinds.has(kind);
