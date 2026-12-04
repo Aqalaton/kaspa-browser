@@ -1,0 +1,10 @@
+Kaspa Browser
+Copyright 2026 Aqalaton and the Kaspa Browser contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes or uses work by others, under their own licences:
+- public/kaspa/: a build of the Kaspa WASM SDK (rusty-kaspa), ISC licence, see public/kaspa/LICENSE.
+- src/browser/bip39-english.js: the BIP39 English word list, as found in rusty-kaspa and bitcoin/bips.
+- The Kasia compatibility follows the Kasia protocol (K-Kluster/Kasia, ISC licence, copyright the Kasia authors);
+  its cipher is reimplemented here with @noble.

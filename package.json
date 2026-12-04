@@ -2,6 +2,7 @@
   "name": "kaspa-browser",
   "version": "0.1.0",
   "description": "A web page that opens server-free apps by name: code on Arweave, data in a Kaspa lane checked with lane proofs, the app sealed in a sandbox. Testnet only.",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

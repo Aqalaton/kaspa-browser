@@ -470,6 +470,12 @@ Anybody may run their own copy of the browser with another list; this one keeps 
   Safari it shares the page's process. Kastle is built but not offered at login (it relays any frame's wallet requests as the page's): only a
   developer's device with `localStorage['kb.dev.kastle'] = '1'` lists it.
 
+## Licence
+
+Apache License 2.0: see `LICENSE` and `NOTICE`. You may use, change and share the code, including commercially, as long as you
+keep the licence and notices; it also grants a licence to any patents the contributors hold on their contributions. Parts made by
+others keep their own licences (see Notes).
+
 ## Notes
 
 `src/chain/lanefeed.js`, `sigcheck.js`, `headers.js` and `sender.js` come from the engine of a larger project; some of their comments mention
