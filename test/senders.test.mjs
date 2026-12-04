@@ -545,8 +545,127 @@ ok(nodeNoCoin.senders.length === 0 && nodeNoCoin.lies.length === 1 && /did not g
   rate = 1e9;                                                                // a node asking a huge rate is clamped
   await s.refreshFeerate();
   const r3 = await s.sendOrder({ t: 'paint', x: 1, y: 3, c: 2 });
-  ok(asked === 2 && r1.fee > 1_000_000n && r1.fee === r2.fee && r3.fee <= FEE_MAX && r3.fee > r1.fee && FEERATE_MAX === 2000n && FEERATE_MIN === 100n,
-    'a sender asks the fee rate before its first order and again once it is 30 s old (asked ' + asked + ' times for 3 orders); a paint pays ' + Number(r1.fee) / 1e8 + ' KAS at the 3 s rate of today, and a node asking a huge rate gets ' + Number(r3.fee) / 1e8 + ' KAS at most (cap ' + FEERATE_MAX + ' a gram)');
+  ok(asked === 2 && r1.fee > 1_000_000n && r1.fee === r2.fee && r3.fee <= FEE_MAX && r3.fee > r1.fee && r3.capped === true && FEERATE_MAX === 1_000_000n && FEERATE_MIN === 100n,
+    'a sender asks the fee rate before its first order and again once it is 30 s old (asked ' + asked + ' times for 3 orders); a paint pays ' + Number(r1.fee) / 1e8 + ' KAS at the 3 s rate of today, and a node asking a huge rate gets ' + Number(r3.fee) / 1e8 + ' KAS at most (FEE_MAX, capped)');
+}
+
+// ---- STUCK PAINTS (4 Dec 2026, the second time). Testnet filled up again: the node's estimate was priority 20,229 a gram (0.1 s), normal 2,396
+// (60 s) and 771 (30 min), and the sender's fixed cap of 2,000 a gram (raised from 1,000 on 2 Dec, the first time) left the owner's paints
+// "sent, waiting for the chain" for minutes, behind everyone paying more, with nothing raising them. Raising the cap again would only move the
+// line. Now: (1) an order pays the rate for its target, limited only by what ONE transaction may cost (FEE_MAX), never by a rate a node cannot
+// see change; (2) an order still in the node's waiting room after BUMP_AFTER_MS is sent again with a higher fee (replace-by-fee), the orders
+// chained behind it rebuilt on its new change; (3) at the limit it says so (capped) instead of waiting silently.
+{
+  const { createSender, feerateFor, FEE_MAX, BUMP_AFTER_MS } = await import('../src/chain/sender.js');
+  const TODAY = { priorityBucket: { feerate: 20229.2, estimatedSeconds: 0.1 }, normalBuckets: [{ feerate: 2395.84, estimatedSeconds: 60 }, { feerate: 771.05, estimatedSeconds: 1800 }], lowBuckets: [{ feerate: 611.98, estimatedSeconds: 3600 }] };
+  // a node with a waiting room: what is submitted waits there until the test "mines" it into the confirmed coins
+  function nodeOf(KEY, coinTx, amount = 100_000_000_000n) {
+    const me = new k.PrivateKey(KEY).toKeypair().toAddress(NET).toString(), spk = k.payToAddressScript(me);
+    const n = { me, est: TODAY, pool: new Map(), confirmed: [{ address: me, outpoint: { transactionId: coinTx, index: 0 }, amount, scriptPublicKey: spk, blockDaaScore: 1n }], subs: [], repl: [] };
+    const spends = tx => tx.inputs.map(i => String(i.previousOutpoint.transactionId) + ':' + i.previousOutpoint.index);
+    const drop = id => { n.pool.delete(id); for (const [cid, c] of [...n.pool]) if (spends(c).some(s => s.startsWith(id + ':'))) drop(cid); };   // and what spends it
+    n.rpc = {
+      getFeeEstimate: async () => ({ estimate: n.est }),
+      getUtxosByAddresses: async () => ({ entries: n.confirmed.slice() }),
+      submitTransaction: async ({ transaction }) => { const id = String(transaction.id); n.subs.push(transaction); n.pool.set(id, transaction); return { transactionId: id }; },
+      submitTransactionReplacement: async ({ transaction }) => {
+        const id = String(transaction.id), mine = spends(transaction), old = [...n.pool].find(([, t]) => spends(t).some(s => mine.includes(s)));
+        if (!old) throw new Error('nothing to replace');
+        const feeOf = t => BigInt(amountIn(t)) - t.outputs.reduce((a, o) => a + BigInt(o.value), 0n);
+        if (feeOf(transaction) <= feeOf(old[1])) throw new Error('replacement must pay more');
+        drop(old[0]); n.repl.push(transaction); n.pool.set(id, transaction); return { transactionId: id, replacedTransaction: old[1] };
+      },
+      getMempoolEntry: async ({ transactionId }) => { const t = n.pool.get(String(transactionId)); if (!t) throw new Error('transaction not found'); return { mempoolEntry: { transaction: t } }; },
+    };
+    // amounts in: the confirmed coin, or the change (last output) of a transaction in the pool or mined
+    const known = new Map();
+    const amountIn = t => t.inputs.reduce((a, i) => { const o = i.previousOutpoint, c = n.confirmed.find(e => e.outpoint.transactionId === String(o.transactionId) && e.outpoint.index === o.index);
+      return a + (c ? c.amount : BigInt((n.pool.get(String(o.transactionId)) || known.get(String(o.transactionId))).outputs[o.index].value)); }, 0n);
+    n.fee = t => amountIn(t) - t.outputs.reduce((a, o) => a + BigInt(o.value), 0n);
+    n.mine = id => { const t = n.pool.get(id); known.set(id, t); n.pool.delete(id); const ins = spends(t);   // into a block: its coins spent, its change confirmed
+      n.confirmed = n.confirmed.filter(e => !ins.includes(e.outpoint.transactionId + ':' + e.outpoint.index));
+      const o = t.outputs.length - 1; n.confirmed.push({ address: me, outpoint: { transactionId: id, index: o }, amount: BigInt(t.outputs[o].value), scriptPublicKey: spk, blockDaaScore: 2n }); };
+    n.evict = id => drop(id);
+    return n;
+  }
+  const gramsOf = t => k.calculateTransactionMass(NET, t, 1);
+  // (1) the market rate, within the one-transaction limit
+  {
+    const n = nodeOf('41'.repeat(32), '51'.repeat(32));
+    const s = createSender({ kaspa: k, rpc: n.rpc, privateKeyHex: '41'.repeat(32), network: NET, lane: SUB });
+    await s.refreshUtxos();
+    const r = await s.sendOrder({ t: 'paint', x: 1, y: 1, c: 1 }), t = n.subs[0], want = feerateFor(TODAY, 3), paid = Number(n.fee(t) - 20000n) / Number(gramsOf(t));
+    ok(r.fee <= FEE_MAX && (paid >= want * 0.99 || r.fee >= FEE_MAX - 1000n),
+      'STUCK PAINTS: on the congested testnet of 4 Dec a paint pays ' + paid.toFixed(0) + ' a gram, the 3 s rate (' + want.toFixed(0) + '), not a fixed cap of 2,000: ' + Number(r.fee) / 1e8 + ' KAS, within the ' + Number(FEE_MAX) / 1e8 + ' one transaction may cost');
+    s.stop && s.stop();
+  }
+  // (2) still waiting after BUMP_AFTER_MS: replaced with a higher fee, and the order chained behind it rebuilt on the new change
+  {
+    let clock = 1_000_000;
+    const n = nodeOf('42'.repeat(32), '52'.repeat(32)), seen = [];
+    n.est = { normalBuckets: [{ feerate: 150, estimatedSeconds: 60 }] };           // the rate when sent: cheap
+    const s = createSender({ kaspa: k, rpc: n.rpc, privateKeyHex: '42'.repeat(32), network: NET, lane: SUB, now: () => clock, onReplaced: x => seen.push(x) });
+    await s.refreshUtxos();
+    const a = await s.sendOrder({ t: 'paint', x: 2, y: 1, c: 1 }), b = await s.sendOrder({ t: 'paint', x: 2, y: 2, c: 1 });
+    n.est = TODAY;                                                                  // then the network fills up
+    clock += BUMP_AFTER_MS / 2; await s.checkPending();
+    const early = n.repl.length;
+    clock += BUMP_AFTER_MS; await s.checkPending();
+    const pool = [...n.pool.values()], head = n.repl[0], tail = pool.find(t => t !== head);
+    const chained = !!(head && tail && String(tail.inputs[0].previousOutpoint.transactionId) === String(head.id));
+    const payloads = pool.map(t => t.payload).sort().join() === [n.subs[0].payload, n.subs[1].payload].sort().join();
+    ok(early === 0 && n.repl.length === 1 && pool.length === 2 && chained && payloads && n.fee(head) > a.fee && n.fee(head) <= FEE_MAX && n.fee(tail) <= FEE_MAX
+      && seen.length === 2 && seen[0].oldTxId === a.txId && seen[1].oldTxId === b.txId && seen[0].newFee === n.fee(head),
+      'a paint still waiting ' + BUMP_AFTER_MS / 1000 + ' s after it was sent is replaced with a higher fee (' + Number(a.fee) / 1e8 + ' -> ' + Number(n.fee(head)) / 1e8 + ' KAS) and the one chained behind it is rebuilt on the new change; the same two orders, nothing twice, each reported (onReplaced)');
+    // once mined, nothing more happens
+    n.mine(String(head.id)); n.mine(String(tail.id));
+    clock += 5 * BUMP_AFTER_MS; await s.checkPending();
+    ok(n.repl.length === 1 && s.pending.length === 0, 'once mined, a paint is no longer watched: no more replacements');
+    // the next order spends the newest change
+    const c = await s.sendOrder({ t: 'paint', x: 2, y: 3, c: 1 }), ct = n.pool.get(String(c.txId));
+    ok(ct && String(ct.inputs[0].previousOutpoint.transactionId) === String(tail.id), '...and the next paint spends the rebuilt chain\'s change');
+    s.stop && s.stop();
+  }
+  // (3) at the one-transaction limit: not raised again, and the sender says so
+  {
+    let clock = 0;
+    const n = nodeOf('43'.repeat(32), '53'.repeat(32));
+    n.est = { priorityBucket: { feerate: 1e7, estimatedSeconds: 0.1 }, normalBuckets: [{ feerate: 1e6, estimatedSeconds: 60 }] };   // beyond any limit
+    const s = createSender({ kaspa: k, rpc: n.rpc, privateKeyHex: '43'.repeat(32), network: NET, lane: SUB, now: () => clock });
+    await s.refreshUtxos();
+    const a = await s.sendOrder({ t: 'paint', x: 3, y: 1, c: 1 });
+    clock += 3 * BUMP_AFTER_MS; await s.checkPending();
+    ok(a.fee <= FEE_MAX && a.fee >= FEE_MAX - 1000n && a.capped === true && n.repl.length === 0 && s.status.capped === true,
+      'when the going rate is beyond what one transaction may cost, a paint pays the limit (' + Number(a.fee) / 1e8 + ' KAS), is not raised past it, and the sender reports it (capped), so the page can say why it waits');
+    s.stop && s.stop();
+  }
+  // (4) dropped from the waiting room (evicted, or a node restarted): sent again
+  {
+    let clock = 0;
+    const n = nodeOf('44'.repeat(32), '54'.repeat(32));
+    const s = createSender({ kaspa: k, rpc: n.rpc, privateKeyHex: '44'.repeat(32), network: NET, lane: SUB, now: () => clock });
+    await s.refreshUtxos();
+    const a = await s.sendOrder({ t: 'paint', x: 4, y: 1, c: 1 });
+    n.evict(String(a.txId));
+    clock += BUMP_AFTER_MS + 1; await s.checkPending();
+    const again = [...n.pool.values()];
+    ok(again.length === 1 && again[0].payload === n.subs[0].payload && String(again[0].inputs[0].previousOutpoint.transactionId) === '54'.repeat(32),
+      'a paint the node dropped (in no block, no longer waiting, its coin unspent) is sent again from the same coin');
+    s.stop && s.stop();
+  }
+  // (5) an outside signer is never asked again behind the person's back: its orders are not replaced, only reported
+  {
+    let clock = 0;
+    const n = nodeOf('45'.repeat(32), '55'.repeat(32)), priv = new k.PrivateKey('45'.repeat(32));
+    let asked = 0;
+    const sign = async tx => { asked++; return k.signTransaction(tx, [priv], true); };
+    const s = createSender({ kaspa: k, rpc: n.rpc, network: NET, lane: SUB, address: n.me, sign, now: () => clock });
+    await s.refreshUtxos();
+    await s.sendOrder({ t: 'paint', x: 5, y: 1, c: 1 });
+    n.est = TODAY; clock += 3 * BUMP_AFTER_MS; await s.checkPending();
+    ok(asked === 1 && n.repl.length === 0 && s.status.waiting === 1, 'an order signed outside the page (signer window, wallet extension) is never re-signed to raise its fee: it is reported as waiting instead');
+    s.stop && s.stop();
+  }
 }
 
 // ---- THE ATTACK of the sixth review: an order older than the published-block check (a day) rested on the mining header's own work. A source re-signs

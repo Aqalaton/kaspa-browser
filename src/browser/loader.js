@@ -8,7 +8,7 @@
 //      the app's own lane only. The key is in a signer window on a site of its own, or in a wallet extension (docs/signer.md: this page builds the
 //      transaction and gets back only signatures), or, where neither is there or the person chooses it, in this page.
 import { loadKaspa } from '../chain/sdk.js';
-import { createSender } from '../chain/sender.js';
+import { createSender, FEE_MAX } from '../chain/sender.js';
 import { showLogin, sandboxAddress, oldSharedVault } from './login.js';
 import { connectNode, connectWitness, hostLane, createCrossCheck, pinnedNodes, valuePins, nodeSourceNote, pinWarning, pinCheckTip, usableFeeds, awayNote, NOT_COVERED, waitingPins, isValueOrder, valueRefusal, reentryNeed,
   recheckPins, pinVerdict, pinAnswer, sameNode, forgetNode, pinRows, pinStateText, addPin, removePin, exportPins, importPins, laneVia, viewHoldText } from './host.js';
@@ -18,7 +18,7 @@ import { createLightClient, rpcSource, loadAnchor } from '../chain/lightclient.j
 import { sealApp, fetchApp, parseAddress, otherRegistry, NAME_END } from './fetch.js';
 import { parseBlocklist, nameBlock, hashBlock, appEvents, reportUrl } from './blocklist.js';
 import { hostKasia, kasiaRefusal, kasiaPayload, HANDSHAKE_SOMPI } from './kasia-host.js';
-import { grantAllow, grantBytes, grantCovers, grantText, newTotal, unseenRefusal, unseenTake, unseenSettle } from './grant.js';
+import { grantAllow, grantBytes, grantCovers, grantText, newTotal, unseenRefusal, unseenTake, unseenSettle, GRANT_FEE_SOMPI, UNSEEN_FEE_SOMPI } from './grant.js';
 import { processWarning, signerWindowWarning, kasiaWarning, unseenAllowed } from './engine.js';
 import { readerRulesOf } from '../lane/readerrules.js';
 import { signWith } from './outside.js';
@@ -333,6 +333,25 @@ const notSignable = (h, fresh = false) => (h && typeof h.signHold === 'function'
 const grants = new Map();             // name -> the person's "don't ask again" for that app: its order kinds and limits (grant.js), until the tab closes
 const unseenTotal = newTotal();       // every grant of this tab together (grant.js ALL GRANTS TOGETHER)
 const laneSent = new Map();            // txid -> when this page sent that lane transaction (host.js reentryNeed `recent`)
+// STUCK PAINTS (sender.js): an order still waiting is sent again with a higher fee, under a new id. One signed unseen under a grant may be raised
+// only while its grant and the tab's total still hold the difference, which is then counted as spent; one the person saw may be raised up to
+// FEE_MAX, which the dialog names.
+const unseenByTx = new Map();          // txid -> the grant an order was signed unseen under
+const kasOf = f => (Number(f) / 1e8).toFixed(4);
+function onRaised(x) {
+  laneSent.set(String(x.newTxId).toLowerCase(), Date.now());
+  const g = unseenByTx.get(String(x.oldTxId).toLowerCase());
+  if (g) { const d = x.newFee - x.oldFee; g.spent += d; unseenTotal.spent += d; unseenByTx.set(String(x.newTxId).toLowerCase(), g); }
+  S.phase = 'the network is busy: an order still waiting was sent again with a higher fee (' + kasOf(x.oldFee) + ' -> ' + kasOf(x.newFee) + ' test KAS)' + (x.capped ? ', the most one transaction may cost here' : '');
+  bar();
+}
+function mayRaise(x) {
+  const g = unseenByTx.get(String(x.oldTxId).toLowerCase());
+  if (!g) return true;
+  const d = x.newFee - x.oldFee, ok = g.spent + g.held + d <= GRANT_FEE_SOMPI && unseenTotal.spent + unseenTotal.held + d <= UNSEEN_FEE_SOMPI;
+  if (!ok) { S.phase = '<span class="bad">the network is busy and an order signed without asking is waiting: raising its fee would pass what you allowed, so it waits at its fee</span>'; bar(); }
+  return ok;
+}
 let sigMemoReady = null;              // the memo of checked signatures, opened once (sigmemo.js)
 const granted = new Set();            // `${name}:${ability}`: abilities the person allowed an app, until the tab closes ('me': it may know the address)
 const BAD_FEEDS = 'kb.badfeeds', BAD_FEED_MS = 3600000;   // a lane feed whose lane failed a check is skipped for an hour (reading from a node instead)
@@ -635,7 +654,13 @@ window.addEventListener('message', async e => {
       return r;
     });
     sendLine = go.catch(() => {});
-    try { const r = await go; settle(r.fee); reply({ ok: true, txId: r.txId }); }
+    try {
+      const r = await go, unseen = !!hold;
+      settle(r.fee);
+      if (unseen && g) unseenByTx.set(String(r.txId).toLowerCase(), g);
+      if (r.capped) { S.phase = 'the network is busy: this order pays ' + kasOf(r.fee) + ' test KAS, the most one transaction may cost here, and may wait'; bar(); }
+      reply({ ok: true, txId: r.txId });
+    }
     catch (err) { settle(null, err); reply({ ok: false, error: String((err && err.message) || err).slice(0, 160) }); }
   } else if (m.type === 'store.load' || m.type === 'store.save') {
     // ---- `store`: what the app keeps between visits, kept by the browser per app and per address
@@ -709,9 +734,10 @@ window.addEventListener('message', async e => {
 let privateKeyHex = null, outside = null;
 let signerUrl = null, signerWin = null;   // the signer window's address (signer.json, served with this page), and its wallet once made
 const senders = new Map();
+const dropSenders = () => { for (const s of senders.values()) if (s.stop) s.stop(); senders.clear(); if (native && native.stop) native.stop(); };
 let loggingIn = null;                 // the one login panel open (an app asking again waits for it; it never opens a second)
 // the signer window logged out or was closed: so is this page (the next order asks to log in again, with a click that can open it)
-const walletGone = () => { if (!outside || outside.isOpen()) return; outside = null; S.me = null; senders.clear(); bar(); };
+const walletGone = () => { if (!outside || outside.isOpen()) return; outside = null; S.me = null; dropSenders(); bar(); };
 const KASTLE_WARNING = 'Kastle passes on requests that any app open here sends, as if this page sent them, so an app can make Kastle ask you to sign anything, past the checks of this page. Use it only if you will approve in Kastle nothing you did not just ask for here.';
 /** The places a key can be, other than this page: the signer window (if this build has one) and the wallet extensions found. */
 function outsideChoices() {
@@ -762,11 +788,11 @@ async function login() {
     if (list.length) {
       const c = await chooseWallet(list);
       if (!c) return;
-      if (c !== 'page') { outside = c.w; privateKeyHex = null; S.me = c.address; senders.clear(); native = null; bar(); return; }
+      if (c !== 'page') { outside = c.w; privateKeyHex = null; S.me = c.address; dropSenders(); native = null; bar(); return; }
     }
     const r = await showLogin('testnet-10');
     if (!r) return;                                                   // closed without logging in
-    outside = null; privateKeyHex = r.privateKeyHex; S.me = r.address; senders.clear(); native = null; bar();
+    outside = null; privateKeyHex = r.privateKeyHex; S.me = r.address; dropSenders(); native = null; bar();
   })().finally(() => { loggingIn = null; });
   return loggingIn;
 }
@@ -775,7 +801,7 @@ async function senderFor(rec) {
   if (!senders.has(k)) {
     const s = outside                                                 // into this app's lane only
       ? createSender({ kaspa, rpc, network: rec.network, lane: k, address: S.me, sign: signWith(kaspa, outside, { app: current, lane: k }) })
-      : createSender({ kaspa, rpc, privateKeyHex, network: rec.network, lane: k });
+      : createSender({ kaspa, rpc, privateKeyHex, network: rec.network, lane: k, onReplaced: onRaised, allowRaise: mayRaise });
     await s.refreshFeerate(); await s.refreshUtxos();
     senders.set(k, s);
   }
@@ -915,6 +941,7 @@ function confirmOrder(name, rec, order, secret = null, limit = null) {
     sayShared('c-process');
     $('c-app').textContent = name + NAME_END;
     $('c-lane').textContent = rec.lane.subnetworkId.slice(0, 8);
+    if ($('c-feemax')) $('c-feemax').textContent = String(Number(FEE_MAX) / 1e8);
     $('c-order').textContent = visible(JSON.stringify(order, null, 1));
     $('c-kind').textContent = order.t;
     $('c-again').checked = false;

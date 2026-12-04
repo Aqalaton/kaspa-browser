@@ -8,11 +8,17 @@ import { sigOps } from './compat.js';
 import { blake3 } from '@noble/hashes/blake3';
 
 export const MAGIC = 'PMMO1'; // marks our payloads among everything else on the chain
-/** Fees: Kaspa's minimum fee rate (Toccata: 100 sompi a gram), the most this browser pays per gram whatever a node estimates (20 times that), and the
- * most it pays for one transaction (0.05 KAS). A node that reports a huge fee rate cannot make an order cost the wallet.
- * (2 Dec 2026: FEERATE_MAX 1000 -> 2000. With ~10,000 transactions waiting on testnet, the "normal" rate took ~60 s to be mined and the 3 s rate
- * was ~1,050 a gram; a paint is ~1,800 grams, so 2000 a gram is ~0.036 KAS at most, under FEE_MAX.) */
-export const FEERATE_MIN = 100n, FEERATE_MAX = 2000n, FEE_MAX = 5_000_000n;
+/** Fees. An order pays the rate a node estimates for it to be mined within FEE_TARGET_S, never less than Kaspa's minimum (FEERATE_MIN, Toccata: 100
+ * sompi a gram) and never more than ONE transaction may cost (FEE_MAX), whatever a node asks: a node reporting a huge rate costs the wallet FEE_MAX
+ * at most, and the answer says `capped`. FEERATE_MAX only bounds what a node may report.
+ * STUCK PAINTS, TWICE. 2 Dec 2026: with ~10,000 transactions waiting on testnet a cap of 1,000 a gram left paints "sent" for a minute; the cap was
+ * raised to 2,000. 4 Dec 2026: testnet filled up further (3 s rate ~6,500 a gram, priority ~20,000) and paints waited minutes behind everyone
+ * paying more, with nothing raising them. A cap on the RATE only moves the line each time the network fills up. So: the limit is on what one
+ * transaction costs, and an order still waiting after BUMP_AFTER_MS is sent again with a higher fee (replace-by-fee: checkPending below).
+ * TESTNET: FEE_MAX is 0.25 test KAS (a paint at the 3 s rate of 4 Dec cost ~0.115); before value it becomes the person's own setting. */
+export const FEERATE_MIN = 100n, FEERATE_MAX = 1_000_000n, FEE_MAX = 25_000_000n;
+/** An order still in the node's waiting room this long after it was (last) sent is sent again with a higher fee; looked at every CHECK_MS. */
+export const BUMP_AFTER_MS = 20000, CHECK_MS = 10000;
 
 /** How soon a person's order should be mined (seconds): the fee rate is picked for it from the node's estimate (feerateFor). */
 export const FEE_TARGET_S = 3;
@@ -127,7 +133,10 @@ const plain = (e, amount, outpoint) => ({
 // `sign` (with `address`, and no key): a signer outside this page (src/signer/: a signer window on a site of its own, or a wallet extension). It
 // gets each transaction unsigned and gives it back signed: sign(tx, { fee }) -> Promise<tx>. Such a sender never sends again by itself (that would
 // ask the person again), and cannot spend coins of other keys (`extra`, `spend`).
-export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, world = null, address: signerAddress = null, sign = null }) {
+// `now` (tests): the clock. `onReplaced({ oldTxId, newTxId, oldFee, newFee, capped })`: an order was sent again with a higher fee (its id changed).
+// `allowRaise({ oldTxId, oldFee, newFee })`: asked before a fee is raised; false keeps the order waiting at its fee (a "don't ask again" budget).
+export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, world = null, address: signerAddress = null, sign = null,
+  now = () => Date.now(), onReplaced = null, allowRaise = null }) {
   const tag = o => { const wid = typeof world === 'function' ? world() : world; return wid && o && typeof o === 'object' && !(o instanceof Uint8Array) && !Array.isArray(o) && o.w === undefined ? { ...o, w: wid } : o; };
   const LANE_BUDGET = 11, LANE_MARGIN = 20000n;        // (lanefeed.js LANE_BUDGET; not imported, so the sender stays free of the lane code)
   const makeTx = (inputs, outs, payload) => {
@@ -139,14 +148,14 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   const privateKey = sign ? null : new kaspa.PrivateKey(privateKeyHex);
   const address = sign ? String(signerAddress) : privateKey.toKeypair().toAddress(network).toString();
   let feerate = FEERATE_MIN;   // sompi per gram of transaction mass; refreshed from the node, never above FEERATE_MAX (a node cannot set the fee)
-  let feerateAt = 0;           // when it was last asked: asked again before a send once it is FEERATE_STALE_MS old (it was asked only at login,
+  let feerateAt = null;        // when it was last asked (null: never): asked again before a send once it is FEERATE_STALE_MS old (it was asked only at login,
   const FEERATE_STALE_MS = 30000;  // so a page open an hour paid the rate of an hour before)
   let cur = null;         // the entry the next transaction spends
   let queue = Promise.resolve();
 
   async function refreshFeerate() {
     try {
-      feerateAt = Date.now();
+      feerateAt = now();
       const est = await rpc.getFeeEstimate({});
       const r = feerateFor(est && est.estimate);                 // the rate for an order mined within FEE_TARGET_S (above)
       if (r !== null && Number.isFinite(r)) { const f = BigInt(Math.ceil(r)); feerate = f < FEERATE_MIN ? FEERATE_MIN : f > FEERATE_MAX ? FEERATE_MAX : f; }
@@ -173,11 +182,25 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     let have = cur.amount + extra.reduce((a, x) => a + x.entry.amount, 0n);
     while (have < paid + SPARE_MARGIN && spare.length && own.length < MAX_SPARE_INPUTS) { const s = spare.shift(); own.push(s); have += s.amount; }
     if (have <= paid + 1000n) throw new Error('not enough funds');
+    return { own, ...(await assemble(own, extra, payments, payload, selfOnly, feerate)) };
+  }
+
+  // A transaction from exactly these coins at this rate: its fee is the rate times its mass (plus a margin), but never more than FEE_MAX: past
+  // it the rate is lowered to fit and the answer says `capped`. Only a transaction too big to pay even Kaspa's minimum within FEE_MAX is refused.
+  async function assemble(own, extra, payments, payload, selfOnly, rate) {
+    const paid = payments.reduce((a, p) => a + p.amount, 0n);
+    const have = own.reduce((a, c) => a + c.amount, 0n) + extra.reduce((a, x) => a + x.entry.amount, 0n);
+    if (have <= paid + 1000n) throw new Error('not enough funds');
     const inputs = [...own, ...extra.map(x => x.entry)];
     const probeOut = [...payments, { address, amount: have - paid - 1000n }];
     const probe = makeTx(inputs, probeOut, payload);
-    const fee = kaspa.calculateTransactionMass(network, probe, 1) * feerate + (lane ? LANE_MARGIN : 2000n);
-    if (fee > FEE_MAX) throw new Error('the network fee would be ' + (Number(fee) / 1e8).toFixed(4) + ' KAS, more than the ' + Number(FEE_MAX) / 1e8 + ' KAS this browser allows for one transaction');
+    const mass = BigInt(kaspa.calculateTransactionMass(network, probe, 1)), margin = lane ? LANE_MARGIN : 2000n;
+    let fee = mass * rate + margin, capped = false;
+    if (fee > FEE_MAX) {
+      const fit = (FEE_MAX - margin) / mass;
+      if (fit < FEERATE_MIN) throw new Error('the network fee would be ' + (Number(mass * FEERATE_MIN + margin) / 1e8).toFixed(4) + ' KAS, more than the ' + Number(FEE_MAX) / 1e8 + ' KAS this browser allows for one transaction');
+      rate = fit; fee = mass * rate + margin; capped = true;
+    }
     const change = have - paid - fee;
     if (change < 0n) throw new Error('not enough funds');
     const outs = [...payments, { address, amount: change }];
@@ -185,23 +208,100 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
     // such orders without showing them when the person allows it: src/browser/grant.js)
     if (selfOnly && (outs.length !== 1 || outs[0].address !== address)) throw new Error('refused: an order must pay nobody but this wallet');
     const tx = makeTx(inputs, outs, payload);
-    if (sign) { if (extra.length) throw new Error('an outside signer signs only this wallet\'s own coins'); return { signed: await sign(tx, { fee }), outs, fee }; }
-    return { signed: kaspa.signTransaction(tx, [privateKey, ...extra.map(x => new kaspa.PrivateKey(x.privateKeyHex))], true), outs, fee };
+    if (sign) { if (extra.length) throw new Error('an outside signer signs only this wallet\'s own coins'); return { signed: await sign(tx, { fee }), outs, fee, rate, capped }; }
+    return { signed: kaspa.signTransaction(tx, [privateKey, ...extra.map(x => new kaspa.PrivateKey(x.privateKeyHex))], true), outs, fee, rate, capped };
   }
 
   async function sendOnce(payments, payload, extra = [], selfOnly = false) {
     const tb = performance.now();
     if (!cur) await refreshUtxos();
     if (!cur) throw new Error('no funds at ' + address);
-    if (Date.now() - feerateAt > FEERATE_STALE_MS) await Promise.race([refreshFeerate(), new Promise(r => setTimeout(r, 3000))]);   // (a slow node never holds an order more than 3 s)
-    const { signed, outs, fee } = await build(payments, payload, extra, selfOnly);
+    if (feerateAt === null || now() - feerateAt > FEERATE_STALE_MS) await Promise.race([refreshFeerate(), new Promise(r => setTimeout(r, 3000))]);   // (a slow node never holds an order more than 3 s)
+    const { own, signed, outs, fee, rate, capped } = await build(payments, payload, extra, selfOnly);
     const t0 = performance.now(), buildMs = t0 - tb;
     let transactionId;
     try { ({ transactionId } = await rpc.submitTransaction({ transaction: signed })); }
     catch (e) { e.txId = String(signed.id); throw e; }      // so a retry can tell whether this one got through after all
     const ms = performance.now() - t0;
     cur = plain(cur, outs[outs.length - 1].amount, { transactionId, index: outs.length - 1 });
-    return { txId: transactionId, ms, fee, buildMs };
+    watch({ txId: String(transactionId), own, extra, payments, payload, selfOnly, fee, rate, capped, change: outs.length - 1, rebuild: !sign });
+    return { txId: transactionId, ms, fee, buildMs, capped };
+  }
+
+  // ---- WAITING ORDERS (replace-by-fee). Every order sent is watched until it is in a block. Every CHECK_MS the oldest one is looked up:
+  //   - still in the node's waiting room BUMP_AFTER_MS after it was sent: it is built again from the same coins at the going rate (at least twice
+  //     its rate, never past FEE_MAX) and sent as a replacement; the orders chained behind it are rebuilt on its new change and sent after it.
+  //     Same orders, new ids (onReplaced). Not when it already pays FEE_MAX (capped), when allowRaise says no, or when an order in the chain
+  //     cannot be rebuilt here (an outside signer's: it would ask the person again; a `spend`). Those wait, and `status` says so;
+  //   - gone from the waiting room: if its change (or a later one's) is among the confirmed coins, it is in a block; if the coin it spends is
+  //     still unspent, the node dropped it (evicted, or restarted) and it is sent again.
+  const pending = [];
+  let timer = null, lastProblem = null;
+  const canWatch = typeof rpc.getMempoolEntry === 'function';
+  const lc = x => String(x).toLowerCase();
+  function watch(rec) {
+    if (!canWatch) return;
+    pending.push({ ...rec, sentAt: now(), firstAt: now(), bumps: 0 });
+    if (!timer) { timer = setInterval(() => { checkPending().catch(() => {}); }, CHECK_MS); if (timer && timer.unref) timer.unref(); }
+  }
+  function stop() { if (timer) clearInterval(timer); timer = null; }
+
+  async function resend(replace, rate) {
+    // build the whole chain first, from the first order's own coins; nothing is sent unless every one of them builds
+    const built = [];
+    let prev = null;
+    for (const p of pending) {
+      const own = prev ? [prev, ...p.own.slice(1)] : p.own;
+      const r = await assemble(own, p.extra, p.payments, p.payload, p.selfOnly, rate > p.rate ? rate : p.rate);
+      built.push({ p, own, r });
+      prev = plain(own[0], r.outs[r.outs.length - 1].amount, { transactionId: String(r.signed.id), index: r.outs.length - 1 });
+    }
+    if (replace) {
+      if (!(built[0].r.fee > built[0].p.fee)) return 'capped';
+      if (typeof rpc.submitTransactionReplacement !== 'function') return 'no replacement here';
+      if (allowRaise) for (const b of built) if (b.r.fee > b.p.fee && !allowRaise({ oldTxId: b.p.txId, oldFee: b.p.fee, newFee: b.r.fee })) return 'not allowed';
+    }
+    for (let i = 0; i < built.length; i++) {
+      const { p, own, r } = built[i];
+      const send = i === 0 && replace ? rpc.submitTransactionReplacement : rpc.submitTransaction;
+      const { transactionId } = await send.call(rpc, { transaction: r.signed });
+      const old = { txId: p.txId, fee: p.fee };
+      Object.assign(p, { txId: String(transactionId), own, fee: r.fee, rate: r.rate, capped: r.capped, sentAt: now(), bumps: p.bumps + 1 });
+      cur = plain(own[0], r.outs[r.outs.length - 1].amount, { transactionId: String(transactionId), index: r.outs.length - 1 });
+      if (onReplaced) { try { onReplaced({ oldTxId: old.txId, newTxId: p.txId, oldFee: old.fee, newFee: p.fee, capped: p.capped }); } catch { /* the page's own trouble */ } }
+    }
+    return null;
+  }
+
+  function checkPending() {
+    if (!pending.length) { stop(); return Promise.resolve(); }
+    return enqueue(async () => {
+      while (pending.length) {
+        const head = pending[0];
+        let waiting = true;
+        try { await rpc.getMempoolEntry({ transactionId: head.txId, includeOrphanPool: true, filterTransactionPool: false }); } catch { waiting = false; }
+        if (!waiting) {
+          let entries; try { ({ entries } = await rpc.getUtxosByAddresses([address])); } catch { return; }
+          const coins = new Set(entries.map(e => lc(e.outpoint.transactionId) + ':' + Number(e.outpoint.index)));
+          let last = -1;
+          for (let i = 0; i < pending.length; i++) if (coins.has(lc(pending[i].txId) + ':' + pending[i].change)) last = i;
+          if (last >= 0) { pending.splice(0, last + 1); lastProblem = null; continue; }      // in a block, with everything before it
+          const first = head.own[0];
+          if (head.rebuild && pending.every(p => p.rebuild) && coins.has(lc(first.outpoint.transactionId) + ':' + Number(first.outpoint.index)) && now() - head.sentAt >= BUMP_AFTER_MS) {
+            try { lastProblem = await resend(false, feerate); } catch (e) { lastProblem = String((e && e.message) || e); }
+          }
+          return;
+        }
+        if (now() - head.sentAt < BUMP_AFTER_MS) return;
+        if (!pending.every(p => p.rebuild)) { lastProblem = 'signed outside this page'; return; }
+        if (head.capped) { lastProblem = 'capped'; return; }
+        await refreshFeerate();
+        const rate = feerate > head.rate * 2n ? feerate : head.rate * 2n;
+        try { lastProblem = await resend(true, rate); } catch (e) { lastProblem = String((e && e.message) || e); }
+        return;
+      }
+      stop();
+    });
   }
 
   // An outside signer's order that failed is not sent again (that would ask the person again). One refused before it was submitted (the person
@@ -292,8 +392,10 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
       if (!cur) await refreshUtxos();
       if (!cur) throw new Error('no funds at ' + address);
       const { tx, changeIndex, changeAmount, meta } = build({ entry: cur, privateKey, address });
+      const own0 = cur;
       const { transactionId } = await rpc.submitTransaction({ transaction: tx });
       cur = plain(cur, changeAmount, { transactionId, index: changeIndex });
+      watch({ txId: String(transactionId), own: [own0], extra: [], payments: [], payload: null, selfOnly: false, fee: 0n, rate: 0n, capped: false, change: changeIndex, rebuild: false });
       return { txId: transactionId, meta };
     });
   }
@@ -312,7 +414,11 @@ export function createSender({ kaspa, rpc, privateKeyHex, network, lane = null, 
   /** Make a coin of ours out of an entry listed by the node (for `extra` above). */
   const entryOf = e => plain(e, e.amount, { transactionId: e.outpoint.transactionId, index: e.outpoint.index });
 
-  return { address, sendOrder, sendPayload, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, reenter, get balance() { return cur ? cur.amount : 0n; },
+  return { address, sendOrder, sendPayload, pay, payMany, spend, entryOf, refreshFeerate, refreshUtxos, reenter, checkPending, stop, get balance() { return cur ? cur.amount : 0n; },
+    /** orders sent and not yet seen in a block: [{ txId, fee, capped, bumps, waitedMs }] */
+    get pending() { return pending.map(p => ({ txId: p.txId, fee: p.fee, capped: p.capped, bumps: p.bumps, waitedMs: now() - p.firstAt })); },
+    /** { waiting: how many, capped: one pays FEE_MAX and still waits, problem: why the oldest is not being raised, or null } */
+    get status() { return { waiting: pending.length, capped: pending.some(p => p.capped), problem: lastProblem }; },
     /** the coin the next transaction spends first: { key: 'txid:index', amount }, or null (RE-ENTRY) */
     get coin() { return cur ? { key: String(cur.outpoint.transactionId).toLowerCase() + ':' + Number(cur.outpoint.index), amount: cur.amount } : null; } };
 }

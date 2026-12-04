@@ -17,7 +17,9 @@
 import { FEE_MAX } from '../chain/sender.js';
 
 export const GRANT_MS = 30 * 60000;
-export const GRANT_FEE_SOMPI = 50_000_000n;          // 0.5 test KAS of fees, for all the orders of one grant together
+// Ten orders at the most one transaction may cost (sender.js FEE_MAX): 0.5 test KAS when that was 0.05; 2.5 since 4 Dec 2026, when FEE_MAX became
+// 0.25 (fees follow the market now, STUCK PAINTS in sender.js). Tied to FEE_MAX so the two cannot drift apart.
+export const GRANT_FEE_SOMPI = 10n * FEE_MAX;        // test KAS of fees, for all the orders of one grant together
 export const GRANT_PER_MIN = 10, GRANT_PER_TAB = 200;
 export const GRANT_BYTES = 512;                      // bytes of order text (JSON) for all the orders of one grant together
 const kas = s => String(Number(s) / 1e8);

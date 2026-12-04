@@ -122,12 +122,12 @@
 <div id="view"><section id="home"></section><div id="viewheld" role="alert" hidden><b>Not current: what this app shows may be false</b><p id="vh-text"></p><div class="row"><button data-act="vh-peek">Show the last state, dimmed</button><button data-act="vh-reload" class="main">Reload</button></div></div></div>
 <dialog id="confirm">
   <h2><span id="c-app"></span> asks you to sign</h2>
-  <p class="dim" style="margin:0 0 6px">This order goes into the app's own Kaspa lane (<span id="c-lane"></span>...) and costs a network fee of about 0.002 test KAS (never more than 0.05, whatever a node asks). This is the order itself, as it will be signed:</p>
+  <p class="dim" style="margin:0 0 6px">This order goes into the app's own Kaspa lane (<span id="c-lane"></span>...) and costs the network's going fee (never more than <span id="c-feemax">0.25</span> test KAS, whatever a node asks; if the network is busy it may be raised up to that). This is the order itself, as it will be signed:</p>
   <pre id="c-order"></pre>
   <p id="c-process" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-secret" class="bad" style="margin:0 0 6px" hidden></p>
   <p id="c-limit" class="bad" style="margin:0 0 6px" hidden></p>
-  <label id="c-againbox"><input type="checkbox" id="c-again"> <span>Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 512 bytes of order text and 0.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. Within that, it can publish what you type into it without showing you: a key is only 32 bytes. Any order, even one you see, can carry a few bytes of it, so never type your key or secret phrase into an app. Its orders pay nobody: only the network fee.</span></label>
+  <label id="c-againbox"><input type="checkbox" id="c-again"> <span>Don't ask again for "<span id="c-kind"></span>" orders from this app <span id="c-limits">for 30 minutes, up to 512 bytes of order text and 2.5 test KAS of network fees, 10 orders a minute and 200 in all (closing the tab ends it sooner)</span>; then it asks again. Within that, it can publish what you type into it without showing you: a key is only 32 bytes. Any order, even one you see, can carry a few bytes of it, so never type your key or secret phrase into an app. Its orders pay nobody: only the network fee.</span></label>
   <div class="row" id="c-grantrow" hidden><span class="dim" id="c-granted" style="font-size:12.5px">A second step, so that no stray click allows it:</span><button id="c-grant">Yes, don't ask again</button></div>
   <div class="row"><button id="c-no">Cancel</button><button id="c-ok" class="main">Sign and send</button></div>
   <p class="held" id="c-held"></p>

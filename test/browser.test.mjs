@@ -340,7 +340,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(i === G.GRANT_PER_TAB && /200 orders/.test(why), 'at most ' + G.GRANT_PER_TAB + ' unseen orders in all (cheap ones: at about 0.0025 each the fee budget ends it first)');
   const dear = G.newGrant('paint', T0); i = 0;
   while (!(why = send(dear, T0 + i * 7000, FEE_MAX))) i++;
-  ok(i === 10 && /network fees/.test(why) && dear.spent === G.GRANT_FEE_SOMPI, 'the fee budget: orders that each pay the most a fee can be (0.05) stop at 10, exactly 0.5 test KAS, never past it');
+  ok(i === 10 && /network fees/.test(why) && dear.spent === G.GRANT_FEE_SOMPI, 'the fee budget: orders that each pay the most a fee can be (' + Number(FEE_MAX) / 1e8 + ') stop at 10, exactly ' + Number(G.GRANT_FEE_SOMPI) / 1e8 + ' test KAS, never past it');
   const held = G.newGrant('paint', T0), holds = [];
   for (let k = 0; k < 10; k++) holds.push(G.grantTake(held, T0 + k * 7000));
   ok(/network fees/.test(G.grantRefusal(held, T0 + 70000)) && held.spent === 0n, 'orders still on their way hold the most they could pay, so a burst cannot outrun the budget');
@@ -378,7 +378,7 @@ ok(parseAddress('canvas.kas') === null && otherRegistry('canvas.kas') === 'KNS' 
   ok(n * G.orderBytes(b64) <= G.GRANT_BYTES && n < 12, 'text the secret check cannot see (base64 in short pieces) still stops at the byte budget: ' + n + ' pieces');
   const failed = G.newGrant('paint', T0); G.grantSettle(failed, G.grantTake(failed, T0, undefined, 300), null);
   ok(failed.bytes === 300, 'text counts when it is handed to the sender, even if the send then fails (never given back)');
-  ok(/30 minutes, up to 512 bytes of order text and 0\.5 test KAS of network fees, 10 orders a minute and 200 in all/.test(G.grantText()), 'the checkbox states the limits: ' + G.grantText());
+  ok(/30 minutes, up to 512 bytes of order text and 2\.5 test KAS of network fees, 10 orders a minute and 200 in all/.test(G.grantText()), 'the checkbox states the limits: ' + G.grantText());
   const fs = await import('node:fs');
   const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   ok(page.includes(G.grantText()), 'the page\'s own text (before the script fills it in) states the same limits');
